@@ -186,3 +186,65 @@ Consequences:
 - Claude Code now carries SC-017 follow-up, SC-023, then SC-018, SC-026 and
   SC-024 in sequence. This is a launch-date risk and is tracked in
   `docs/STATUS.md`.
+
+## D-018 · 2026-11-28 · Proposed
+
+**Corrections of a published result are append-only records made through the
+administration panel.** Proposed by SC-023 (PR #35). A correction is a record
+in a new collection (`tip-corrections`, "Opravy výsledků" in the panel). The
+database writes the true previous value, the author, the reason, the database
+role, the transaction and the time, and applies the change in the same
+statement. A correction cannot be replayed, updated, deleted or truncated, and
+a rollback removes both the record and the change. Any other change to a
+settled result is refused.
+Reason: the public promise is a record that does not change silently. A
+legitimate correction must stay visible and attributable instead of being an
+edit. Needs owner approval; the review of PR #35 is the evidence.
+
+## D-019 · 2026-11-28 · Proposed
+
+**The historically meaningful source fields are locked, not copied into
+snapshots.** Proposed by SC-023 (PR #35). At publication the event,
+competition and sport a tip refers to are stamped, and their identifying
+fields are frozen and the rows cannot be deleted. Lifecycle fields (event
+status and score, provider references, a sport's active flag and order) stay
+writable.
+Reason: the public pages read these rows directly, so a snapshot would create
+a second source of truth. Known limitation: for rows that existing published
+tips already depend on, the stamp records the time of the migration, not the
+time of publication, because the values at publication were never recorded.
+They are not reconstructed. Needs owner approval.
+
+## D-020 · 2026-11-28 · Proposed
+
+**The diagnostic counts must be evaluated before the SC-023 migration runs on
+production.** Proposed. The migration logs three counts of existing rows the
+new rules cannot vouch for: published tips without a leg, settled tips with a
+pending leg, and events edited after a dependent tip was published. On an
+empty database all three were 0, but production data has not been measured.
+Before the production migration the three counts are obtained from the
+production data (or a restored copy) without writing to it, and any non-zero
+count is decided by the owner and recorded here. The migration itself never
+runs on production without the owner's approval (`AGENTS.md`, rule 7).
+Open question for PR #35: whether the counts can also be produced by a
+read-only command before the migration, instead of only inside it.
+
+## D-021 · 2026-11-28 · Proposed
+
+**SC-023's scope is extended to the files its design requires.** Proposed. The
+issue named migrations, the tip collections, the immutability module, the
+tests and `docs/DATABASE.md`. PR #35 also changes:
+
+- `src/payload.config.ts`: one line registering the new collection (the PR
+  states the owner approved this line).
+- `src/payload-types.ts`: generated.
+- `src/lib/billing/schema.ts`: integer columns for the two odds fields of
+  `tip_corrections`, following the existing rule for the tips columns. This
+  file belongs to the payment area that SC-025 owns, so the exception is
+  limited to those columns.
+- `src/migrations/index.ts` and `src/lib/testing/trigger-state.ts`: the
+  registration of the new migrations and the list of required triggers.
+
+Like D-016, this is a one-time exception for PR #35 and does not lift the
+file-ownership rule. `src/payload.config.ts` and `src/payload-types.ts` stay
+shared hotspots: SC-026 will also change them and rebases after SC-023.
