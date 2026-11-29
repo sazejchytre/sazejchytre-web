@@ -1,167 +1,180 @@
 /**
- * Administrator presence against a real Postgres, with the PRODUCTION policy.
+ * Administrator presence against a real Postgres, with the PRODUCTION rules.
  *
- * Every scenario the rule has to hold for runs here end to end: a fresh
- * install, the private initialization, an existing administrator, removal of
- * the last administrator while the server's check is running, and a database
- * replaced by an empty restore.
+ * DATABASE SAFETY (SC-022). The target is verified and held with
+ * `openDisposableDatabase` before anything else runs: a marked `sc_fixture_`
+ * database on loopback, used through the restricted application role. Every
+ * write below goes to that same URL. The suite never creates, drops, renames
+ * or truncates anything; scenarios that need the migration owner (an empty
+ * restore, a missing table, an unmarked target) live in
+ * `admin-presence.integration.ts`, run by hand.
  *
- * ISOLATION
+ * SHARED RUNS. `pnpm test:db` runs every suite at the same time against the
+ * same database. This suite touches only accounts whose email ends in
+ * `@sc019.example.test`, and the presence count it asserts on is global, so
+ * it relies on no other suite binding an administrator credential (none
+ * signs in to Payload). One permanent, unbound "anchor" account is inserted
+ * with a far-future creation date, so a suite that borrows "the newest
+ * administrator" for a foreign key (the billing checks do) borrows the anchor
+ * and never an account this suite later removes.
  *
- * The suite never touches the database `DATABASE_URL` names. It creates its
- * own database next to it (`<name>_sc019_<run>`), migrates it, and drops it at
- * the end. Creating and dropping databases is destructive enough that the
- * suite refuses to run unless the server is on a loopback address — a
- * disposable local container, never a hosted database.
- *
- * WHY THE ENVIRONMENT IS SET BEFORE ANY APPLICATION IMPORT
- *
- * The creation rule depends on `NODE_ENV`, which `src/lib/env.ts` reads once
- * at module load. `node --test` runs each file in its own process, so setting
- * it here affects this file only. Application modules are imported
- * dynamically below, after the environment is in place.
+ * POLICY. NODE_ENV is set to "test" before any application module loads, so
+ * the hooks apply the rules for everything that is not explicit development.
  */
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { randomBytes } from 'node:crypto'
+import net from 'node:net'
 import { after, before, describe, it } from 'node:test'
 
 import pg from 'pg'
 
+import { openDisposableDatabase } from '../testing/disposable-database.ts'
+
 import {
   ABSENCE_WINDOW_MS,
-  COUNT_VERIFIED_ADMINISTRATORS_SQL,
+  BINDING_KEY_PREFIX,
+  PRESENCE_SQL,
+  PROBE_DEADLINE_MS,
+  STALE_LIMIT_MS,
 } from './policy.ts'
 import { createAdministratorWatch, type RefusalEvent } from './watch.ts'
 
-const originalUrl = process.env.DATABASE_URL
-if (!originalUrl) throw new Error('DATABASE_URL is required for DB tests')
+Object.assign(process.env, { NODE_ENV: 'test' })
 
-const base = new URL(originalUrl)
-const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
-if (!LOOPBACK.has(base.hostname)) {
-  throw new Error(
-    'admin-presence.db-test creates and drops databases; it runs only against a loopback Postgres.',
-  )
-}
-
-const RUN = randomBytes(4).toString('hex')
-const freshName = `${base.pathname.slice(1)}_sc019_${RUN}`.replace(
-  /[^a-z0-9_]/gi,
-  '_',
-)
-const freshUrl = new URL(originalUrl)
-freshUrl.pathname = `/${freshName}`
-
-// Production policy, pointed at the fresh database.
-Object.assign(process.env, {
-  NODE_ENV: 'production',
-  DATABASE_URL: freshUrl.toString(),
-})
-
-const maintenance = new pg.Client({ connectionString: originalUrl })
-await maintenance.connect()
-
-const createFreshDatabase = () =>
-  maintenance.query(`CREATE DATABASE "${freshName}"`)
-const dropFreshDatabase = () =>
-  maintenance.query(`DROP DATABASE IF EXISTS "${freshName}" WITH (FORCE)`)
-
-await createFreshDatabase()
+const url = process.env.DATABASE_URL
+const guard = await openDisposableDatabase(url)
+const target = url as string
 
 const { getPayload } = await import('payload')
 const { default: config } = await import('../../payload.config.ts')
 const { bootstrapContext } = await import('./bootstrap.ts')
 const { createDatabaseProbe } = await import('./runtime.ts')
+const commands = await import('./commands.ts')
 
 type Payload = Awaited<ReturnType<typeof getPayload>>
 let payload: Payload
 
-const direct = () => new pg.Client({ connectionString: freshUrl.toString() })
+const RUN = randomBytes(3).toString('hex')
+const DOMAIN = 'sc019.example.test'
+const ANCHOR = `sc019-anchor@${DOMAIN}`
+const email = (label: string) => `sc019-${RUN}-${label}@${DOMAIN}`
+const PASSWORD = `sc019-${RUN}-first-local-password`
+const SECOND = `sc019-${RUN}-second-local-password`
 
-const countVerified = async (): Promise<number> => {
-  const client = direct()
-  await client.connect()
-  try {
-    const result = await client.query<{ count: number }>(
-      COUNT_VERIFIED_ADMINISTRATORS_SQL,
-    )
+const direct = new pg.Client({ connectionString: target })
+await direct.connect()
 
-    return Number(result.rows[0]?.count)
-  } finally {
-    await client.end()
-  }
+const rows = async <T = Record<string, unknown>>(
+  text: string,
+  params: unknown[] = [],
+): Promise<T[]> => (await direct.query(text, params)).rows as T[]
+
+const usableCount = async (): Promise<number> =>
+  Number((await rows<{ usable: number }>(PRESENCE_SQL))[0]?.usable)
+
+const idOf = async (address: string): Promise<number | undefined> => {
+  const [row] = await rows<{ id: number }>(
+    `SELECT "id" FROM "users" WHERE "email" = $1`,
+    [address],
+  )
+
+  return row?.id
 }
 
-const sqlOnFresh = async (text: string): Promise<void> => {
-  const client = direct()
-  await client.connect()
-  try {
-    await client.query(text)
-  } finally {
-    await client.end()
-  }
+/** Everything that must not change when a command is interrupted. */
+const snapshot = async () => ({
+  users: await rows(
+    `SELECT "id", "email", "salt", "hash", "lock_until", "login_attempts"
+       FROM "users" WHERE "email" LIKE $1 ORDER BY "id"`,
+    [`%${DOMAIN}`],
+  ),
+  bindings: await rows(
+    `SELECT "key", "data"->>'digest' AS "digest" FROM "payload_kv"
+      WHERE "key" LIKE $1 ORDER BY "key"`,
+    [`${BINDING_KEY_PREFIX}%`],
+  ),
+  sessions: await rows(
+    `SELECT s."id" FROM "users_sessions" s JOIN "users" u ON u."id" = s."_parent_id"
+      WHERE u."email" LIKE $1 ORDER BY s."id"`,
+    [`%${DOMAIN}`],
+  ),
+})
+
+/** Remove this suite's accounts and their bindings (never the anchor). */
+const removeOwnAccounts = async () => {
+  await direct.query(
+    `DELETE FROM "payload_kv" WHERE "key" IN (
+       SELECT $1 || u."id"::text FROM "users" u WHERE u."email" LIKE $2 AND u."email" <> $3)`,
+    [BINDING_KEY_PREFIX, `%${DOMAIN}`, ANCHOR],
+  )
+  await direct.query(
+    `DELETE FROM "users" WHERE "email" LIKE $1 AND "email" <> $2`,
+    [`%${DOMAIN}`, ANCHOR],
+  )
 }
 
 const statusOf = (error: unknown): number | undefined =>
   (error as { status?: number }).status
 
-const PASSWORD = `${RUN}-sc019-local-test-password`
-const accountData = (label: string) => ({
-  email: `${RUN}-${label}@example.test`,
-  name: `SC-019 ${label}`,
-  password: PASSWORD,
-})
-
 const asAdministrator = (doc: { id: number | string }) =>
   ({ ...doc, collection: 'users' }) as never
 
-before(async () => {
-  payload = await getPayload({ config })
-  await payload.db.migrate()
-})
-
-/**
- * Prepare Payload's pool for the database being dropped under it.
- *
- * The adapter keeps one connection checked out for its whole life (with its
- * own error listener), so `pool.end()` would wait forever. Its idle
- * connections, though, report a forced disconnect on the pool, which has no
- * error listener of its own; unhandled, that event fails the test run after
- * the fact. A dropped database is exactly what this suite wants to cause, so
- * the error is expected and swallowed here.
- */
-const closePayload = async (): Promise<void> => {
-  const adapter = payload?.db as unknown as
-    | {
-        destroy?: () => Promise<void>
-        pool?: { on: (event: 'error', listener: () => void) => void }
-      }
-    | undefined
-  adapter?.pool?.on('error', () => undefined)
-  await adapter?.destroy?.()
+const interrupt = (at: string) => (step: string) => {
+  if (step === at) throw new Error(`interrupted at ${step}`)
 }
+
+const openProbes: { close: () => Promise<void> }[] = []
+const newProbe = (connectionString = target) => {
+  const probe = createDatabaseProbe(connectionString)
+  openProbes.push(probe)
+
+  return probe
+}
+const probeOnce = (connectionString = target) =>
+  newProbe(connectionString).probe(new AbortController().signal)
+
+before(async () => {
+  await direct.query(
+    `INSERT INTO "users" ("name", "email", "created_at", "updated_at")
+     VALUES ('SC-019 anchor (no credential)', $1, '2999-01-01', now())
+     ON CONFLICT ("email") DO NOTHING`,
+    [ANCHOR],
+  )
+  await removeOwnAccounts()
+  // The presence count is global. Another usable administrator in this
+  // database would make every "absent" assertion below meaningless, so say
+  // so plainly instead of failing thirty tests.
+  const others = await usableCount()
+  assert.equal(
+    others,
+    0,
+    `This suite needs a fixture database with no usable administrator outside ${DOMAIN}; found ${others}. Use a fresh fixture database, or remove them.`,
+  )
+  payload = await getPayload({ config })
+})
 
 after(async () => {
   try {
-    await closePayload()
+    await removeOwnAccounts()
+    for (const probe of openProbes) await probe.close()
   } finally {
-    await dropFreshDatabase()
-    await maintenance.end()
+    await direct.end()
+    await guard.end()
   }
 })
 
-describe('fresh install (production policy)', () => {
-  it('the migrated database has no verified administrator', async () => {
-    assert.equal(await countVerified(), 0)
-  })
+/* -------------------------------------------------------------------------- */
 
-  it('the presence probe reports absent and the boot check refuses', async () => {
-    const probe = createDatabaseProbe(freshUrl.toString())
-    assert.deepEqual(await probe(), { kind: 'absent' })
+describe('fresh install', () => {
+  it('no usable administrator: the probe reports absent and boot refuses', async () => {
+    assert.equal(await usableCount(), 0)
+    assert.deepEqual(await probeOnce(), { kind: 'absent' })
 
     const refusals: RefusalEvent[] = []
     const watch = createAdministratorWatch({
-      probe,
+      probe: newProbe().probe,
       refuse: (event) => refusals.push(event),
     })
     assert.equal(await watch.start(), false)
@@ -169,324 +182,776 @@ describe('fresh install (production policy)', () => {
     assert.equal(refusals[0]?.reason, 'absent')
   })
 
-  it('a create with access overrides and no signed-in user is refused', async () => {
-    await assert.rejects(
-      payload.create({
-        collection: 'users',
-        data: accountData('no-user'),
-        overrideAccess: true,
-      }),
-      (error) => statusOf(error) === 403,
-    )
-    assert.equal(await countVerified(), 0)
-  })
-
-  it('an anonymous create through access control is refused', async () => {
-    await assert.rejects(
-      payload.create({
-        collection: 'users',
-        data: accountData('anonymous'),
-        overrideAccess: false,
-      }),
-      (error) => statusOf(error) === 403,
-    )
-    assert.equal(await countVerified(), 0)
-  })
-
-  it('a context that merely looks like the bootstrap marker is refused', async () => {
-    await assert.rejects(
-      payload.create({
-        collection: 'users',
-        data: accountData('forged'),
+  it('anonymous, override-without-user and forged-context creates are refused', async () => {
+    const attempts = [
+      { overrideAccess: false },
+      { overrideAccess: true },
+      {
         overrideAccess: true,
         context: { 'sazejchytre.admin-bootstrap': true, adminBootstrap: true },
-      }),
-      (error) => statusOf(error) === 403,
+      },
+    ]
+    for (const [index, options] of attempts.entries()) {
+      await assert.rejects(
+        payload.create({
+          collection: 'users',
+          data: {
+            email: email(`anon-${index}`),
+            name: 'x',
+            password: PASSWORD,
+          },
+          ...options,
+        }),
+        (error) => statusOf(error) === 403,
+      )
+    }
+    assert.equal(await idOf(email('anon-0')), undefined)
+    assert.equal(await usableCount(), 0)
+  })
+
+  it('empty and incomplete records are not usable administrators', async () => {
+    const insert = (
+      address: string,
+      salt: string | null,
+      hash: string | null,
+    ) =>
+      direct.query(
+        `INSERT INTO "users" ("name", "email", "salt", "hash") VALUES ('x', $1, $2, $3)`,
+        [address, salt, hash],
+      )
+    const invalidEmail = `sc019-${RUN}-not-an-email.${DOMAIN}`
+    await insert(email('no-hash'), 'a'.repeat(64), null)
+    await insert(email('empty-salt'), '', 'b'.repeat(64))
+    await insert(invalidEmail, 'a'.repeat(64), 'b'.repeat(64))
+    await insert(email('garbage'), 'x', 'not-a-pbkdf2-hash')
+    // A binding row that does not match the stored credential.
+    await insert(email('forged-binding'), 'c'.repeat(64), 'd'.repeat(64))
+    const forged = await idOf(email('forged-binding'))
+    await direct.query(
+      `INSERT INTO "payload_kv" ("key", "data") VALUES ($1, '{"digest":"0000"}')`,
+      [`${BINDING_KEY_PREFIX}${forged}`],
+    )
+
+    assert.equal(await usableCount(), 0)
+    assert.deepEqual(await probeOnce(), { kind: 'absent' })
+
+    const status = await commands.administratorStatus(payload)
+    assert.equal(status.usable, 0)
+    const states = new Map(status.accounts.map((a) => [a.id, a.state]))
+    assert.equal(states.get(forged as number), 'stale')
+    assert.equal(
+      states.get((await idOf(email('no-hash'))) as number),
+      'no-credential',
+    )
+    assert.equal(
+      states.get((await idOf(email('garbage'))) as number),
+      'unbound',
+    )
+    assert.equal(
+      states.get((await idOf(invalidEmail)) as number),
+      'no-credential',
+    )
+    assert.equal(
+      states.get((await idOf(email('empty-salt'))) as number),
+      'no-credential',
     )
   })
 })
 
-describe('private initialization and an existing administrator', () => {
-  let owner: { id: number | string }
+describe('private initialization', () => {
+  it('an interruption at any step leaves nothing behind, and a re-run succeeds', async () => {
+    const before = await snapshot()
+    for (const step of ['locked', 'created', 'before-commit']) {
+      await assert.rejects(
+        commands.initAdministrator(payload, {
+          email: email('owner'),
+          name: 'Owner',
+          password: PASSWORD,
+          checkpoint: interrupt(step),
+        }),
+        new RegExp(`interrupted at ${step}`),
+      )
+      assert.deepEqual(
+        await snapshot(),
+        before,
+        `after interruption at ${step}`,
+      )
+      assert.equal(await usableCount(), 0)
+    }
 
-  it('the initialization path creates the first administrator', async () => {
-    owner = await payload.create({
-      collection: 'users',
-      data: accountData('owner'),
-      overrideAccess: true,
-      context: bootstrapContext(),
-      depth: 0,
+    const result = await commands.initAdministrator(payload, {
+      email: email('owner'),
+      name: 'Owner',
+      password: PASSWORD,
     })
-    assert.equal(await countVerified(), 1)
-
-    const login = await payload.login({
-      collection: 'users',
-      data: { email: accountData('owner').email, password: PASSWORD },
-    })
-    assert.equal(String(login.user?.id), String(owner.id))
+    assert.equal(result.usableAdministrators, 1)
+    assert.equal(await usableCount(), 1)
+    assert.equal((await probeOnce()).kind, 'present')
   })
 
-  it('the probe and the boot check now pass', async () => {
-    const probe = createDatabaseProbe(freshUrl.toString())
-    assert.deepEqual(await probe(), { kind: 'present', count: 1 })
-
-    const refusals: RefusalEvent[] = []
-    const watch = createAdministratorWatch({
-      probe,
-      refuse: (event) => refusals.push(event),
-    })
-    assert.equal(await watch.start(), true)
-    watch.stop()
-    assert.equal(refusals.length, 0)
+  it('the verification sign-in leaves no session behind', async () => {
+    const id = await idOf(email('owner'))
+    assert.deepEqual(
+      await rows(`SELECT "id" FROM "users_sessions" WHERE "_parent_id" = $1`, [
+        id,
+      ]),
+      [],
+    )
   })
 
-  it('the initialization path refuses once an administrator exists', async () => {
+  it('a second initialization is refused while a usable administrator exists', async () => {
+    await assert.rejects(
+      commands.initAdministrator(payload, {
+        email: email('second-init'),
+        name: 'Second',
+        password: PASSWORD,
+      }),
+      (error) =>
+        error instanceof commands.CommandRefusal && error.exitCode === 2,
+    )
+    assert.equal(await idOf(email('second-init')), undefined)
+  })
+
+  it('the Local API bootstrap path is refused as well while one exists', async () => {
     await assert.rejects(
       payload.create({
         collection: 'users',
-        data: accountData('second-bootstrap'),
+        data: { email: email('bootstrap-2'), name: 'x', password: PASSWORD },
         overrideAccess: true,
         context: bootstrapContext(),
       }),
       (error) => statusOf(error) === 409,
     )
-    assert.equal(await countVerified(), 1)
   })
 
   it('two concurrent initializations on an empty table create exactly one', async () => {
-    await sqlOnFresh('DELETE FROM "users"')
-    assert.equal(await countVerified(), 0)
+    await removeOwnAccounts()
+    assert.equal(await usableCount(), 0)
 
     const results = await Promise.allSettled(
       ['race-a', 'race-b'].map((label) =>
-        payload.create({
-          collection: 'users',
-          data: accountData(label),
-          overrideAccess: true,
-          context: bootstrapContext(),
-          depth: 0,
+        commands.initAdministrator(payload, {
+          email: email(label),
+          name: label,
+          password: PASSWORD,
         }),
       ),
     )
-    const fulfilled = results.filter((r) => r.status === 'fulfilled')
-    const rejected = results.filter((r) => r.status === 'rejected')
-    assert.equal(fulfilled.length, 1)
-    assert.equal(rejected.length, 1)
-    assert.equal(statusOf((rejected[0] as PromiseRejectedResult).reason), 409)
-    assert.equal(await countVerified(), 1)
-
-    owner = (fulfilled[0] as PromiseFulfilledResult<{ id: number }>).value
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
+    assert.equal(await usableCount(), 1)
   })
 
-  it('an administrator may create another administrator', async () => {
-    const second = await payload.create({
-      collection: 'users',
-      data: accountData('second'),
-      overrideAccess: false,
-      user: asAdministrator(owner),
-      depth: 0,
+  it('initialization does not reuse an existing unusable account; recovery does', async () => {
+    await removeOwnAccounts()
+    await direct.query(
+      `INSERT INTO "users" ("name", "email", "salt", "hash") VALUES ('Half', $1, NULL, NULL)`,
+      [email('half')],
+    )
+    await assert.rejects(
+      commands.initAdministrator(payload, {
+        email: email('half'),
+        name: 'Half',
+        password: PASSWORD,
+      }),
+      /Use "recover"/,
+    )
+    const result = await commands.recoverAdministrator(payload, {
+      email: email('half'),
+      password: PASSWORD,
     })
-    assert.ok(second.id)
-    assert.equal(await countVerified(), 2)
+    assert.equal(result.usableAdministrators, 1)
+  })
+
+  it('a real process killed before commit leaves nothing behind', async () => {
+    await removeOwnAccounts()
+    const before = await snapshot()
+    await killChildAt('init', 'before-commit', email('killed'))
+    assert.deepEqual(await snapshot(), before)
+    assert.equal(await usableCount(), 0)
+
+    await commands.initAdministrator(payload, {
+      email: email('owner'),
+      name: 'Owner',
+      password: PASSWORD,
+    })
+    assert.equal(await usableCount(), 1)
   })
 })
 
-describe('removal of administrators through Payload', () => {
-  const ids = async (): Promise<(number | string)[]> =>
-    (
-      await payload.find({
-        collection: 'users',
-        overrideAccess: true,
-        pagination: false,
-        depth: 0,
-      })
-    ).docs.map((doc) => doc.id)
+describe('credentials of an existing administrator', () => {
+  let owner: number
 
-  it('one of two may be removed; the last one may not', async () => {
-    const [first, second] = await ids()
-    assert.ok(first !== undefined && second !== undefined)
+  before(async () => {
+    owner = (await idOf(email('owner'))) as number
+    assert.ok(owner)
+  })
 
-    await payload.delete({
+  it('a sign-in works and keeps the account usable', async () => {
+    const login = await payload.login({
       collection: 'users',
-      id: first,
-      overrideAccess: true,
+      data: { email: email('owner'), password: PASSWORD },
     })
-    assert.equal(await countVerified(), 1)
+    assert.equal(Number(login.user?.id), owner)
+    assert.equal(await usableCount(), 1)
+  })
+
+  it('corrupted credentials restored from a backup stop counting', async () => {
+    await direct.query(`UPDATE "users" SET "hash" = $1 WHERE "id" = $2`, [
+      'e'.repeat(1024),
+      owner,
+    ])
+    assert.equal(await usableCount(), 0)
+    assert.deepEqual(await probeOnce(), { kind: 'absent' })
 
     await assert.rejects(
-      payload.delete({ collection: 'users', id: second, overrideAccess: true }),
+      commands.verifyAdministrator(payload, {
+        email: email('owner'),
+        password: PASSWORD,
+      }),
+      /does not match/,
+    )
+    assert.equal(await usableCount(), 0)
+  })
+
+  it('an interrupted recovery changes nothing, at every step', async () => {
+    const before = await snapshot()
+    for (const step of ['locked', 'cleared', 'password-set', 'before-commit']) {
+      await assert.rejects(
+        commands.recoverAdministrator(payload, {
+          email: email('owner'),
+          password: SECOND,
+          checkpoint: interrupt(step),
+        }),
+        new RegExp(`interrupted at ${step}`),
+      )
+      assert.deepEqual(
+        await snapshot(),
+        before,
+        `after interruption at ${step}`,
+      )
+    }
+    assert.equal(await usableCount(), 0)
+  })
+
+  it('a real process killed during recovery changes nothing', async () => {
+    const before = await snapshot()
+    await killChildAt('recover', 'password-set', email('owner'))
+    assert.deepEqual(await snapshot(), before)
+  })
+
+  it('recovery restores a usable credential, and can be repeated', async () => {
+    for (const password of [SECOND, PASSWORD]) {
+      const result = await commands.recoverAdministrator(payload, {
+        email: email('owner'),
+        password,
+      })
+      assert.equal(result.id, owner)
+      assert.equal(await usableCount(), 1)
+      const login = await payload.login({
+        collection: 'users',
+        data: { email: email('owner'), password },
+      })
+      assert.equal(Number(login.user?.id), owner)
+    }
+  })
+
+  it('recovery revokes every existing session', async () => {
+    await payload.login({
+      collection: 'users',
+      data: { email: email('owner'), password: PASSWORD },
+    })
+    const sessions = () =>
+      rows(`SELECT "id" FROM "users_sessions" WHERE "_parent_id" = $1`, [owner])
+    assert.ok((await sessions()).length > 0)
+    await commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+    assert.deepEqual(await sessions(), [])
+  })
+
+  it('a temporary lockout is not absence, and is reported separately', async () => {
+    await direct.query(
+      `UPDATE "users" SET "lock_until" = now() + interval '10 minutes', "login_attempts" = 5 WHERE "id" = $1`,
+      [owner],
+    )
+    assert.deepEqual(await probeOnce(), {
+      kind: 'present',
+      usable: 1,
+      locked: 1,
+    })
+    await assert.rejects(
+      payload.login({
+        collection: 'users',
+        data: { email: email('owner'), password: PASSWORD },
+      }),
+      (error) => (error as { name?: string }).name === 'LockedAuth',
+    )
+    await assert.rejects(
+      commands.verifyAdministrator(payload, {
+        email: email('owner'),
+        password: PASSWORD,
+      }),
+      (error) =>
+        error instanceof commands.CommandRefusal && error.exitCode === 3,
+    )
+  })
+
+  it('a password change for a locked account is refused and changes nothing', async () => {
+    const before = await snapshot()
+    await assert.rejects(
+      payload.update({
+        collection: 'users',
+        id: owner,
+        data: { password: SECOND },
+        overrideAccess: true,
+      }),
       (error) => statusOf(error) === 409,
     )
-    assert.equal(await countVerified(), 1)
+    assert.deepEqual(await snapshot(), before)
+  })
+
+  it('recovery clears the lockout', async () => {
+    await commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+    assert.deepEqual(await probeOnce(), {
+      kind: 'present',
+      usable: 1,
+      locked: 0,
+    })
+  })
+
+  it('a password change through Payload is re-verified and keeps the account usable', async () => {
+    const [{ digest: before } = { digest: '' }] = await rows<{
+      digest: string
+    }>(
+      `SELECT "data"->>'digest' AS "digest" FROM "payload_kv" WHERE "key" = $1`,
+      [`${BINDING_KEY_PREFIX}${owner}`],
+    )
+    await payload.update({
+      collection: 'users',
+      id: owner,
+      data: { password: SECOND },
+      overrideAccess: false,
+      user: asAdministrator({ id: owner }),
+    })
+    const [{ digest: afterChange } = { digest: '' }] = await rows<{
+      digest: string
+    }>(
+      `SELECT "data"->>'digest' AS "digest" FROM "payload_kv" WHERE "key" = $1`,
+      [`${BINDING_KEY_PREFIX}${owner}`],
+    )
+    assert.notEqual(afterChange, before)
+    assert.equal(await usableCount(), 1)
+    await assert.rejects(
+      payload.login({
+        collection: 'users',
+        data: { email: email('owner'), password: PASSWORD },
+      }),
+    )
+    await payload.login({
+      collection: 'users',
+      data: { email: email('owner'), password: SECOND },
+    })
+  })
+
+  it('a password reset through Payload binds the new credential', async () => {
+    await payload.forgotPassword({
+      collection: 'users',
+      data: { email: email('owner') },
+      disableEmail: true,
+    })
+    const [{ token } = { token: '' }] = await rows<{ token: string }>(
+      `SELECT "reset_password_token" AS "token" FROM "users" WHERE "id" = $1`,
+      [owner],
+    )
+    assert.ok(token)
+    await payload.resetPassword({
+      collection: 'users',
+      data: { token, password: PASSWORD },
+      overrideAccess: true,
+    })
+    assert.equal(await usableCount(), 1)
+  })
+
+  it('a password changed outside Payload stops counting', async () => {
+    await direct.query(`UPDATE "users" SET "salt" = $1 WHERE "id" = $2`, [
+      'f'.repeat(64),
+      owner,
+    ])
+    assert.equal(await usableCount(), 0)
+    await commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+    assert.equal(await usableCount(), 1)
+  })
+})
+
+describe('creation and removal by an administrator', () => {
+  let owner: number
+
+  before(async () => {
+    owner = (await idOf(email('owner'))) as number
+  })
+
+  const createByOwner = (label: string) =>
+    payload.create({
+      collection: 'users',
+      data: { email: email(label), name: label, password: PASSWORD },
+      overrideAccess: false,
+      user: asAdministrator({ id: owner }),
+      depth: 0,
+    })
+
+  it('an administrator creates another usable administrator', async () => {
+    await createByOwner('second')
+    assert.equal(await usableCount(), 2)
+  })
+
+  it('one of two may be removed; the last one may not; its binding goes too', async () => {
+    const second = (await idOf(email('second'))) as number
+    await payload.delete({
+      collection: 'users',
+      id: second,
+      overrideAccess: true,
+    })
+    assert.equal(await usableCount(), 1)
+    assert.deepEqual(
+      await rows(`SELECT 1 FROM "payload_kv" WHERE "key" = $1`, [
+        `${BINDING_KEY_PREFIX}${second}`,
+      ]),
+      [],
+    )
+    await assert.rejects(
+      payload.delete({ collection: 'users', id: owner, overrideAccess: true }),
+      (error) => statusOf(error) === 409,
+    )
+    assert.equal(await usableCount(), 1)
+  })
+
+  it('an account that is not usable can be removed even when no other is usable', async () => {
+    await direct.query(
+      `INSERT INTO "users" ("name", "email") VALUES ('no credentials', $1)`,
+      [email('nocreds')],
+    )
+    await payload.delete({
+      collection: 'users',
+      id: (await idOf(email('nocreds'))) as number,
+      overrideAccess: true,
+    })
+    assert.equal(await usableCount(), 1)
   })
 
   it('two concurrent removals of the last two leave exactly one', async () => {
-    const [remaining] = await ids()
-    await payload.create({
-      collection: 'users',
-      data: accountData('concurrent'),
-      overrideAccess: false,
-      user: asAdministrator({ id: remaining as number }),
-      depth: 0,
-    })
-    const both = await ids()
-    assert.equal(both.length, 2)
-
+    await createByOwner('concurrent')
+    const ids = [owner, (await idOf(email('concurrent'))) as number]
     const results = await Promise.allSettled(
-      both.map((id) =>
+      ids.map((id) =>
         payload.delete({ collection: 'users', id, overrideAccess: true }),
       ),
     )
     assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
-    assert.equal(await countVerified(), 1)
+    assert.equal(await usableCount(), 1)
+    owner = (
+      await rows<{ id: number }>(
+        `SELECT u."id" FROM "users" u WHERE u."email" LIKE $1 AND u."email" <> $2`,
+        [`%${DOMAIN}`, ANCHOR],
+      )
+    )[0]?.id as number
   })
 
-  it('a bulk delete of every administrator leaves exactly one', async () => {
-    const [remaining] = await ids()
-    for (const label of ['bulk-a', 'bulk-b']) {
-      await payload.create({
+  it('a removal concurrent with a password change leaves a usable administrator', async () => {
+    await createByOwner('pair')
+    const pair = (await idOf(email('pair'))) as number
+    await Promise.allSettled([
+      payload.delete({ collection: 'users', id: owner, overrideAccess: true }),
+      payload.update({
         collection: 'users',
-        data: accountData(label),
-        overrideAccess: false,
-        user: asAdministrator({ id: remaining as number }),
-        depth: 0,
-      })
-    }
-    assert.equal(await countVerified(), 3)
+        id: pair,
+        data: { password: SECOND },
+        overrideAccess: true,
+      }),
+    ])
+    assert.ok((await usableCount()) >= 1)
+    owner = (
+      await rows<{ id: number }>(
+        `SELECT u."id" FROM "users" u WHERE u."email" LIKE $1 AND u."email" <> $2 ORDER BY u."id" LIMIT 1`,
+        [`%${DOMAIN}`, ANCHOR],
+      )
+    )[0]?.id as number
+  })
+
+  it('a bulk delete of every usable administrator deletes all but one and reports the rest', async () => {
+    for (const label of ['bulk-a', 'bulk-b']) await createByOwner(label)
+    assert.ok((await usableCount()) >= 3)
+    const [{ mine } = { mine: 0 }] = await rows<{ mine: number }>(
+      `SELECT count(*)::int AS "mine" FROM "users" WHERE "email" LIKE $1 AND "email" <> $2`,
+      [`%${DOMAIN}`, ANCHOR],
+    )
 
     const result = await payload.delete({
       collection: 'users',
-      where: { id: { exists: true } },
+      where: {
+        and: [{ email: { like: DOMAIN } }, { email: { not_equals: ANCHOR } }],
+      },
       overrideAccess: true,
     })
-    assert.equal(result.docs.length, 2)
     assert.equal(result.errors.length, 1)
-    assert.equal(await countVerified(), 1)
-  })
-
-  it('a record that cannot sign in does not count, and does not block removal', async () => {
-    await sqlOnFresh(
-      `INSERT INTO "users" ("name", "email") VALUES ('no credentials', '${RUN}-nocreds@example.test')`,
-    )
-    assert.equal(await countVerified(), 1)
-
-    const { docs } = await payload.find({
-      collection: 'users',
-      where: { email: { equals: `${RUN}-nocreds@example.test` } },
-      overrideAccess: true,
-      depth: 0,
-    })
-    const target = docs[0]
-    assert.ok(target)
-    await payload.delete({
-      collection: 'users',
-      id: target.id,
-      overrideAccess: true,
-    })
-    assert.equal(await countVerified(), 1)
+    // Every matching record but one is deleted and committed; the one that
+    // would remove the last usable administrator is reported in `errors`.
+    assert.equal(result.docs.length, mine - 1)
+    assert.equal(await usableCount(), 1)
   })
 })
 
-describe('removal outside Payload while the server is running', () => {
-  it(`the running check refuses within ${ABSENCE_WINDOW_MS} ms of the last administrator being removed`, async () => {
-    assert.equal(await countVerified(), 1)
-
-    let refusedAt: number | undefined
-    let refusal: RefusalEvent | undefined
-    const refused = new Promise<void>((resolve) => {
-      const watch = createAdministratorWatch({
-        // Real probe, real timer, default interval: the stated window.
-        probe: createDatabaseProbe(freshUrl.toString()),
-        refuse: (event) => {
-          refusedAt = Date.now()
-          refusal = event
-          resolve()
-        },
-      })
-      void watch.start().then((ok) => assert.equal(ok, true))
-    })
-
-    // Let at least one interval check pass first.
-    await new Promise((resolve) => setTimeout(resolve, 1_000))
-    const removedAt = Date.now()
-    await sqlOnFresh('DELETE FROM "users"')
-
-    await Promise.race([
-      refused,
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error('the check did not refuse in time')),
-          ABSENCE_WINDOW_MS + 2_000,
-        ),
-      ),
-    ])
-
-    assert.equal(refusal?.phase, 'running')
-    assert.equal(refusal?.reason, 'absent')
-    assert.ok(refusedAt !== undefined)
-    const elapsed = refusedAt - removedAt
-    assert.ok(
-      elapsed <= ABSENCE_WINDOW_MS,
-      `refused after ${elapsed} ms, window is ${ABSENCE_WINDOW_MS} ms`,
+describe('the running check against the real database', () => {
+  it(`refuses within ${ABSENCE_WINDOW_MS} ms once no usable administrator remains`, async (t) => {
+    assert.equal(await usableCount(), 1)
+    const { refusedAt, event, removedAt } = await watchUntilRefusal(
+      async () => {
+        await direct.query(
+          `DELETE FROM "payload_kv" WHERE "key" IN (
+           SELECT $1 || u."id"::text FROM "users" u WHERE u."email" LIKE $2)`,
+          [BINDING_KEY_PREFIX, `%${DOMAIN}`],
+        )
+      },
     )
-  })
-})
-
-describe('restoring an empty database', () => {
-  it('a database replaced underneath the running check is refused', async () => {
-    // Back to a state with an administrator, then start watching.
-    await payload.create({
-      collection: 'users',
-      data: accountData('restore'),
-      overrideAccess: true,
-      context: bootstrapContext(),
-      depth: 0,
-    })
-    assert.equal(await countVerified(), 1)
-
-    let refusal: RefusalEvent | undefined
-    const refused = new Promise<void>((resolve) => {
-      const watch = createAdministratorWatch({
-        probe: createDatabaseProbe(freshUrl.toString()),
-        refuse: (event) => {
-          refusal = event
-          resolve()
-        },
-      })
-      void watch.start()
-    })
-    await new Promise((resolve) => setTimeout(resolve, 500))
-
-    // Replace the database with an empty one under the same name, as a
-    // restore of an empty dump onto a recreated database would.
-    await closePayload()
-    await dropFreshDatabase()
-    await createFreshDatabase()
-
-    await Promise.race([
-      refused,
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error('the check did not refuse in time')),
-          ABSENCE_WINDOW_MS + 2_000,
-        ),
-      ),
-    ])
-
-    assert.equal(refusal?.phase, 'running')
+    assert.equal(event.reason, 'absent')
     assert.ok(
-      refusal?.reason === 'schema-missing' || refusal?.reason === 'absent',
-      `reason ${refusal?.reason}`,
+      refusedAt - removedAt <= ABSENCE_WINDOW_MS,
+      `refused ${refusedAt - removedAt} ms after the change`,
+    )
+    t.diagnostic(
+      `measured: refused ${refusedAt - removedAt} ms after the change`,
     )
   })
 
-  it('a boot against the empty restored database refuses', async () => {
+  it(`a locked administrator table stops the server within ${STALE_LIMIT_MS} ms, without leaking connections`, async (t) => {
+    await commands.recoverAdministrator(payload, {
+      email: (
+        await rows<{ email: string }>(
+          `SELECT "email" FROM "users" WHERE "email" LIKE $1 AND "email" <> $2 LIMIT 1`,
+          [`%${DOMAIN}`, ANCHOR],
+        )
+      )[0]?.email,
+      password: PASSWORD,
+    })
+    assert.equal(await usableCount(), 1)
+
+    const locker = new pg.Client({ connectionString: target })
+    await locker.connect()
+    try {
+      const { refusedAt, event, lastConfirmedAt } = await watchUntilRefusal(
+        async () => {
+          await locker.query('BEGIN')
+          await locker.query('LOCK TABLE "payload_kv" IN ACCESS EXCLUSIVE MODE')
+        },
+      )
+      assert.equal(event.reason, 'stale')
+      assert.ok(
+        refusedAt - lastConfirmedAt <= STALE_LIMIT_MS,
+        `refused ${refusedAt - lastConfirmedAt} ms after the last confirmation`,
+      )
+      t.diagnostic(
+        `measured: refused ${refusedAt - lastConfirmedAt} ms after the last confirmation`,
+      )
+    } finally {
+      await locker.query('ROLLBACK').catch(() => undefined)
+      await locker.end()
+    }
+
+    // Abandoned probes release their server sessions once the lock is gone.
+    await new Promise((resolve) => setTimeout(resolve, 3_000))
+    const [row] = await rows<{ count: number }>(
+      `SELECT count(*)::int AS "count" FROM pg_stat_activity
+        WHERE application_name = 'sazejchytre-admin-presence' AND state <> 'idle'`,
+    )
+    assert.equal(row?.count, 0)
+  })
+
+  it('an unreachable database refuses at boot within the probe deadline', async (t) => {
+    const server = net.createServer()
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as net.AddressInfo).port
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+
+    const closed = new URL(target)
+    closed.port = String(port)
+    const started = Date.now()
     const refusals: RefusalEvent[] = []
     const watch = createAdministratorWatch({
-      probe: createDatabaseProbe(freshUrl.toString()),
+      probe: newProbe(closed.toString()).probe,
       refuse: (event) => refusals.push(event),
     })
     assert.equal(await watch.start(), false)
-    assert.equal(refusals[0]?.reason, 'schema-missing')
+    assert.equal(refusals[0]?.reason, 'unavailable')
+    const elapsed = Date.now() - started
+    t.diagnostic(`measured: refused at boot after ${elapsed} ms`)
+    assert.ok(elapsed <= PROBE_DEADLINE_MS + 250)
+  })
+
+  it('a server that accepts and never answers is abandoned at the deadline and its socket closed', async (t) => {
+    const sockets = new Set<net.Socket>()
+    let closedSockets = 0
+    const blackhole = net.createServer((socket) => {
+      sockets.add(socket)
+      // Read and discard, so the end of the connection is observed.
+      socket.resume()
+      socket.on('close', () => (closedSockets += 1))
+    })
+    await new Promise<void>((resolve) =>
+      blackhole.listen(0, '127.0.0.1', resolve),
+    )
+    const hung = new URL(target)
+    hung.port = String((blackhole.address() as net.AddressInfo).port)
+    try {
+      const started = Date.now()
+      const refusals: RefusalEvent[] = []
+      const watch = createAdministratorWatch({
+        probe: newProbe(hung.toString()).probe,
+        refuse: (event) => refusals.push(event),
+      })
+      assert.equal(await watch.start(), false)
+      const elapsed = Date.now() - started
+      assert.ok(
+        elapsed >= PROBE_DEADLINE_MS - 50 && elapsed <= PROBE_DEADLINE_MS + 250,
+        `settled after ${elapsed} ms`,
+      )
+      t.diagnostic(`measured: hung server abandoned after ${elapsed} ms`)
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      assert.equal(sockets.size, closedSockets, 'every probe socket closed')
+    } finally {
+      for (const socket of sockets) socket.destroy()
+      blackhole.close()
+    }
+  })
+
+  it('healthy probes reuse one connection', async () => {
+    const probe = newProbe()
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal(
+        (await probe.probe(new AbortController().signal)).kind,
+        'present',
+      )
+    }
+    assert.equal(probe.opened(), 1)
   })
 })
+
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Start a watch with the real probe and the default timing, wait for the
+ * first probe after boot to confirm, apply `change`, and wait for the
+ * refusal.
+ */
+async function watchUntilRefusal(change: () => Promise<void>) {
+  let lastConfirmedAt = 0
+  let event: RefusalEvent | undefined
+  let refusedAt = 0
+  const real = newProbe()
+  const refused = new Promise<void>((resolve) => {
+    const watch = createAdministratorWatch({
+      probe: async (signal) => {
+        const startedAt = Date.now()
+        const result = await real.probe(signal)
+        if (result.kind === 'present') lastConfirmedAt = startedAt
+
+        return result
+      },
+      refuse: (e) => {
+        event = e
+        refusedAt = Date.now()
+        resolve()
+      },
+    })
+    void watch.start().then((ok) => assert.equal(ok, true))
+  })
+  await new Promise((resolve) => setTimeout(resolve, 6_000))
+  const removedAt = Date.now()
+  await change()
+  await Promise.race([
+    refused,
+    new Promise((_, reject) =>
+      setTimeout(
+        () => reject(new Error('no refusal in time')),
+        STALE_LIMIT_MS + 5_000,
+      ),
+    ),
+  ])
+
+  return {
+    event: event as RefusalEvent,
+    refusedAt,
+    removedAt,
+    lastConfirmedAt,
+  }
+}
+
+/**
+ * Run a private command in a separate process, pause it at `step` inside its
+ * transaction, and kill it with SIGKILL: a real interruption, not an error.
+ */
+async function killChildAt(
+  command: 'init' | 'recover',
+  step: string,
+  address: string,
+) {
+  const child = spawn(
+    process.execPath,
+    [
+      '--no-deprecation',
+      '--import',
+      'tsx',
+      '--input-type=module',
+      '--eval',
+      `
+      process.env.NODE_ENV = 'test'
+      const { getPayload } = await import('payload')
+      const { default: config } = await import('./src/payload.config.ts')
+      const commands = await import('./src/lib/admin-presence/commands.ts')
+      const payload = await getPayload({ config })
+      const checkpoint = (step) => {
+        if (step !== ${JSON.stringify(step)}) return
+        process.send('paused')
+        return new Promise(() => {})
+      }
+      const args = { email: ${JSON.stringify(address)}, name: 'Killed', password: ${JSON.stringify(SECOND)}, checkpoint }
+      await (${JSON.stringify(command)} === 'init'
+        ? commands.initAdministrator(payload, args)
+        : commands.recoverAdministrator(payload, args))
+      process.send('finished')
+    `,
+    ],
+    {
+      env: { ...process.env, DATABASE_URL: target },
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    },
+  )
+  const exited = once(child, 'exit')
+  try {
+    const [message] = await Promise.race([
+      once(child, 'message', { signal: AbortSignal.timeout(300_000) }),
+      exited.then(() => {
+        throw new Error('The command exited before reaching the step.')
+      }),
+    ])
+    assert.equal(message, 'paused')
+  } finally {
+    child.kill('SIGKILL')
+    await exited
+  }
+  // The server notices the dead connection and rolls the transaction back.
+  for (let i = 0; i < 50; i += 1) {
+    const [row] = await rows<{ count: number }>(
+      `SELECT count(*)::int AS "count" FROM pg_stat_activity
+        WHERE datname = current_database() AND state LIKE 'idle in transaction%'
+          AND backend_xid IS NOT NULL AND pid <> pg_backend_pid()`,
+    )
+    if (row?.count === 0) return
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}

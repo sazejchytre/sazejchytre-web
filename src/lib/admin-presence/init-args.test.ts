@@ -3,14 +3,17 @@ import { describe, it } from 'node:test'
 
 import {
   checkAdministratorPassword,
-  parseInitArguments,
+  needsPassword,
+  parseCommandArguments,
   passwordFromStdinText,
+  setsPassword,
 } from './init-args.ts'
 
-describe('parseInitArguments', () => {
-  it('reads email and name, normalising the email', () => {
+describe('parseCommandArguments', () => {
+  it('reads init with email and name, normalising the email', () => {
     assert.deepEqual(
-      parseInitArguments([
+      parseCommandArguments([
+        'init',
         '--email',
         ' Owner@Example.TEST ',
         '--name',
@@ -19,6 +22,7 @@ describe('parseInitArguments', () => {
       {
         ok: true,
         value: {
+          command: 'init',
           email: 'owner@example.test',
           name: 'Owner',
           passwordFromStdin: false,
@@ -28,50 +32,92 @@ describe('parseInitArguments', () => {
   })
 
   it('accepts --flag=value and --password-stdin', () => {
-    const parsed = parseInitArguments([
+    const parsed = parseCommandArguments([
+      'verify',
       '--email=owner@example.test',
-      '--name=The Owner',
       '--password-stdin',
     ])
-    assert.equal(parsed.ok, true)
     assert.ok(parsed.ok && parsed.value.passwordFromStdin)
-    assert.ok(parsed.ok && parsed.value.name === 'The Owner')
+  })
+
+  it('recover takes --email or --id, optionally a new email and name', () => {
+    assert.ok(parseCommandArguments(['recover', '--id', '7']).ok)
+    assert.ok(
+      parseCommandArguments(['recover', '--email', 'a@b.cz', '--name', 'A']).ok,
+    )
+    const byId = parseCommandArguments([
+      'recover',
+      '--id',
+      '7',
+      '--email',
+      'new@b.cz',
+    ])
+    assert.ok(byId.ok && byId.value.id === 7 && byId.value.email === 'new@b.cz')
+    assert.equal(parseCommandArguments(['recover']).ok, false)
+    assert.equal(parseCommandArguments(['recover', '--id', '0']).ok, false)
+    assert.equal(parseCommandArguments(['recover', '--id', 'x']).ok, false)
+  })
+
+  it('status takes no options', () => {
+    assert.ok(parseCommandArguments(['status']).ok)
+    assert.equal(
+      parseCommandArguments(['status', '--email', 'a@b.cz']).ok,
+      false,
+    )
+  })
+
+  it('requires a known command', () => {
+    assert.equal(parseCommandArguments([]).ok, false)
+    assert.equal(parseCommandArguments(['--email', 'a@b.cz']).ok, false)
+    assert.equal(parseCommandArguments(['reset']).ok, false)
   })
 
   it('never accepts the password as an argument', () => {
     for (const argv of [
-      ['--email', 'a@b.cz', '--name', 'x', '--password', 'secret'],
-      ['--email', 'a@b.cz', '--name', 'x', '--password=secret'],
+      ['init', '--email', 'a@b.cz', '--name', 'x', '--password', 'secret'],
+      ['verify', '--email', 'a@b.cz', '--password=secret'],
     ]) {
-      const parsed = parseInitArguments(argv)
+      const parsed = parseCommandArguments(argv)
       assert.equal(parsed.ok, false)
       assert.ok(!parsed.ok && /not accepted as an argument/.test(parsed.error))
     }
   })
 
-  it('requires a valid email and a name', () => {
-    assert.equal(parseInitArguments(['--name', 'x']).ok, false)
+  it('init requires a valid email and a name', () => {
+    assert.equal(parseCommandArguments(['init', '--name', 'x']).ok, false)
     assert.equal(
-      parseInitArguments(['--email', 'nope', '--name', 'x']).ok,
+      parseCommandArguments(['init', '--email', 'nope', '--name', 'x']).ok,
       false,
     )
-    assert.equal(parseInitArguments(['--email', 'a@b.cz']).ok, false)
+    assert.equal(parseCommandArguments(['init', '--email', 'a@b.cz']).ok, false)
     assert.equal(
-      parseInitArguments(['--email', 'a@b.cz', '--name', ' ']).ok,
+      parseCommandArguments(['init', '--email', 'a@b.cz', '--name', ' ']).ok,
       false,
     )
-    assert.equal(parseInitArguments(['--email', '--name', 'x']).ok, false)
   })
 
   it('rejects unknown arguments', () => {
-    const parsed = parseInitArguments([
-      '--email',
-      'a@b.cz',
-      '--name',
-      'x',
-      '--force',
-    ])
-    assert.equal(parsed.ok, false)
+    assert.equal(
+      parseCommandArguments([
+        'init',
+        '--email',
+        'a@b.cz',
+        '--name',
+        'x',
+        '--force',
+      ]).ok,
+      false,
+    )
+  })
+})
+
+describe('password needs per command', () => {
+  it('status needs none; init and recover set one; verify checks one', () => {
+    assert.equal(needsPassword('status'), false)
+    assert.equal(needsPassword('verify'), true)
+    assert.equal(setsPassword('init'), true)
+    assert.equal(setsPassword('recover'), true)
+    assert.equal(setsPassword('verify'), false)
   })
 })
 
@@ -82,19 +128,14 @@ describe('checkAdministratorPassword', () => {
   })
 
   it('applies the common-password list', () => {
-    // 16+ characters, and on the bundled list after normalisation.
-    const verdict = checkAdministratorPassword('ASDFGHJKLZXCVBNM')
-    assert.deepEqual(verdict, {
+    assert.deepEqual(checkAdministratorPassword('ASDFGHJKLZXCVBNM'), {
       ok: false,
       error: 'The password is on the list of common passwords.',
     })
   })
 
-  it('refuses a password made only of spaces', () => {
+  it('refuses spaces only, and absurdly long input', () => {
     assert.equal(checkAdministratorPassword(' '.repeat(16)).ok, false)
-  })
-
-  it('refuses absurdly long input', () => {
     assert.equal(checkAdministratorPassword('x'.repeat(500)).ok, false)
   })
 })

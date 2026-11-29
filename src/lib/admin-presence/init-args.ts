@@ -1,6 +1,6 @@
 /**
- * Argument and password rules for the initialization command
- * (`src/scripts/admin-init.ts`).
+ * Arguments and password rules for the private command
+ * (`src/scripts/admin-access.ts`).
  *
  * The password is never accepted as an argument or an environment variable:
  * both end up in shell history, process listings and container metadata. It
@@ -14,36 +14,58 @@ import { checkPassword } from '../auth/password-policy.ts'
 
 import { ADMINISTRATOR_MIN_PASSWORD_LENGTH } from './policy.ts'
 
-export type InitArguments = {
-  email: string
-  name: string
+export type Command = 'init' | 'verify' | 'recover' | 'status'
+
+export type CommandArguments = {
+  command: Command
+  email?: string
+  id?: number
+  name?: string
   passwordFromStdin: boolean
 }
 
 export type ParseResult =
-  { ok: true; value: InitArguments } | { ok: false; error: string }
+  { ok: true; value: CommandArguments } | { ok: false; error: string }
 
-export const USAGE =
-  'Usage: admin-init --email <address> --name <display name> [--password-stdin]\n' +
-  '  The password is read from a hidden prompt, or from standard input with\n' +
-  '  --password-stdin. It is never accepted as an argument.'
+export const USAGE = [
+  'Usage: admin-access <command> [options]',
+  '  init     --email <address> --name <display name>   create the first administrator',
+  '  verify   --email <address>                         verify and bind an existing password',
+  '  recover  (--email <address> | --id <n>) [--email <new>] [--name <n>]',
+  '                                                     set a new password, clear the lockout,',
+  '                                                     revoke sessions, verify and bind',
+  '  status                                             what the presence check sees',
+  '  Passwords come from a hidden prompt, or standard input with --password-stdin.',
+  '  They are never accepted as an argument.',
+].join('\n')
 
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+const COMMANDS: readonly Command[] = ['init', 'verify', 'recover', 'status']
 
-export const parseInitArguments = (argv: readonly string[]): ParseResult => {
+export const parseCommandArguments = (argv: readonly string[]): ParseResult => {
+  const [first, ...rest] = argv
+  if (!first || !COMMANDS.includes(first as Command)) {
+    return {
+      ok: false,
+      error: 'Give a command: init, verify, recover or status.',
+    }
+  }
+  const command = first as Command
+
   let email: string | undefined
   let name: string | undefined
+  let id: number | undefined
   let passwordFromStdin = false
 
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index] ?? ''
+  for (let index = 0; index < rest.length; index += 1) {
+    const argument = rest[index] ?? ''
     const [flag, inline] = argument.startsWith('--')
       ? (argument.split(/=(.*)/s, 2) as [string, string | undefined])
       : [argument, undefined]
 
     const takeValue = (): string | undefined => {
       if (inline !== undefined) return inline
-      const next = argv[index + 1]
+      const next = rest[index + 1]
       if (next === undefined || next.startsWith('--')) return undefined
       index += 1
 
@@ -61,6 +83,14 @@ export const parseInitArguments = (argv: readonly string[]): ParseResult => {
         if (name === undefined)
           return { ok: false, error: '--name needs a value.' }
         break
+      case '--id': {
+        const value = takeValue()
+        if (value === undefined || !/^[1-9][0-9]{0,9}$/.test(value)) {
+          return { ok: false, error: '--id needs a positive integer.' }
+        }
+        id = Number(value)
+        break
+      }
       case '--password-stdin':
         passwordFromStdin = true
         break
@@ -75,22 +105,62 @@ export const parseInitArguments = (argv: readonly string[]): ParseResult => {
     }
   }
 
-  const trimmedEmail = email?.trim().toLowerCase() ?? ''
-  const trimmedName = name?.trim() ?? ''
+  const normalisedEmail = email?.trim().toLowerCase()
+  const trimmedName = name?.trim()
 
-  if (!EMAIL.test(trimmedEmail)) {
-    return { ok: false, error: 'A valid --email is required.' }
+  if (normalisedEmail !== undefined && !EMAIL.test(normalisedEmail)) {
+    return { ok: false, error: 'The --email value is not a valid address.' }
+  }
+  if (trimmedName !== undefined && trimmedName.length === 0) {
+    return { ok: false, error: 'The --name value is empty.' }
   }
 
-  if (trimmedName.length === 0) {
-    return { ok: false, error: 'A non-empty --name is required.' }
+  switch (command) {
+    case 'init':
+      if (!normalisedEmail || !trimmedName) {
+        return { ok: false, error: 'init needs --email and --name.' }
+      }
+      break
+    case 'verify':
+      if (!normalisedEmail || id !== undefined) {
+        return { ok: false, error: 'verify needs --email (and no --id).' }
+      }
+      break
+    case 'recover':
+      if (!normalisedEmail && id === undefined) {
+        return { ok: false, error: 'recover needs --email or --id.' }
+      }
+      break
+    case 'status':
+      if (
+        normalisedEmail ||
+        trimmedName ||
+        id !== undefined ||
+        passwordFromStdin
+      ) {
+        return { ok: false, error: 'status takes no options.' }
+      }
+      break
   }
 
   return {
     ok: true,
-    value: { email: trimmedEmail, name: trimmedName, passwordFromStdin },
+    value: {
+      command,
+      ...(normalisedEmail ? { email: normalisedEmail } : {}),
+      ...(trimmedName ? { name: trimmedName } : {}),
+      ...(id !== undefined ? { id } : {}),
+      passwordFromStdin,
+    },
   }
 }
+
+/** Does this command need a password? */
+export const needsPassword = (command: Command): boolean => command !== 'status'
+
+/** Does this command set a NEW password (so it is checked and asked twice)? */
+export const setsPassword = (command: Command): boolean =>
+  command === 'init' || command === 'recover'
 
 export type PasswordVerdict = { ok: true } | { ok: false; error: string }
 

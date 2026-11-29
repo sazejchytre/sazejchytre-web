@@ -117,99 +117,170 @@ domain, restrict origin access to Cloudflare's address ranges.
 4. Run `pnpm migrate` (then `pnpm auth:migrate` if better-auth changed) from
    the new image as a one-off container.
 5. Start the new app container, wait for `/healthz` 200. On a database without
-   a verified administrator the container does not become healthy: it exits
+   a usable administrator the container does not become healthy: it exits
    with code 78 and logs `[admin-presence] Refusing to start`. That is the
    intended state of a fresh install; follow "First administrator" below.
 
-## First administrator (private initialization)
+## First administrator (private initialization and recovery)
 
-A production server runs only while at least one **verified administrator**
-exists: a row in Payload's `users` collection with an email and a stored
-password, the only kind of account that can sign in to `/admin`. Every user
-in that collection is a full administrator.
+A production server runs only while at least one **usable administrator**
+exists. Every user in Payload's `users` collection is a full administrator.
+
+### What "usable" means
+
+An account is usable when it has a well-formed email, a stored password salt
+and hash, **and** a credential binding that matches them. A binding is a
+digest of the account id, salt and hash, kept in Payload's internal
+key-value table (`payload_kv`, no API access). It is written only in a
+transaction in which Payload's own password check has just accepted a
+password for exactly that salt and hash:
+
+- a successful sign-in, or a password reset through Payload;
+- a password change through Payload (panel or REST): the new password is
+  verified with Payload's sign-in in the same transaction, or the change does
+  not commit;
+- the private command below.
+
+Any other change to the salt or hash (SQL, a corrupted or partial restore, a
+hand-edited row) no longer matches the binding, so the account stops
+counting. A binding proves the stored credential accepted a password and has
+not changed since; **it does not prove anyone still knows that password.**
+
+A temporarily locked account (5 failed sign-ins, 10 minutes) **stays usable**
+and does not stop the server: the lock expires by itself, and treating it as
+absence would let anyone stop the site by failing to sign in. Locks are
+logged separately (`[admin-presence] … temporarily locked out`).
 
 ### What the application enforces
 
-| Situation                                                                                              | Result                                                                                                                               |
-| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Server starts, no verified administrator (fresh install, empty restore, wrong database)                | `next start` exits with code **78** before serving any request. Log: `[admin-presence] Refusing to start: …`                         |
-| Server running, last administrator removed outside Payload (SQL, restore, database swapped underneath) | The process exits with code 78 within **8 s** (check every 5 s, each bounded to 3 s). Log: `[admin-presence] Stopping the server: …` |
-| Server running, database stops answering                                                               | Tolerated for 15 s after the last good check (cold start, network blip), then the process exits with code 78                         |
-| Removing the last administrator in the panel or through the REST API                                   | Refused with 409, in every environment. Concurrent and bulk deletes are serialised under a database lock                             |
-| Creating a user without being a signed-in administrator, outside development                           | Refused with 403, whichever route the request comes through                                                                          |
-| `next dev` (`NODE_ENV=development`)                                                                    | Nothing above except the last-administrator rule. Payload's default setup flow works on a fresh local database                       |
+| Situation                                                                                                        | Result                                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Server starts with no usable administrator (fresh install, empty restore, wrong database, corrupted credentials) | `next start` exits with code **78** before serving any request. Log: `[admin-presence] Refusing to start: …`                                                  |
+| Server running; no usable administrator remains (any route: SQL, restore, database replaced)                     | Process exits with code 78 within **8 s** of the change, while the database answers. Log: `[admin-presence] Stopping the server: …`                           |
+| Server running; database unreachable, locked or too slow                                                         | Process exits with code 78 at most **15 s** after the start of the last check that confirmed a usable administrator                                           |
+| Removing the last usable administrator in the panel or through the REST API                                      | Refused with 409, in every environment                                                                                                                        |
+| Bulk delete that includes every usable administrator                                                             | Payload deletes and commits every other matching record; the one that would remove the last usable administrator is kept and reported in `errors` (HTTP 400)  |
+| Creating a user without being a signed-in administrator, outside explicit development                            | Refused with 403, whichever route the request comes through. A missing or unknown `NODE_ENV` gets these rules too                                             |
+| Changing the password of an account that is locked out                                                           | Refused with 409 (the new password cannot be verified while locked); use `recover`                                                                            |
+| `next dev` (`NODE_ENV=development` exactly)                                                                      | Presence is not enforced, and Payload's own setup flow works on a fresh local database. The last-administrator and password re-verification rules still apply |
 
-Nothing is cached between checks; the window is the check interval plus its
-timeout. With `restart: unless-stopped` a stopped container is restarted and
-runs the boot check again, so it keeps refusing until an administrator
-exists. The check opens one extra database connection
-(`application_name = sazejchytre-admin-presence`) and queries every 5 s,
-which also keeps a scale-to-zero database compute awake.
+**Timing.** A check starts every 5 s (start to start). Each check has a hard
+3 s deadline covering connection and query; the query also carries a 2.5 s
+server-side statement and lock timeout. A check that misses its deadline is
+abandoned and its connection destroyed, so checks never overlap or pile up.
+A separate watchdog timer (every 250 ms) stops the server between 14.5 s and
+15 s after the last confirmation (the extra 250 ms absorbs a late timer); it does not wait for any check, so a hung database
+cannot hold it off. Nothing is cached between checks. Measured locally: see
+the PR for SC-019. **Limit:** both timers run on the Node.js event loop. If
+the loop is blocked by a long synchronous task, they fire late by that much;
+a blocked loop serves no requests either, and Node runs due timers before it
+reads new connections.
 
-### Procedure
+**Connection overhead.** The check keeps one connection of its own
+(`application_name = sazejchytre-admin-presence`), reused across checks, and
+sends one short round trip every 5 s. The limits are set with `SET LOCAL`
+inside the probe's transaction, which is safe behind a transaction-mode
+connection pooler. Querying every 5 s keeps a scale-to-zero database compute
+awake.
 
-Run this **before the host is reachable from the internet** (on a fresh
-install, before the reverse proxy forwards to the container), and again only
-after a restore that left no administrator. It needs a terminal on the
-server; it is not reachable over HTTP.
+With `restart: unless-stopped` a stopped container is restarted and runs the
+boot check again, so it keeps refusing until an administrator is usable.
 
-1. Confirm which database you are about to write to. The command prints the
-   database name first; stop if it is not the one you expect.
-2. Run the initialization from the same one-off tooling container used for
-   migrations (it needs the source tree and `tsx`, as `pnpm migrate` does;
-   SC-009 defines the image and the service name, written `tools` here):
+### The private command
 
-   ```bash
+`src/scripts/admin-access.ts` runs from a shell on the server, with the web
+application running or stopped. It is not reachable over HTTP and does not
+use email. Each command is **one database transaction** under the same lock
+as the panel, in every environment: it completes or leaves nothing behind.
+After any interruption (Ctrl-C, a killed container, a lost connection) simply
+run it again.
+
+| Command                                                                  | What it does                                                                                                                                 |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`                                                                 | Per account id: `usable`, `unbound`, `stale` or `no-credential`, and whether it is locked out. Prints no credentials                         |
+| `init --email <a> --name <n>`                                            | Creates the first administrator, only while no usable one exists, and verifies it                                                            |
+| `verify --email <a>`                                                     | Verifies the current password of an existing account and binds it (for example an account created before this rule existed)                  |
+| `recover --email <a>` or `recover --id <n> [--email <new>] [--name <n>]` | Sets a new password on an existing account in any state, clears its lockout and reset token, revokes all its sessions, verifies and binds it |
+
+Passwords come from a hidden prompt (asked twice when a new one is set), or
+from standard input with `--password-stdin`; never from an argument or a
+variable. A new password needs at least 16 characters and is checked against
+the common-password list. The command prints no password, salt, hash, token
+or connection string, and reduces database errors to their class and
+SQLSTATE. Exit codes: 0 done · 2 refused · 3 refused because the account is
+locked out · 1 other error. In every non-zero case nothing was changed.
+
+Recovery needs shell access to the server and the database credentials;
+that is the trust boundary. It adds no HTTP route and does not bypass the
+public sign-in lockout. Failed `verify` attempts count towards the lockout
+like any failed sign-in.
+
+### Procedure: fresh install
+
+Run this **before the host is reachable from the internet**, from the same
+one-off tooling container used for migrations (it needs the source tree and
+`tsx`, as `pnpm migrate` does; SC-009 defines the image and the service name,
+written `tools` here):
+
+1. ```bash
    cd /srv/sazejchytre/production
    docker compose run --rm -it tools \
-     node --no-deprecation --import tsx src/scripts/admin-init.ts \
-       --email 'owner@example.cz' --name 'Owner Name'
+     node --no-deprecation --import tsx src/scripts/admin-access.ts \
+       init --email 'owner@example.cz' --name 'Owner Name'
    ```
 
-   Locally, against a disposable database, the same command is:
+   Locally, against a disposable database:
 
    ```bash
    node --env-file-if-exists=.env --no-deprecation --import tsx \
-     src/scripts/admin-init.ts --email 'owner@example.test' --name 'Owner'
+     src/scripts/admin-access.ts init --email 'owner@example.test' --name 'Owner'
    ```
 
-   It prompts twice for the password without echoing it. To pipe it from a
-   password manager instead, add `--password-stdin` and drop `-t` from
-   `docker compose run`. The password is never accepted as an argument or an
-   environment variable. Minimum 16 characters; common passwords are refused.
-
-3. Expected output, in this order:
+2. Check the first line names the database you expect. Expected output:
 
    ```
-   admin-init: database "<name>"
-   admin-init: administrator created (id <n>)
-   admin-init: sign-in with the new credentials verified
-   admin-init: verified administrators: 1
+   admin-access: database "<name>"
+   admin-access: administrator created (id <n>)
+   admin-access: password verified with Payload sign-in; credential bound
+   admin-access: usable administrators: 1
    ```
 
-   Exit code 0. Exit code 2 means refused (an administrator already exists,
-   bad arguments, weak password); nothing was created. The command refuses
-   whenever a verified administrator exists, under the same database lock as
-   the panel, so it cannot add a second account behind an existing owner's
-   back. Further administrators are created by a signed-in administrator in
-   the panel.
+3. Start the application container. The log shows
+   `[admin-presence] usable administrator present; checking every 5 s` and
+   `/healthz` answers 200.
+4. Sign in at `/admin` through the access path restricted to the operator
+   (SC-009). Record the date and the output of step 2, without the email
+   address, in the private tracker.
 
-4. Start the application container. The log shows
-   `[admin-presence] verified administrator present; re-checking every 5 s`
-   and `/healthz` answers 200.
-5. Sign in at `/admin` through the access path that is restricted to the
-   operator (SC-009), and record the date and the output of step 3, without
-   the email address, in the private tracker.
+Further administrators are created by a signed-in administrator in the panel.
 
-A lost password for an existing account is recovered with the panel's
-"forgot password" email (Resend must be configured), not with this command.
+### Procedure: restore, damaged or inaccessible account
 
-### After a restore
+Bindings are rows in `payload_kv`, so a full dump and restore carries them
+with the accounts. If the server stops with code 78 after a restore, or an
+administrator cannot sign in:
 
-Restoring a backup restores its administrators. If the server stops with
-code 78 after a restore, the restored data has no verified administrator:
-keep the host closed and run the procedure above against the restored
-database before starting the container again.
+1. Keep the host closed. Run `status` to see each account's state.
+2. If the password is known and the account is `unbound`: `verify`.
+3. Otherwise (`stale`, `no-credential`, forgotten password, lockout that
+   cannot wait): `recover`. It revokes every session of that account.
+4. Start the container again and check the log line from step 3 above.
+
+`init` refuses while any usable administrator exists and never reuses an
+existing account; damaged accounts are repaired with `recover`. Payload's
+"forgot password" email is not a recovery route here: no email adapter is
+configured for administrators.
+
+### Remaining limitations
+
+- A binding is evidence about the stored credential, not about who knows the
+  password. A second factor is SC-026 (D-015); its verification sign-ins
+  inside the commands above discard their sessions in the same transaction
+  and issue nothing to the caller.
+- The bounds hold while the event loop is responsive (see "Timing").
+- Not yet run on the VPS. The `docker compose run … tools` wrapper assumes the
+  tooling image SC-009 defines; the restart loop depends on the compose
+  restart policy.
 
 ## Backups and restore
 
@@ -220,7 +291,7 @@ database before starting the container again.
 - **Restore drill before launch:** restore last night's dump into a new Neon
   branch, point staging at it, open history and an invoice. Record the date
   and duration in `docs/LAUNCH-CHECKLIST.md`. The staging server starts only
-  if the restored data contains a verified administrator (see "First
+  if the restored data contains a usable administrator (see "First
   administrator").
 
 ## Rollback

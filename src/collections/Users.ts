@@ -2,8 +2,11 @@ import type { CollectionConfig } from 'payload'
 
 import { canAccessAdminPanel, isAdmin } from '@/lib/access'
 import {
+  bindOnLogin,
+  guardAdministratorChanges,
   refuseLastAdministratorRemoval,
-  refuseUnauthorisedAdministratorCreation,
+  removeBindingAfterDelete,
+  reverifyNewPassword,
 } from '@/lib/admin-presence/hooks'
 
 /**
@@ -14,23 +17,19 @@ import {
  * read to non-auth collections, and inheriting a default is how a collection
  * ends up world-readable by accident.
  *
- * HOW ADMINISTRATORS COME INTO EXISTENCE
+ * ADMINISTRATOR RULES (`src/lib/admin-presence/`)
  *
- * Outside development, only two ways:
- *   - a signed-in administrator creates another one (REST or the panel);
- *   - the private initialization command (`src/scripts/admin-init.ts`,
- *     procedure in `docs/DEPLOYMENT.md`) creates the first one, and only
- *     while no verified administrator exists.
- *
- * The rule lives in the `beforeOperation` hook, which runs on every create
- * regardless of access overrides. Under `next dev` Payload's default setup
- * flow is left as it is, so a fresh local database is usable without extra
- * steps.
- *
- * The last verified administrator cannot be removed through Payload
- * (`beforeDelete`). Removal by any other route — SQL, a restore, a different
- * database — is caught by the running server's presence check, which stops
- * the server (`src/lib/admin-presence/runtime.ts`).
+ * - Outside explicit development (`NODE_ENV=development`), an account is
+ *   created only by a signed-in administrator, or by the private command
+ *   (`src/scripts/admin-access.ts`, `docs/DEPLOYMENT.md`) while no usable
+ *   administrator exists. The rule lives in `beforeOperation`, which runs on
+ *   every create regardless of access overrides.
+ * - A new password is verified with Payload's own sign-in in the same
+ *   transaction, and a successful sign-in binds the stored credential. Only
+ *   bound, unchanged credentials make an account "usable".
+ * - The last usable administrator cannot be removed through Payload.
+ *   Removal by any other route is caught by the running server's presence
+ *   check, which stops the server (`src/lib/admin-presence/runtime.ts`).
  */
 export const Users: CollectionConfig = {
   slug: 'users',
@@ -49,8 +48,8 @@ export const Users: CollectionConfig = {
     hidden: false,
   },
   access: {
-    // Every user is created by an administrator. The initialization command
-    // is the one exception, enforced in `beforeOperation` below.
+    // Every user is created by an administrator. The private command is the
+    // one exception, enforced in `beforeOperation` below.
     create: isAdmin,
     read: isAdmin,
     update: isAdmin,
@@ -59,8 +58,11 @@ export const Users: CollectionConfig = {
     unlock: isAdmin,
   },
   hooks: {
-    beforeOperation: [refuseUnauthorisedAdministratorCreation],
+    beforeOperation: [guardAdministratorChanges],
+    afterChange: [reverifyNewPassword],
+    beforeLogin: [bindOnLogin],
     beforeDelete: [refuseLastAdministratorRemoval],
+    afterDelete: [removeBindingAfterDelete],
   },
   fields: [
     {
