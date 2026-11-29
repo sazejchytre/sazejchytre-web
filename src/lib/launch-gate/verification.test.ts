@@ -1,23 +1,40 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { execFile, spawnSync } from 'node:child_process'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { createServer, type RequestListener } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { before, describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 
 import { LAUNCH_MODES } from './modes.ts'
 import { discoverAppRoutes } from './route-inventory.ts'
-import { HTTP_METHODS } from './routes.ts'
+import { HTTP_METHODS, classifyPath } from './routes.ts'
 import { PLACEHOLDER_ENV } from './test-fixtures.ts'
 import {
+  EXPECTED_REDIRECTS,
+  MAX_FRAMEWORK_REDIRECTS,
+  appExpectation,
   assetProbePaths,
   canonicalPath,
   cronRejectionStatus,
   expectationFor,
   followUp,
+  imageProbePath,
   isRestPath,
   judge,
   normalisedPath,
   probeCategory,
+  softRedirects,
+  type FollowUp,
   type Observation,
   type ProbeKind,
   type ProxyPolicy,
@@ -41,6 +58,8 @@ const app = (
   gate,
   seen: true,
   cacheControl,
+  location: null,
+  softRedirects: [],
 })
 
 const proxy = (status: number): Observation => ({
@@ -48,6 +67,8 @@ const proxy = (status: number): Observation => ({
   gate: null,
   seen: false,
   cacheControl: null,
+  location: null,
+  softRedirects: [],
 })
 
 const REST_OK = 'private, no-store'
@@ -594,7 +615,14 @@ const answer = (
   status: number,
   location: string | null,
   { seen = false, gate = null as string | null } = {},
-) => ({ status, location, seen, gate, cacheControl: null })
+): Observation => ({
+  status,
+  location,
+  seen,
+  gate,
+  cacheControl: null,
+  softRedirects: [],
+})
 
 type Sent = {
   mode?: string
@@ -760,6 +788,7 @@ describe('the canonical-path redirect', () => {
                   rawPath: canonical,
                   ...vantage,
                 }),
+                hops: 1,
               },
               `${mode} ${vantage.policy} ${path} ${location}`,
             )
@@ -1008,14 +1037,487 @@ describe('build assets under "site"', () => {
   })
 })
 
+/* -------------------------------------------------------------------------- */
+/* The image optimiser                                                        */
+/* -------------------------------------------------------------------------- */
+
+const IMAGE_REQUEST =
+  '/_next/image?url=%2F_next%2Fstatic%2Fmedia%2Fpixel.png&w=32&q=75'
+
+describe('the image optimiser under "site"', () => {
+  const paths = ['/_next/image', IMAGE_REQUEST, '/_next/image/x']
+
+  it('is the route the gate knows by that name', () => {
+    assert.equal(classifyPath('/_next/image')?.name, 'image-optimizer')
+  })
+
+  it('must be refused with 401 or 403', () => {
+    for (const mode of LAUNCH_MODES) {
+      for (const path of paths) {
+        for (const method of HTTP_METHODS) {
+          for (const status of STATUSES) {
+            assert.equal(
+              verdict(proxy(status), { mode, method, path, policy: 'site' }).ok,
+              status === 401 || status === 403,
+              `${mode} ${method} ${path} ${status}`,
+            )
+          }
+        }
+      }
+    }
+  })
+
+  it('fails an exposed optimiser, with or without the marker', () => {
+    for (const mode of LAUNCH_MODES) {
+      // Served, refused by the optimiser, missing file, closed by the gate.
+      for (const observed of [
+        app(200),
+        app(400),
+        app(404),
+        app(405, 'method'),
+        app(503, 'private'),
+        app(403),
+        proxy(200),
+        proxy(400),
+        proxy(404),
+        proxy(500),
+      ]) {
+        assert.equal(
+          verdict(observed, { mode, path: IMAGE_REQUEST, policy: 'site' }).ok,
+          false,
+          `${mode} ${observed.status} ${observed.seen}`,
+        )
+      }
+    }
+  })
+
+  it('belongs to the application at every other vantage point', () => {
+    for (const mode of LAUNCH_MODES) {
+      for (const vantage of DIRECT) {
+        assert.equal(
+          expectationFor({
+            mode,
+            method: 'GET',
+            rawPath: IMAGE_REQUEST,
+            ...vantage,
+          }).by,
+          'app',
+        )
+      }
+    }
+  })
+
+  it('is probed with an image the build holds, at an allowed size', () => {
+    const files = ['chunks/a.js', 'media/font.woff2', 'media/pixel.png']
+
+    assert.equal(
+      imageProbePath(files, {
+        deviceSizes: [640, 1080],
+        imageSizes: [64, 32],
+        qualities: [50, 75],
+      }),
+      IMAGE_REQUEST,
+    )
+    // No configuration: the framework's defaults.
+    assert.match(imageProbePath(files, {}) ?? '', /&w=640&q=75$/)
+    assert.match(imageProbePath(files, { qualities: [60] }) ?? '', /&q=60$/)
+    // The name is encoded once for the asset URL and once as a parameter.
+    assert.equal(
+      new URL(
+        imageProbePath(['media/a b&c.png'], {}) ?? '',
+        BASE,
+      ).searchParams.get('url'),
+      '/_next/static/media/a%20b%26c.png',
+    )
+    // Never a file the build does not have.
+    assert.match(
+      imageProbePath(['chunks/a.js'], {}) ?? '',
+      /url=%2F_next%2Fstatic%2Fchunks%2Fa\.js&/,
+    )
+    assert.equal(imageProbePath([], {}), null)
+  })
+})
+
+/* -------------------------------------------------------------------------- */
+/* Redirects inside a response                                                */
+/* -------------------------------------------------------------------------- */
+
+describe('redirects a response carries outside its status', () => {
+  const read = (
+    body: string,
+    contentType: string | null = 'text/html; charset=utf-8',
+    refresh: string | null = null,
+  ) => softRedirects({ body, contentType, refresh })
+
+  // As the framework writes them in a streamed document and an RSC payload.
+  const element =
+    '<meta id="__next-page-redirect" http-equiv="refresh" content="1;url=/prihlaseni"/>'
+  const inScript = String.raw`<script>self.__next_f.push([1,"3:E{\"digest\":\"NEXT_REDIRECT;replace;/admin/login?redirect=%2Fadmin%2Fx;307;\"}\n"])</script>`
+  const payload = '1:E{"digest":"NEXT_REDIRECT;replace;/prihlaseni;307;"}\n'
+
+  it('reads the refresh element and the redirect digest', () => {
+    assert.deepEqual(read(`<html>${element}</html>`), ['/prihlaseni'])
+    assert.deepEqual(read(inScript), ['/admin/login?redirect=%2Fadmin%2Fx'])
+    assert.deepEqual(read(payload, 'text/x-component'), ['/prihlaseni'])
+    assert.deepEqual(read(`${element}${payload}`), ['/prihlaseni'])
+    assert.deepEqual(read(`${element}${inScript}`), [
+      '/prihlaseni',
+      '/admin/login?redirect=%2Fadmin%2Fx',
+    ])
+    for (const status of [303, 308]) {
+      assert.deepEqual(
+        read(`NEXT_REDIRECT;push;/x;${status};`, 'text/x-component'),
+        ['/x'],
+      )
+    }
+  })
+
+  it('reads other spellings of the element, and the header', () => {
+    assert.deepEqual(
+      read(`<META content="0; URL='/a?x=1&amp;y=2'" HTTP-EQUIV=Refresh>`),
+      ['/a?x=1&y=2'],
+    )
+    assert.deepEqual(
+      read(
+        String.raw`NEXT_REDIRECT;replace;/a?x=1&y=2;307;`,
+        'text/x-component',
+      ),
+      ['/a?x=1&y=2'],
+    )
+    assert.deepEqual(read('', 'text/plain', '0; url=/elsewhere'), [
+      '/elsewhere',
+    ])
+  })
+
+  it('finds none where there is none', () => {
+    for (const body of [
+      '<html><meta charset="utf-8"/><a href="/prihlaseni">x</a></html>',
+      // Reloads the same page; names no destination.
+      '<meta http-equiv="refresh" content="30">',
+      'NEXT_HTTP_ERROR_FALLBACK;404',
+    ]) {
+      assert.deepEqual(read(body), [], body)
+    }
+    // Not a document a browser or the client router would act on.
+    for (const type of ['text/plain', 'application/json', null]) {
+      assert.deepEqual(read(`${element}${payload}`, type), [], String(type))
+    }
+    assert.deepEqual(read(element, 'text/x-component'), [])
+  })
+})
+
+/* -------------------------------------------------------------------------- */
+/* Redirects on routes the gate passes                                        */
+/* -------------------------------------------------------------------------- */
+
+describe('a redirect on a passed route', () => {
+  const soft = (
+    targets: string[],
+    status = 200,
+    cacheControl: string | null = null,
+  ): Observation => ({
+    ...app(status, null, cacheControl),
+    softRedirects: targets,
+  })
+  const byStatus = (status: number, location: string | null) =>
+    answer(status, location, { seen: true })
+
+  const judged = (observed: Observation, mode: string, path: string) =>
+    judge(
+      expectationFor({
+        mode,
+        method: 'GET',
+        rawPath: path,
+        target: 'app',
+        policy: 'none',
+      }),
+      observed,
+      { restResponse: isRestPath(normalisedPath(path)), baseUrl: BASE },
+    )
+
+  const ACCOUNT_PAGES = ['/ucet', '/ucet/doklady', '/ucet/zabezpeceni']
+  const ADMIN_PAGES = ['/admin', '/admin/account', '/admin/collections/users']
+
+  it('is never counted as the route working', () => {
+    for (const [mode, path] of [
+      ['INFORMATIONAL', '/'],
+      ['INFORMATIONAL', '/cenik'],
+      ['FULL', '/prihlaseni'],
+      ['PRIVATE', '/healthz'],
+      ['FULL', '/api/legal-pages'],
+      ['FULL', '/ucet/doklady/sample-id'],
+    ] as const) {
+      const observations = [
+        ...REDIRECT_STATUSES.flatMap((status) =>
+          ['/', '/prihlaseni', '/admin/login', null].map((location) => ({
+            ...byStatus(status, location),
+            cacheControl: REST_OK,
+          })),
+        ),
+        { ...byStatus(304, null), cacheControl: REST_OK },
+        soft(['/'], 200, REST_OK),
+        soft(['/prihlaseni'], 200, REST_OK),
+        soft(['/admin/login'], 404, REST_OK),
+      ]
+
+      for (const observed of observations) {
+        const result = judged(observed, mode, path)
+        assert.equal(
+          result.ok,
+          false,
+          `${path} ${observed.status} ${observed.location}`,
+        )
+        assert.match(result.note, /unexpected redirect/)
+      }
+    }
+  })
+
+  it('is accepted apart where the application is expected to send it', () => {
+    const cases = [
+      ...ACCOUNT_PAGES.map((path) => ['FULL', path, '/prihlaseni'] as const),
+      ...LAUNCH_MODES.flatMap((mode) =>
+        ADMIN_PAGES.map((path) => [mode, path, '/admin/login'] as const),
+      ),
+    ]
+
+    for (const [mode, path, to] of cases) {
+      for (const observed of [
+        soft([to]),
+        soft([to, `${BASE}${to}`]),
+        soft([`${to}?_rsc=x`]),
+        byStatus(307, to),
+        byStatus(307, `${BASE}${to}`),
+      ]) {
+        const result = judged(observed, mode, path)
+        assert.ok(result.ok, `${mode} ${path}: ${result.note}`)
+        assert.equal(result.redirect, to)
+        assert.equal(result.serverError, false)
+        assert.match(result.note, /destination is not verified/)
+      }
+    }
+
+    // The admin panel names the page to return to.
+    assert.equal(
+      judged(
+        soft(['/admin/login?redirect=%2Fadmin%2Faccount']),
+        'FULL',
+        '/admin/account',
+      ).ok,
+      true,
+    )
+  })
+
+  it('fails when it differs from the expected one in any way', () => {
+    const to = '/prihlaseni'
+    const observations = [
+      ...[
+        '/',
+        '/cenik',
+        '/prihlaseni/x',
+        '/prihlaseni?next=1',
+        '/prihlaseni?redirect=%2F',
+        'prihlaseni',
+        '',
+        'https://other.example/prihlaseni',
+        'http://host.example:8443/prihlaseni',
+        '//other.example/prihlaseni',
+        'https://[',
+      ].flatMap((target) => [soft([target]), byStatus(307, target)]),
+      // One of several destinations is another.
+      soft([to, '/cenik']),
+      { ...byStatus(307, to), softRedirects: ['/cenik'] },
+      { ...byStatus(307, '/cenik'), softRedirects: [to] },
+      byStatus(307, null),
+      ...[301, 302, 303, 308].map((status) => byStatus(status, to)),
+      ...[201, 401, 404].map((status) => soft([to], status)),
+    ]
+
+    for (const observed of observations) {
+      assert.equal(
+        judged(observed, 'FULL', '/ucet').ok,
+        false,
+        `${observed.status} ${observed.location} ${observed.softRedirects.join(' ')}`,
+      )
+    }
+  })
+
+  it('fails the admin panel asking for its first account', () => {
+    for (const path of ['/admin', '/admin/login', '/admin/account']) {
+      assert.equal(
+        judged(soft(['/admin/create-first-user']), 'FULL', path).ok,
+        false,
+        path,
+      )
+    }
+    for (const path of ['/admin/login', '/admin/create-first-user']) {
+      assert.equal(judged(soft(['/admin/login']), 'FULL', path).ok, false, path)
+    }
+  })
+
+  it('does not change how a server error or a closed route is judged', () => {
+    const error = judged(soft(['/prihlaseni'], 500), 'FULL', '/ucet')
+    assert.ok(error.ok)
+    assert.equal(error.serverError, true)
+    assert.equal(error.redirect, undefined)
+
+    for (const mode of ['PRIVATE', 'INFORMATIONAL']) {
+      for (const path of ACCOUNT_PAGES) {
+        assert.equal(judged(soft(['/prihlaseni']), mode, path).ok, false)
+        assert.equal(judged(byStatus(307, '/prihlaseni'), mode, path).ok, false)
+      }
+    }
+  })
+
+  it('does not help where the proxy must refuse', () => {
+    for (const [policy, path, to] of [
+      ['admin', '/admin', '/admin/login'],
+      ['site', '/admin', '/admin/login'],
+      ['site', '/ucet', '/prihlaseni'],
+    ] as const) {
+      for (const observed of [soft([to]), byStatus(307, to)]) {
+        const result = verdict(observed, { mode: 'FULL', path, policy })
+        assert.equal(result.ok, false, `${policy} ${path}`)
+        assert.match(result.note, /REACHABLE/)
+      }
+    }
+  })
+
+  it('is expected only of the account pages that issue one', () => {
+    const calls = readdirSync(APP_DIR, { recursive: true, encoding: 'utf8' })
+      .map((file) => file.replaceAll('\\', '/'))
+      .filter((file) => /\.tsx?$/.test(file) && !file.includes('.test.'))
+      .flatMap((file) =>
+        [
+          ...readFileSync(`${APP_DIR}/${file}`, 'utf8').matchAll(
+            /^\s*(?:return\s+)?(?:permanentRedirect|redirect)\(([^)]*)\)/gm,
+          ),
+        ].map((match) => `${file} ${match[1]}`),
+      )
+      .sort()
+
+    assert.deepEqual(calls, [
+      "(frontend)/ucet/doklady/page.tsx '/prihlaseni'",
+      "(frontend)/ucet/page.tsx '/prihlaseni'",
+      "(frontend)/ucet/zabezpeceni/page.tsx '/prihlaseni'",
+    ])
+
+    // A destination is served wherever the page that points to it is.
+    for (const mode of LAUNCH_MODES) {
+      for (const path of [...ACCOUNT_PAGES, ...ADMIN_PAGES]) {
+        const expected = appExpectation(mode, 'GET', path)
+        if (expected.kind !== 'pass' || !expected.redirect) continue
+        assert.equal(
+          appExpectation(mode, 'GET', expected.redirect.to).kind,
+          'pass',
+          `${mode} ${path}`,
+        )
+      }
+    }
+
+    for (const path of ACCOUNT_PAGES) {
+      assert.deepEqual(appExpectation('FULL', 'GET', path), {
+        kind: 'pass',
+        redirect: { to: '/prihlaseni', parameters: [] },
+      })
+    }
+    assert.deepEqual(
+      EXPECTED_REDIRECTS.map((rule) => rule.to),
+      ['/prihlaseni', '/admin/login'],
+    )
+  })
+})
+
+describe('a chain of framework redirects', () => {
+  const sent = {
+    mode: 'INFORMATIONAL',
+    method: 'GET',
+    kind: 'rsc',
+    rawPath: '//cenik/',
+    target: 'app',
+    policy: 'none',
+  } as const
+  const canonical = (location: string) => answer(308, location)
+  const rsc = (location: string) => answer(307, location, { seen: true })
+
+  const walk = () => {
+    const first = followUp(sent, canonical('/cenik/'), BASE)
+    const second = followUp(sent, canonical('/cenik'), BASE, first)
+    const third = followUp(sent, rsc('/cenik?_rsc'), BASE, second)
+
+    return [first, second, third]
+  }
+
+  it('is followed to the page, keeping what was required of it', () => {
+    assert.deepEqual(
+      walk().map((step) => [step?.path, step?.hops, step?.expected.by]),
+      [
+        ['/cenik/', 1, 'app'],
+        ['/cenik', 2, 'app'],
+        ['/cenik?_rsc', 3, 'app'],
+      ],
+    )
+  })
+
+  it('stops after the longest chain the framework produces', () => {
+    const third = walk()[2] as FollowUp
+
+    assert.equal(third.hops, MAX_FRAMEWORK_REDIRECTS)
+    assert.equal(
+      followUp(sent, rsc('/cenik?_rsc=other'), BASE, third),
+      null,
+      'a second RSC redirect',
+    )
+    assert.equal(
+      followUp(sent, canonical('/cenik'), BASE, {
+        ...third,
+        path: '/cenik/',
+      }),
+      null,
+      'beyond the limit',
+    )
+  })
+
+  it('does not follow an RSC redirect from an RSC redirect', () => {
+    assert.equal(
+      followUp(sent, rsc('/cenik?_rsc=other'), BASE, {
+        path: '/cenik?_rsc',
+        expected: { by: 'app', app: { kind: 'pass' } },
+        hops: 1,
+      }),
+      null,
+    )
+  })
+
+  it('does not let a later hop relax what an earlier one required', () => {
+    const next = followUp(
+      { ...sent, kind: 'plain', target: 'proxy', policy: 'admin' },
+      canonical('/api/cron/sweep-lockouts'),
+      BASE,
+      {
+        path: '/api/cron/sweep-lockouts/',
+        expected: { by: 'app', app: { kind: 'pass' } },
+        hops: 1,
+      },
+    )
+
+    assert.equal(next?.expected.by, 'app')
+  })
+})
+
+/* -------------------------------------------------------------------------- */
+/* The script                                                                 */
+/* -------------------------------------------------------------------------- */
+
+const SCRIPT = fileURLToPath(
+  new URL('../../scripts/verify-launch-gate.ts', import.meta.url),
+)
+
 describe('the verification script', () => {
   it('refuses to run the "site" policy without the build', () => {
     const run = spawnSync(
       process.execPath,
       [
-        fileURLToPath(
-          new URL('../../scripts/verify-launch-gate.ts', import.meta.url),
-        ),
+        SCRIPT,
         ...['--base-url', 'http://127.0.0.1:9', '--mode', 'PRIVATE'],
         ...['--target', 'proxy', '--proxy-policy', 'site'],
       ],
@@ -1024,5 +1526,262 @@ describe('the verification script', () => {
 
     assert.equal(run.status, 2)
     assert.match(run.stderr, /--build-dir/)
+  })
+
+  // The rules above, wired up: the script against a local stand-in server.
+  describe('against a server', () => {
+    let build: string
+
+    before(() => {
+      build = mkdtempSync(join(tmpdir(), 'launch-gate-build-'))
+      mkdirSync(join(build, 'static', 'media'), { recursive: true })
+      writeFileSync(join(build, 'static', 'media', 'pixel.png'), '')
+      writeFileSync(join(build, 'app-path-routes-manifest.json'), '{}')
+      writeFileSync(
+        join(build, 'images-manifest.json'),
+        JSON.stringify({ images: { imageSizes: [32], qualities: [75] } }),
+      )
+    })
+
+    after(() => rmSync(build, { recursive: true, force: true }))
+
+    const verify = async (listener: RequestListener, args: string[]) => {
+      const server = createServer(listener)
+      await new Promise<void>((resolve) =>
+        server.listen(0, '127.0.0.1', resolve),
+      )
+      const { port } = server.address() as AddressInfo
+
+      try {
+        // Not synchronous: the server answers from this process.
+        return await new Promise<{ status: unknown; output: string }>(
+          (resolve) => {
+            execFile(
+              process.execPath,
+              [SCRIPT, '--base-url', `http://127.0.0.1:${port}`, ...args],
+              { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 },
+              (error, stdout, stderr) =>
+                resolve({
+                  status: error === null ? 0 : error.code,
+                  output: `${stdout}${stderr}`,
+                }),
+            )
+          },
+        )
+      } finally {
+        server.closeAllConnections()
+        server.close()
+      }
+    }
+
+    const SEEN = { 'x-launch-gate-seen': '1' }
+
+    /** A proxy refusing all but the health check, and what it lets through. */
+    const restricted =
+      (image?: { status: number; headers?: typeof SEEN }): RequestListener =>
+      (request, response) => {
+        if (request.url === '/healthz') {
+          if (request.method === 'GET' || request.method === 'HEAD') {
+            response.writeHead(200, SEEN).end()
+          } else {
+            response
+              .writeHead(405, { ...SEEN, 'x-launch-gate': 'method' })
+              .end()
+          }
+        } else if (image && request.url?.startsWith('/_next/image?')) {
+          response.writeHead(image.status, image.headers).end()
+        } else {
+          response.writeHead(403).end()
+        }
+      }
+
+    const SITE = ['--mode', 'PRIVATE', '--target', 'proxy']
+
+    const verifySite = (listener: RequestListener) =>
+      verify(listener, [
+        ...SITE,
+        ...['--proxy-policy', 'site', '--build-dir', build],
+      ])
+
+    it('passes a "site" proxy that refuses the image optimiser too', async () => {
+      const run = await verifySite(restricted())
+
+      assert.equal(run.status, 0, run.output)
+      assert.match(
+        run.output,
+        /ok +GET +plain +\/_next\/image\?url=%2F_next%2Fstatic%2Fmedia%2Fpixel\.png&w=32&q=75 .*\[image optimiser\]/,
+      )
+    })
+
+    it('fails a "site" proxy that lets the image optimiser through', async () => {
+      for (const image of [
+        { status: 200, headers: SEEN },
+        // With the marker lost on the way.
+        { status: 200 },
+        { status: 400 },
+        { status: 404 },
+      ]) {
+        const run = await verifySite(restricted(image))
+
+        assert.equal(run.status, 1, run.output)
+        // GET, HEAD and OPTIONS of that one request, and nothing else.
+        assert.match(run.output, /, 3 mismatches,/, run.output)
+      }
+    })
+
+    it('refuses a build without an image manifest', async () => {
+      const incomplete = mkdtempSync(join(tmpdir(), 'launch-gate-build-'))
+
+      try {
+        mkdirSync(join(incomplete, 'static'))
+        writeFileSync(join(incomplete, 'static', 'a.js'), '')
+        writeFileSync(join(incomplete, 'app-path-routes-manifest.json'), '{}')
+
+        const run = await verify(restricted(), [
+          ...SITE,
+          ...['--proxy-policy', 'site', '--build-dir', incomplete],
+        ])
+
+        assert.equal(run.status, 2, run.output)
+        assert.match(run.output, /no image manifest/)
+      } finally {
+        rmSync(incomplete, { recursive: true, force: true })
+      }
+    })
+
+    /**
+     * Answers as the gate decides, behind the framework's own canonical-path
+     * and RSC redirects, with one answer replaced if asked.
+     */
+    const application =
+      (replaced?: {
+        path: string
+        status: number
+        headers?: Record<string, string>
+        body?: string
+      }): RequestListener =>
+      (request, response) => {
+        const method = request.method ?? 'GET'
+        const pathname = normalisedPath(request.url ?? '/')
+        const headers = {
+          ...SEEN,
+          'cache-control': REST_OK,
+          'content-type': 'text/html; charset=utf-8',
+        }
+
+        if (method === 'GET' && pathname === replaced?.path) {
+          response.writeHead(replaced.status, {
+            ...headers,
+            ...replaced.headers,
+          })
+          response.end(replaced.body)
+          return
+        }
+
+        const url = request.url ?? '/'
+        const canonical = canonicalPath(url)
+
+        // Sent before the gate: no marker.
+        if (canonical !== null) {
+          const query = url.includes('?') ? url.slice(url.indexOf('?')) : ''
+          response.writeHead(308, { location: `${canonical}${query}` }).end()
+          return
+        }
+
+        const expected = appExpectation('FULL', method, pathname)
+
+        if (
+          request.headers.rsc === '1' &&
+          expected.kind !== 'refused' &&
+          !url.includes('_rsc')
+        ) {
+          const separator = url.includes('?') ? '&' : '?'
+          response.writeHead(307, {
+            ...SEEN,
+            location: `${pathname}${separator}_rsc`,
+          })
+          response.end()
+          return
+        }
+
+        if (expected.kind !== 'pass') {
+          response.writeHead(expected.status, {
+            ...headers,
+            ...(expected.kind === 'refused'
+              ? { 'x-launch-gate': expected.reason }
+              : {}),
+          })
+          response.end()
+          return
+        }
+
+        response.writeHead(200, headers)
+        response.end(
+          expected.redirect &&
+            `<meta http-equiv="refresh" content="1;url=${expected.redirect.to}"/>`,
+        )
+      }
+
+    const verifyApplication = (listener: RequestListener) =>
+      verify(listener, ['--mode', 'FULL'])
+
+    it('reports expected redirects apart from what it verified', async () => {
+      const run = await verifyApplication(application())
+
+      assert.equal(run.status, 0, run.output)
+      assert.match(run.output, /REDIRECT +GET +plain +\/ucet /)
+      assert.match(
+        run.output,
+        /Expected redirects \(\d+ probes\); NOT evidence/,
+      )
+      assert.match(run.output, /^ {2}\/ucet -> \/prihlaseni$/m)
+      assert.match(run.output, /^ {2}\/admin -> \/admin\/login$/m)
+      // A canonical-path redirect, then an RSC one, then the answer.
+      assert.match(
+        run.output,
+        /^REDIRECT +GET +rsc +\/ucet\/doklady\/1\/%2e%2e +308 -> \/ucet\/doklady, then 307 -> \/ucet\/doklady\?_rsc, then expected redirect/m,
+      )
+      // Each destination has probes of its own.
+      assert.match(run.output, /^ok +GET +plain +\/prihlaseni /m)
+      assert.match(run.output, /^ok +GET +plain +\/admin\/login /m)
+
+      const [, probes, ok, redirects] =
+        /Summary: (\d+) probes, (\d+) as expected, 0 mismatches, 0 permitted-but-5xx, (\d+) expected redirects/.exec(
+          run.output,
+        ) ?? []
+      assert.ok(Number(redirects) > 0, run.output)
+      assert.equal(Number(ok) + Number(redirects), Number(probes))
+    })
+
+    it('fails any other redirect on a passed route', async () => {
+      const refresh = '<meta http-equiv="refresh" content="1;url=/historie"/>'
+
+      for (const replaced of [
+        { path: '/cenik', status: 307, headers: { location: '/historie' } },
+        { path: '/cenik', status: 200, body: refresh },
+        {
+          path: '/cenik',
+          status: 200,
+          body: '<script>"NEXT_REDIRECT;replace;/historie;307;"</script>',
+        },
+        {
+          path: '/cenik',
+          status: 200,
+          headers: { refresh: '0; url=/historie' },
+        },
+        { path: '/ucet', status: 200, body: refresh },
+      ]) {
+        const run = await verifyApplication(application(replaced))
+
+        assert.equal(run.status, 1, run.output)
+        assert.match(
+          run.output,
+          new RegExp(
+            `^MISMATCH +GET +plain +${replaced.path} .*unexpected redirect`,
+            'm',
+          ),
+        )
+      }
+    })
   })
 })

@@ -26,15 +26,22 @@
  *                     the admin allowlist.
  *       site          a non-public host: everything but `/healthz`, cron
  *                     included, must be refused by the proxy. Needs
- *                     --build-dir: client assets of the deployed build are
- *                     requested too, and must be refused with 401 or 403.
+ *                     --build-dir: client assets of the deployed build and an
+ *                     image optimiser request for one of them are sent too,
+ *                     and must be refused with 401 or 403.
  *
  * A cron route the application answers must refuse the anonymous probe with
  * its own status for the method; 200 or 5xx there is always a mismatch.
  *
  * A redirect is judged as the answer to the request, so it fails where the
  * proxy must refuse. Only the framework's canonical-path and RSC redirects on
- * paths the application should answer are followed, one hop.
+ * paths the application should answer are followed.
+ *
+ * On a route the gate passes, any other redirect, by status or inside the
+ * response body, is a mismatch unless it is one the application is expected to
+ * send (an anonymous visitor to an account or admin page). Those are listed
+ * apart: they do not show that the destination works, which only its own
+ * probes do.
  *
  * Any difference is printed and makes the exit code 1. Run it after every
  * deploy and after every change to `LAUNCH_MODE` (SC-009).
@@ -50,7 +57,8 @@
  *   - with `--build-dir`, every route in the build's own route manifest, so a
  *     route the build exposes but the source tree does not is reported;
  *   - under the `site` policy, one client asset of that build for every folder
- *     and file type under `static/`;
+ *     and file type under `static/`, and the image optimiser with a valid
+ *     request for one of its images;
  *   - other spellings of closed paths, sent RAW (not normalised by a URL
  *     parser) so the reverse proxy and the server see exactly these bytes;
  *   - with `--check-links`, the HTML of every public page the gate serves:
@@ -90,9 +98,12 @@ import {
   assetProbePaths,
   expectationFor,
   followUp,
+  imageProbePath,
   isRestPath,
   judge,
   normalisedPath,
+  softRedirects,
+  type BuildImages,
   type Observation,
   type ProbeKind,
   type ProxyPolicy,
@@ -101,9 +112,8 @@ import {
 
 type Probe = { method: string; path: string; origin: string; kind: ProbeKind }
 type Response = Observation & {
-  location: string | null
   contentType: string | null
-  body: string | null
+  body: string
 }
 
 /** The report goes to stdout; diagnostics and usage go to stderr. */
@@ -288,7 +298,7 @@ if (values['build-dir'] !== undefined) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Client assets of the build                                                 */
+/* Build resources                                                            */
 /* -------------------------------------------------------------------------- */
 
 if (policy === 'site' && values['build-dir'] !== undefined) {
@@ -300,9 +310,18 @@ if (policy === 'site' && values['build-dir'] !== undefined) {
     : []
   const assets = assetProbePaths(files)
 
-  if (assets.length === 0) {
-    usage(`no client assets under ${staticDir}`)
+  const imagesPath = join(values['build-dir'], 'images-manifest.json')
+
+  if (!existsSync(imagesPath)) {
+    usage(`no image manifest at ${imagesPath}`)
   }
+
+  const { images } = JSON.parse(readFileSync(imagesPath, 'utf8')) as {
+    images: BuildImages
+  }
+  const image =
+    imageProbePath(files, images) ??
+    usage(`no client assets under ${staticDir}`)
 
   // Plain requests only: an asset has no RSC or Server Action form.
   for (const path of assets) {
@@ -310,16 +329,25 @@ if (policy === 'site' && values['build-dir'] !== undefined) {
       probes.push({ method, path, origin: 'build asset', kind: 'plain' })
     }
   }
+  for (const method of methods) {
+    probes.push({
+      method,
+      path: image,
+      origin: 'image optimiser',
+      kind: 'plain',
+    })
+  }
 }
 
 /* -------------------------------------------------------------------------- */
 /* Sending                                                                    */
 /* -------------------------------------------------------------------------- */
 
-const send = (
-  { method, path, kind }: Omit<Probe, 'origin'>,
-  { withBody = false }: { withBody?: boolean } = {},
-): Promise<Response> =>
+const send = ({
+  method,
+  path,
+  kind,
+}: Omit<Probe, 'origin'>): Promise<Response> =>
   new Promise((resolve, reject) => {
     const base = new URL(baseUrl)
     const request = base.protocol === 'https:' ? httpsRequest : httpRequest
@@ -347,7 +375,7 @@ const send = (
         let size = 0
 
         response.on('data', (chunk: Buffer) => {
-          if (withBody && size < MAX_BODY_BYTES) {
+          if (size < MAX_BODY_BYTES) {
             chunks.push(chunk)
             size += chunk.length
           }
@@ -356,6 +384,9 @@ const send = (
           const gate = response.headers[GATE_HEADER]
           const seen = response.headers[GATE_SEEN_HEADER]
           const cacheControl = response.headers['cache-control']
+          const refresh = response.headers.refresh
+          const contentType = response.headers['content-type'] ?? null
+          const body = Buffer.concat(chunks).toString('utf8')
           resolve({
             status: response.statusCode ?? 0,
             gate: typeof gate === 'string' ? gate : null,
@@ -363,8 +394,13 @@ const send = (
             cacheControl:
               typeof cacheControl === 'string' ? cacheControl : null,
             location: response.headers.location ?? null,
-            contentType: response.headers['content-type'] ?? null,
-            body: withBody ? Buffer.concat(chunks).toString('utf8') : null,
+            softRedirects: softRedirects({
+              body,
+              contentType,
+              refresh: typeof refresh === 'string' ? refresh : null,
+            }),
+            contentType,
+            body,
           })
         })
       },
@@ -390,6 +426,9 @@ print(`Methods: ${methods.join(', ')}; probes: ${probes.length}\n`)
 
 let mismatches = 0
 const permitted5xx: string[] = []
+/** Probes answered by an expected redirect, and the distinct ones among them. */
+let redirected = 0
+const expectedRedirects = new Set<string>()
 const rows: string[] = []
 
 for (const probe of probes) {
@@ -404,18 +443,19 @@ for (const probe of probes) {
   let path = probe.path
   let expected = expectationFor(sent)
   let observed: Response
-  let hop = ''
+  let hops = ''
 
   try {
     observed = await send(probe)
 
-    const next = followUp(sent, observed, baseUrl)
+    let next = followUp(sent, observed, baseUrl)
 
-    if (next !== null) {
+    while (next !== null) {
       path = next.path
       expected = next.expected
-      hop = `${observed.status} -> ${path}, then `
+      hops += `${observed.status} -> ${path}, then `
       observed = await send({ ...probe, path })
+      next = followUp(sent, observed, baseUrl, next)
     }
   } catch (error) {
     mismatches += 1
@@ -427,6 +467,7 @@ for (const probe of probes) {
 
   const result = judge(expected, observed, {
     restResponse: isRestPath(normalisedPath(path)),
+    baseUrl,
   })
   const redirect =
     !result.ok && observed.location !== null
@@ -436,7 +477,19 @@ for (const probe of probes) {
   if (!result.ok) mismatches += 1
 
   const serverError = result.ok && result.serverError
-  const label = !result.ok ? 'MISMATCH' : serverError ? 'PASS-5XX' : 'ok      '
+  const destination = result.ok ? result.redirect : undefined
+  const label = !result.ok
+    ? 'MISMATCH'
+    : serverError
+      ? 'PASS-5XX'
+      : destination === undefined
+        ? 'ok      '
+        : 'REDIRECT'
+
+  if (destination !== undefined) {
+    redirected += 1
+    expectedRedirects.add(`${normalisedPath(path)} -> ${destination}`)
+  }
 
   if (serverError) {
     permitted5xx.push(
@@ -446,7 +499,7 @@ for (const probe of probes) {
 
   rows.push(
     `${label} ${probe.method.padEnd(7)} ${probe.kind.padEnd(8)} ${probe.path.padEnd(40)} ` +
-      `${hop}${result.note}${redirect} [${probe.origin}]`,
+      `${hops}${result.note}${redirect} [${probe.origin}]`,
   )
 }
 
@@ -494,10 +547,7 @@ if (values['check-links']) {
     let observed: Response
 
     try {
-      observed = await send(
-        { method: 'GET', path, kind: 'plain' },
-        { withBody: true },
-      )
+      observed = await send({ method: 'GET', path, kind: 'plain' })
     } catch (error) {
       deadLinks += 1
       print(`  MISMATCH ${path}  request failed: ${String(error)}`)
@@ -513,7 +563,7 @@ if (values['check-links']) {
     }
 
     pagesChecked += 1
-    const links = internalLinks(observed.body ?? '')
+    const links = internalLinks(observed.body)
     const refused = links.filter(
       (href) =>
         decide({
@@ -549,14 +599,23 @@ if (permitted5xx.length > 0) {
   print('')
 }
 
+if (expectedRedirects.size > 0) {
+  print(
+    `Expected redirects (${redirected} probes); NOT evidence the destinations work, see their own probes:`,
+  )
+  for (const line of [...expectedRedirects].sort()) print(`  ${line}`)
+  print('')
+}
+
 // Asked to check links and read no page: nothing was verified.
 const linksUnverified =
   values['check-links'] && pagesChecked === 0 && mode !== 'PRIVATE'
 
 print(
-  `Summary: ${probes.length} probes, ${probes.length - mismatches - permitted5xx.length} as expected, ` +
+  `Summary: ${probes.length} probes, ${probes.length - mismatches - permitted5xx.length - redirected} as expected, ` +
     `${mismatches} mismatches, ${permitted5xx.length} permitted-but-5xx` +
     (values['tolerate-permitted-5xx'] ? ' (tolerated)' : '') +
+    `, ${redirected} expected redirects` +
     `, ${buildProblems.length} unclassified build routes` +
     (values['check-links']
       ? `, ${pagesChecked} pages link-checked, ${deadLinks} links to refused paths` +

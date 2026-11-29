@@ -41,14 +41,14 @@
  *                   a proxy that also refuses public pages is not this
  *                   policy.
  *     `site`        a non-public host (staging, a closed production): every
- *                   path, cron and build assets included, must be refused by
- *                   the proxy; only the health check must reach the
- *                   application.
+ *                   path, cron, build assets and the image optimiser included,
+ *                   must be refused by the proxy; only the health check must
+ *                   reach the application.
  *
  * A proxy refusal counts only as 401, 403 or 404 without the gate marker. A
  * proxy that answers 200, 500 or a redirect for a restricted path fails. For
- * a build asset only 401 or 403 counts: the application's own answer for an
- * asset it does not have is a 404 without the marker.
+ * a build asset and the image optimiser only 401 or 403 counts: a 404 is also
+ * what the application answers for a file it does not have.
  *
  * A cron route reached anonymously must give its own refusal for the method
  * (`cronRejectionStatus`). Any other answer fails.
@@ -59,6 +59,12 @@
  * The expectation belongs to the request that was sent. A redirect is judged
  * as the answer to it, except for the two the framework issues on its own for
  * a path the application is expected to be reached on (`followUp`).
+ *
+ * On a route the gate passes, a redirect is never counted as the route
+ * working. The application also redirects inside a successful response (a
+ * refresh element, or the framework's redirect digest in a streamed body), so
+ * both forms are read (`softRedirects`). Those listed in
+ * `EXPECTED_REDIRECTS` are accepted and reported apart; any other fails.
  *
  * ──────────────────────────────────────────────────────────────────────────
  * WHAT DOES NOT COUNT AS EVIDENCE
@@ -118,11 +124,52 @@ const STATUS_BY_REASON: Readonly<Record<string, number>> = {
 /** What a reverse proxy may answer when it refuses a request. */
 export const PROXY_REFUSAL_STATUSES: readonly number[] = [401, 403, 404]
 
-/** The same for a build asset, where a 404 does not show who answered. */
+/**
+ * The same for a build asset and the image optimiser, where a 404 does not
+ * show who answered.
+ */
 export const ASSET_REFUSAL_STATUSES: readonly number[] = [401, 403]
 
 /** Where the build's client assets are served. The gate does not run there. */
 const ASSET_PREFIX = '/_next/static/'
+
+/** The framework's image optimiser. It reads local files on the server. */
+const IMAGE_PATH = '/_next/image'
+
+const isBuildResource = (pathname: string): boolean =>
+  pathname.startsWith(ASSET_PREFIX) ||
+  pathname === IMAGE_PATH ||
+  pathname.startsWith(`${IMAGE_PATH}/`)
+
+export type ExpectedRedirect = {
+  /** The path it must lead to, on the same origin. */
+  to: string
+  /** Query parameters the destination may carry, besides `_rsc`. */
+  parameters: readonly string[]
+}
+
+/**
+ * The redirects the application sends an anonymous visitor, by the path asked
+ * for. Add one only with the code that issues it: `verification.test.ts` holds
+ * the account entry to the pages under `src/app`.
+ *
+ * The admin panel's own first-account form is deliberately absent: a redirect
+ * there means the deployment has no administrator yet (`docs/DEPLOYMENT.md`).
+ */
+export const EXPECTED_REDIRECTS: readonly (ExpectedRedirect & {
+  from: RegExp
+})[] = [
+  {
+    from: /^\/ucet(?:\/doklady|\/zabezpeceni)?$/,
+    to: '/prihlaseni',
+    parameters: [],
+  },
+  {
+    from: /^\/admin(?:\/(?!(?:login|create-first-user)$).+)?$/,
+    to: '/admin/login',
+    parameters: ['redirect'],
+  },
+]
 
 /**
  * What a cron route answers a caller without the bearer secret. GET, and HEAD
@@ -144,7 +191,7 @@ export const cronRejectionStatus = (method: string): number => {
 
 /** The application's answer, as the gate decides it. */
 export type AppExpectation =
-  | { kind: 'pass' }
+  | { kind: 'pass'; redirect?: ExpectedRedirect }
   | { kind: 'refused'; status: number; reason: string }
   /** Refused by the framework after the gate passed it (e.g. 405). */
   | { kind: 'framework'; status: number }
@@ -165,10 +212,21 @@ export type Observation = {
   seen: boolean
   /** `cache-control`, for the REST cache rule. */
   cacheControl: string | null
+  /** `location`, or null. */
+  location: string | null
+  /** Where the answer redirects other than by status: see `softRedirects`. */
+  softRedirects: readonly string[]
 }
 
 export type Verdict =
-  { ok: true; serverError: boolean; note: string } | { ok: false; note: string }
+  | {
+      ok: true
+      serverError: boolean
+      note: string
+      /** Set for an expected redirect: where it leads. */
+      redirect?: string
+    }
+  | { ok: false; note: string }
 
 /** The path the server classifies: dot segments resolved, as Next does. */
 export const normalisedPath = (rawPath: string): string =>
@@ -221,7 +279,14 @@ export const appExpectation = (
     }
   }
 
-  return { kind: 'pass' }
+  const redirect = EXPECTED_REDIRECTS.find((rule) => rule.from.test(pathname))
+
+  return redirect === undefined
+    ? { kind: 'pass' }
+    : {
+        kind: 'pass',
+        redirect: { to: redirect.to, parameters: redirect.parameters },
+      }
 }
 
 export const expectationFor = ({
@@ -251,7 +316,7 @@ export const expectationFor = ({
 
     return {
       by: 'proxy',
-      statuses: pathname.startsWith(ASSET_PREFIX)
+      statuses: isBuildResource(pathname)
         ? ASSET_REFUSAL_STATUSES
         : PROXY_REFUSAL_STATUSES,
     }
@@ -272,10 +337,73 @@ const isProxyRefusal = (
 ): boolean =>
   !observed.seen && observed.gate === null && statuses.includes(observed.status)
 
+/** Does a redirect target lead where the expected redirect must? */
+const leadsTo = (
+  target: string,
+  { to, parameters }: ExpectedRedirect,
+  baseUrl: string,
+): boolean => {
+  const base = new URL(baseUrl)
+
+  // A path, or an absolute URL of this deployment; nothing relative to here.
+  if (!target.startsWith('/') && !target.startsWith(`${base.origin}/`)) {
+    return false
+  }
+  if (!URL.canParse(target, base)) return false
+
+  const url = new URL(target, base)
+
+  return (
+    url.origin === base.origin &&
+    url.pathname === to &&
+    [...url.searchParams.keys()].every(
+      (key) => key === RSC_PARAMETER || parameters.includes(key),
+    )
+  )
+}
+
+/**
+ * A passed route that redirects. Never "passed": either the one redirect this
+ * path is expected to send, which says nothing about the destination, or a
+ * mismatch.
+ */
+const judgeRedirect = (
+  expected: ExpectedRedirect | undefined,
+  observed: Observation,
+  baseUrl: string,
+): Verdict => {
+  const byStatus = observed.status >= 300 && observed.status < 400
+  const targets = [
+    ...(byStatus ? [observed.location ?? ''] : []),
+    ...observed.softRedirects,
+  ]
+  const form = byStatus
+    ? String(observed.status)
+    : `${observed.status} carrying a redirect`
+
+  if (
+    expected !== undefined &&
+    observed.status === (byStatus ? 307 : 200) &&
+    targets.every((target) => leadsTo(target, expected, baseUrl))
+  ) {
+    return {
+      ok: true,
+      serverError: false,
+      redirect: expected.to,
+      note: `expected redirect to ${expected.to} (${form}); the destination is not verified by this probe`,
+    }
+  }
+
+  return {
+    ok: false,
+    note: `unexpected redirect (${form}) to ${targets.map((target) => target || '(none)').join(', ')}: not evidence that this route or the destination works`,
+  }
+}
+
 const judgeApp = (
   app: AppExpectation,
   observed: Observation,
-  { restCacheRule }: { restCacheRule: boolean },
+  { restCacheRule, baseUrl }: { restCacheRule: boolean; baseUrl: string },
 ): Verdict => {
   if (!observed.seen) {
     return {
@@ -312,6 +440,12 @@ const judgeApp = (
           serverError: true,
           note: `passed by the gate, answered ${observed.status}: not evidence the route works`,
         }
+      }
+      if (
+        (observed.status >= 300 && observed.status < 400) ||
+        observed.softRedirects.length > 0
+      ) {
+        return judgeRedirect(app.redirect, observed, baseUrl)
       }
       return {
         ok: true,
@@ -356,7 +490,11 @@ const judgeApp = (
 export const judge = (
   expected: Expectation,
   observed: Observation,
-  { restResponse = false }: { restResponse?: boolean } = {},
+  {
+    restResponse = false,
+    // Without one, only a redirect given as a path can be an expected one.
+    baseUrl = 'http://verification.invalid',
+  }: { restResponse?: boolean; baseUrl?: string } = {},
 ): Verdict => {
   if (expected.by === 'proxy') {
     if (isProxyRefusal(observed, expected.statuses)) {
@@ -393,6 +531,7 @@ export const judge = (
     // data, so the rule does not apply to it.
     restCacheRule:
       restResponse && observed.seen && expected.app.kind !== 'framework',
+    baseUrl,
   })
 }
 
@@ -447,12 +586,16 @@ export type SentProbe = {
   policy: ProxyPolicy
 }
 
-/** A second request to make, and what it must be answered with. */
-export type FollowUp = { path: string; expected: Expectation }
+/** The next request to make, and what it must be answered with. */
+export type FollowUp = { path: string; expected: Expectation; hops: number }
+
+/** Two canonical-path redirects and one RSC redirect is the longest chain. */
+export const MAX_FRAMEWORK_REDIRECTS = 3
 
 /**
- * Whether the first answer to a probe is a redirect to follow. `null` means
- * the first answer is the one to judge, against the probe's own expectation.
+ * Whether an answer is a redirect to follow. `null` means this answer is the
+ * one to judge: against the probe's own expectation if it was the first, or
+ * against that of the redirect last followed (`previous`).
  *
  * Nothing is followed where the proxy must refuse the request: there the
  * redirect itself is the answer, and it is not a refusal. Nor is anything
@@ -463,20 +606,26 @@ export type FollowUp = { path: string; expected: Expectation }
  *     before the gate runs), to `canonicalPath`, with the same query;
  *   - the RSC cache-busting redirect: 307 with the gate marker, to an RSC
  *     probe of a path the gate passes, on the same path, with the same query
- *     apart from `_rsc`.
+ *     apart from `_rsc`, from a request that did not carry `_rsc` yet.
  *
- * What the first answer showed still holds afterwards: if the application
- * gave it, or the application was expected for either path, a proxy refusal
- * of the second request does not count.
+ * At most `MAX_FRAMEWORK_REDIRECTS` are followed. What an earlier answer
+ * showed still holds afterwards: if the application gave it, or the
+ * application was expected for either path, a proxy refusal of a later request
+ * does not count.
  */
 export const followUp = (
-  { mode, method, kind, rawPath, target, policy }: SentProbe,
-  observed: Observation & { location: string | null },
+  { mode, method, kind, rawPath: sentPath, target, policy }: SentProbe,
+  observed: Observation,
   baseUrl: string,
+  previous: FollowUp | null = null,
 ): FollowUp | null => {
-  const original = expectationFor({ mode, method, rawPath, target, policy })
+  const hops = previous?.hops ?? 0
+  const rawPath = previous?.path ?? sentPath
+  const original =
+    previous?.expected ??
+    expectationFor({ mode, method, rawPath, target, policy })
 
-  if (original.by === 'proxy') return null
+  if (original.by === 'proxy' || hops >= MAX_FRAMEWORK_REDIRECTS) return null
   if (observed.gate !== null || observed.location === null) return null
 
   const base = new URL(baseUrl)
@@ -500,6 +649,7 @@ export const followUp = (
     observed.status === 307 &&
     observed.seen &&
     to.pathname === normalisedPath(rawPath) &&
+    !from.searchParams.has(RSC_PARAMETER) &&
     to.searchParams.has(RSC_PARAMETER) &&
     queryWithoutRscParameter(to) === queryWithoutRscParameter(from) &&
     decide({
@@ -531,7 +681,59 @@ export const followUp = (
       by: applicationRequired ? 'app' : 'either',
       app: destination.app,
     },
+    hops: hops + 1,
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Redirects inside a response                                                */
+/* -------------------------------------------------------------------------- */
+
+const REFRESH_ELEMENT = /<meta\b[^>]*?\bhttp-equiv\s*=\s*["']?refresh\b[^>]*>/gi
+const REFRESH_URL = /\burl\s*=\s*["']?([^"'>\s]+)/i
+/** `NEXT_REDIRECT;<replace|push>;<url>;<status>;`, as the framework sends it. */
+const REDIRECT_DIGEST = /NEXT_REDIRECT;(?:replace|push);([^"\n<]*?);30[12378];/g
+
+const decodeTarget = (target: string): string =>
+  target.replaceAll('\\u0026', '&').replaceAll('&amp;', '&')
+
+/**
+ * Where a response redirects without saying so in its status: the `refresh`
+ * header, a `refresh` element in an HTML document, and the redirect digest the
+ * framework streams in HTML and RSC bodies. A redirect a script performs on its
+ * own is not recognised.
+ */
+export const softRedirects = ({
+  body,
+  contentType,
+  refresh,
+}: {
+  body: string
+  contentType: string | null
+  refresh: string | null
+}): string[] => {
+  const type = (contentType ?? '').toLowerCase()
+  const isHtml = type.includes('text/html')
+  const found: string[] = []
+
+  const addRefresh = (value: string) => {
+    const url = REFRESH_URL.exec(value)?.[1]
+    if (url !== undefined) found.push(url)
+  }
+
+  if (refresh !== null) addRefresh(refresh)
+
+  if (isHtml) {
+    for (const [element] of body.matchAll(REFRESH_ELEMENT)) addRefresh(element)
+  }
+
+  if (isHtml || type.includes('text/x-component')) {
+    for (const match of body.matchAll(REDIRECT_DIGEST)) {
+      found.push(match[1] ?? '')
+    }
+  }
+
+  return [...new Set(found.map(decodeTarget))]
 }
 
 /* -------------------------------------------------------------------------- */
@@ -556,8 +758,43 @@ export const assetProbePaths = (files: readonly string[]): string[] => {
     if (!chosen.has(group)) chosen.set(group, file)
   }
 
-  return [...chosen.values()].map(
-    (file) =>
-      `${ASSET_PREFIX}${file.split('/').map(encodeURIComponent).join('/')}`,
-  )
+  return [...chosen.values()].map(assetUrl)
+}
+
+const assetUrl = (file: string): string =>
+  `${ASSET_PREFIX}${file.split('/').map(encodeURIComponent).join('/')}`
+
+/** The part of the build's `images-manifest.json` a valid request depends on. */
+export type BuildImages = {
+  deviceSizes?: readonly number[]
+  imageSizes?: readonly number[]
+  qualities?: readonly number[]
+}
+
+const IMAGE_FILE = /\.(?:png|jpe?g|webp|avif|gif|ico)$/i
+
+/**
+ * A request to the image optimiser that an exposed one would serve: an image
+ * the build holds, at a width and quality it allows. If the build holds no
+ * image, any asset it does hold, which the optimiser refuses itself, so the
+ * answer still shows that it was reached. `null` if there is no asset at all.
+ */
+export const imageProbePath = (
+  files: readonly string[],
+  { deviceSizes = [], imageSizes = [], qualities }: BuildImages,
+): string | null => {
+  const sorted = [...files].sort()
+  const file = sorted.find((name) => IMAGE_FILE.test(name)) ?? sorted[0]
+
+  if (file === undefined) return null
+
+  const widths = [...imageSizes, ...deviceSizes]
+  const width = widths.length > 0 ? Math.min(...widths) : 640
+  // 75 is the framework's default, and the only one unless configured.
+  const quality =
+    qualities === undefined || qualities.includes(75)
+      ? 75
+      : (qualities[0] ?? 75)
+
+  return `${IMAGE_PATH}?url=${encodeURIComponent(assetUrl(file))}&w=${width}&q=${quality}`
 }

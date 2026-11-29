@@ -214,7 +214,7 @@ script's proxy mode (next section).
 | `--target app` (default)              | against the container port, on the host                      | every answer is the application's (`x-launch-gate-seen`) and is what the gate decides for the mode; each cron route refuses the anonymous probe                                                                                              |
 | `--target proxy --proxy-policy none`  | through the public host, from an allowlisted client          | the same as `app`                                                                                                                                                                                                                            |
 | `--target proxy --proxy-policy admin` | through the public host, from a client outside the allowlist | `/admin` and `/api/*` are refused **by the proxy** (401, 403 or 404 without the gate marker); an application answer there fails, whatever its status. `/api/cron/*` is refused by the proxy or by the route itself. Everything else as `app` |
-| `--target proxy --proxy-policy site`  | a non-public host (staging, closed production)               | every path except `/healthz`, `/api/cron/*` included, is refused by the proxy with 401, 403 or 404; the build's client assets are refused with 401 or 403; `/healthz` reaches the application. Needs `--build-dir`                           |
+| `--target proxy --proxy-policy site`  | a non-public host (staging, closed production)               | every path except `/healthz`, `/api/cron/*` included, is refused by the proxy with 401, 403 or 404; the build's client assets and `/_next/image` are refused with 401 or 403; `/healthz` reaches the application. Needs `--build-dir`        |
 
 A proxy refusal of a public page under `admin` fails too: that would be a
 different policy. Every REST answer the application gives must carry
@@ -229,17 +229,36 @@ the anonymous probe: 404 to GET and HEAD, the framework's 204 to OPTIONS,
 mismatch, and `--tolerate-permitted-5xx` does not cover it.
 
 **Redirects.** A redirect is judged as the answer to the request that was
-sent, so it never counts as a proxy refusal. The script follows one hop, and
-only where the application should be reached, for the two redirects the
-framework issues itself, on the same origin: the 308 to the canonical
-spelling of a path (no gate marker, same query) and the 307 that adds `_rsc`
-to an RSC request (gate marker, same path).
+sent, so it never counts as a proxy refusal. The script follows only the two
+redirects the framework issues itself, on the same origin and only where the
+application should be reached: the 308 to the canonical spelling of a path (no
+gate marker, same query) and the 307 that adds `_rsc` to an RSC request (gate
+marker, same path). It follows at most three in a row.
 
-**Client assets (`site`).** `--build-dir` names the `.next` output of the
-deployed build. The script requests one existing file of it for every folder
-and file type under `static/`, with GET and HEAD. A 404 does not count here,
-because the application answers 404 for an asset it does not have; the
-access restriction must answer 401 or 403.
+**Redirects on passed routes.** The application redirects by status and also
+inside a 200 answer (a refresh element, or the framework's redirect digest in
+a streamed body). The script reads both, and the `Refresh` header. None of
+them counts as the route working:
+
+| Passed route asked for                    | Expected destination                 |
+| ----------------------------------------- | ------------------------------------ |
+| `/ucet`, `/ucet/doklady`, `…/zabezpeceni` | `/prihlaseni`                        |
+| `/admin` and below, except the sign-in    | `/admin/login` (may name the return) |
+
+An expected redirect (by 200 body or by 307, same origin) is marked
+`REDIRECT`, counted and listed apart from the answers "as expected", and does
+not fail the run. Every other redirect on a passed route is a mismatch,
+including the admin panel asking for the first account (see item 5 below). A
+new redirect in the application must be added to `EXPECTED_REDIRECTS` in
+`src/lib/launch-gate/verification.ts`.
+
+**Build assets and the image optimiser (`site`).** `--build-dir` names the
+`.next` output of the deployed build. The script requests one existing file of
+it for every folder and file type under `static/`, with GET and HEAD, and
+`/_next/image` with a valid request (an image of the build, a width and quality
+from its `images-manifest.json`) with the run's methods. A 404 does not count
+for either, because the application also answers 404 for a file it does not
+have; the access restriction must answer 401 or 403.
 
 #### What the check cannot see
 
@@ -258,23 +277,36 @@ The script tells the application's answers from the proxy's by the
   sends no marker where the gate does not run: `/_next/static/*` and the
   canonical-path 308.
 - It requests a fixed list: the routes in the source tree, the spellings and
-  administrative paths listed in the script, and under `site` the client
-  assets above. `/_next/image` and the files not sampled are not requested.
+  administrative paths listed in the script, and under `site` the assets and
+  the one image optimiser request above. Files not sampled are not requested,
+  and `/_next/image` is requested under `site` only.
+- An expected redirect shows only where the application points. Whether the
+  destination works is judged by the destination's own probes.
+- Redirects are read from the status, the `Refresh` header, a refresh element
+  and the framework's digest. A redirect a page script performs on its own is
+  not recognised, and a HEAD answer has no body to read.
+- A passed route that answers 4xx, or a 200 showing a not-found page, counts
+  as passed: the probes use sample addresses and no session.
 - It sees the host from one client address, at one moment. A restriction by
   address must be checked from outside the allowlist.
 
-Verified locally on 2026-11-29 against nginx in front of a production build
+Verified locally on 2026-11-29 against nginx in front of production builds
 (all methods; `PRIVATE` unless stated). Exit 0: `site` restriction by 403 and
 by basic auth; `admin` restriction with cron reaching the application and
 with cron refused by the proxy, the former also in `INFORMATIONAL`; an
 unrestricted proxy with `none`; the container port with `--target app` in all
-three modes (`INFORMATIONAL` and `FULL` with `--tolerate-permitted-5xx`, see
-SC-015 above). Exit 1: `site` with cron forwarded, with client assets
+three modes. Exit 1: `site` with cron, client assets or the image optimiser
 forwarded, with 404 as the refusal, or with redirects instead of refusals;
 `admin` with redirects instead of refusals; a cron route answering 200 to the
-anonymous probe, with `admin`, `none` and `app`. Redirects were tested with
-relative and absolute targets. A few runs hit a transient container-to-host
-timeout on single requests and were repeated.
+anonymous probe, with `admin`, `none` and `app`; a redirect injected on a
+passed route (status, refresh element, digest, header). Redirects instead of
+refusals were tested with relative and absolute targets.
+
+Pages cannot render in an unmodified local build (SC-015), so its
+`INFORMATIONAL` and `FULL` runs need `--tolerate-permitted-5xx`. The same
+modes were also run against a throwaway build with placeholder operator details
+and one administrator account: exit 0 without that flag, through the container
+port in all three modes and through an `admin` proxy in `FULL`.
 
 **Requires SC-009 verification on staging and production** (none of this is
 done yet):
@@ -309,7 +341,8 @@ done yet):
    outside, and `/api/users/init` answers `{"initialized":true}` before the
    proxy is opened; until then the first-administrator form is open to any
    client that reaches the host. The application-side guard for this is
-   SC-019.
+   SC-019. The verification script reports a redirect to that form as
+   unexpected.
 6. Rate limiting at the proxy for `/api/users/login` and
    `/api/users/forgot-password`, which are anonymous by design.
 7. The proxy strips framework-internal request headers (for example
