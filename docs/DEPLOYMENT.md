@@ -209,12 +209,12 @@ script's proxy mode (next section).
 
 ### Verification script: targets and proxy policies
 
-| Invocation                            | Use it                                                       | Passes when                                                                                                                                                                                                 |
-| ------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--target app` (default)              | against the container port, on the host                      | every answer is the application's (`x-launch-gate-seen`) and is what the gate decides for the mode                                                                                                          |
-| `--target proxy --proxy-policy none`  | through the public host, from an allowlisted client          | the same as `app`                                                                                                                                                                                           |
-| `--target proxy --proxy-policy admin` | through the public host, from a client outside the allowlist | `/admin` and `/api/*` are refused **by the proxy** (401, 403 or 404 without the gate marker); an application answer there fails, whatever its status. `/api/cron/*` may be either. Everything else as `app` |
-| `--target proxy --proxy-policy site`  | a non-public host (staging, closed production)               | every path except `/healthz` is refused by the proxy; `/healthz` reaches the application                                                                                                                    |
+| Invocation                            | Use it                                                       | Passes when                                                                                                                                                                                                                                  |
+| ------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--target app` (default)              | against the container port, on the host                      | every answer is the application's (`x-launch-gate-seen`) and is what the gate decides for the mode; each cron route refuses the anonymous probe                                                                                              |
+| `--target proxy --proxy-policy none`  | through the public host, from an allowlisted client          | the same as `app`                                                                                                                                                                                                                            |
+| `--target proxy --proxy-policy admin` | through the public host, from a client outside the allowlist | `/admin` and `/api/*` are refused **by the proxy** (401, 403 or 404 without the gate marker); an application answer there fails, whatever its status. `/api/cron/*` is refused by the proxy or by the route itself. Everything else as `app` |
+| `--target proxy --proxy-policy site`  | a non-public host (staging, closed production)               | every path except `/healthz`, `/api/cron/*` included, is refused by the proxy with 401, 403 or 404; the build's client assets are refused with 401 or 403; `/healthz` reaches the application. Needs `--build-dir`                           |
 
 A proxy refusal of a public page under `admin` fails too: that would be a
 different policy. Every REST answer the application gives must carry
@@ -223,11 +223,58 @@ different policy. Every REST answer the application gives must carry
 given; a route the gate must refuse that answers 5xx is always a mismatch.
 `--host-header <host>` repeats the run with another `Host`.
 
-Verified locally against nginx in front of a `PRIVATE` build: with `/admin`
-and `/api/*` (except `/api/cron/*`) denied, `--proxy-policy admin` passed
-(281 of 281); with the same proxy but no restriction it failed with 57
-mismatches, every administrative probe reported as reachable. One run hit a
-transient container-to-host timeout on an unrelated path and was repeated.
+**Cron routes.** Where the application answers a cron route, it must refuse
+the anonymous probe: 404 to GET and HEAD, the framework's 204 to OPTIONS,
+405 to every other method. Anything else, 200 and 5xx included, is a
+mismatch, and `--tolerate-permitted-5xx` does not cover it.
+
+**Redirects.** A redirect is judged as the answer to the request that was
+sent, so it never counts as a proxy refusal. The script follows one hop, and
+only where the application should be reached, for the two redirects the
+framework issues itself, on the same origin: the 308 to the canonical
+spelling of a path (no gate marker, same query) and the 307 that adds `_rsc`
+to an RSC request (gate marker, same path).
+
+**Client assets (`site`).** `--build-dir` names the `.next` output of the
+deployed build. The script requests one existing file of it for every folder
+and file type under `static/`, with GET and HEAD. A 404 does not count here,
+because the application answers 404 for an asset it does not have; the
+access restriction must answer 401 or 403.
+
+#### What the check cannot see
+
+The script tells the application's answers from the proxy's by the
+`x-launch-gate-seen` header. Its results hold only under these conditions:
+
+- The reverse proxy passes `x-launch-gate-seen` and `x-launch-gate` through
+  on every location and status. A proxy that removes them makes an
+  application answer look like its own. The health check detects removal
+  across the whole host, not removal limited to some paths or statuses.
+- The reverse proxy does not replace application responses with its own for
+  the application's host (in nginx: no `proxy_intercept_errors` with
+  `error_page`). A replaced 401, 403 or 404 loses the marker and is read as
+  a proxy refusal, although the request reached the application.
+- Absence of the marker is not proof that the proxy answered. The application
+  sends no marker where the gate does not run: `/_next/static/*` and the
+  canonical-path 308.
+- It requests a fixed list: the routes in the source tree, the spellings and
+  administrative paths listed in the script, and under `site` the client
+  assets above. `/_next/image` and the files not sampled are not requested.
+- It sees the host from one client address, at one moment. A restriction by
+  address must be checked from outside the allowlist.
+
+Verified locally on 2026-11-29 against nginx in front of a production build
+(all methods; `PRIVATE` unless stated). Exit 0: `site` restriction by 403 and
+by basic auth; `admin` restriction with cron reaching the application and
+with cron refused by the proxy, the former also in `INFORMATIONAL`; an
+unrestricted proxy with `none`; the container port with `--target app` in all
+three modes (`INFORMATIONAL` and `FULL` with `--tolerate-permitted-5xx`, see
+SC-015 above). Exit 1: `site` with cron forwarded, with client assets
+forwarded, with 404 as the refusal, or with redirects instead of refusals;
+`admin` with redirects instead of refusals; a cron route answering 200 to the
+anonymous probe, with `admin`, `none` and `app`. Redirects were tested with
+relative and absolute targets. A few runs hit a transient container-to-host
+timeout on single requests and were repeated.
 
 **Requires SC-009 verification on staging and production** (none of this is
 done yet):
@@ -241,7 +288,9 @@ done yet):
    non-storable by the application, but `llms.txt` and `sitemap.xml` are
    cacheable by design while the site is public, and a cache would replay
    them after a switch to `PRIVATE`. The proxy must not strip
-   `Cache-Control`, `Vary` or `x-launch-gate-seen`.
+   `Cache-Control`, `Vary`, `x-launch-gate` or `x-launch-gate-seen`, and must
+   not replace the application's responses with its own ("What the check
+   cannot see").
 3. While staging (or production in `PRIVATE`) is not public, an access
    restriction at VPS Centrum in front of the whole host (HTTP basic auth or
    an IP allowlist), with `/healthz` exempt for the uptime monitor. A
@@ -252,6 +301,8 @@ done yet):
    (or a VPN, or basic auth) in `PRIVATE` mode, and wherever feasible in
    every mode. `/api/cron/*` must stay reachable for the scheduler, either
    through the same allowlist or by calling the container on `127.0.0.1`.
+   Under the whole-host restriction of item 3, anonymous clients must not
+   reach it through the proxy.
    Verified with `--target proxy --proxy-policy admin` from a client outside
    the allowlist, and `--proxy-policy none` from an allowed client.
 5. The first administrator is created **before** the host is reachable from
@@ -270,6 +321,7 @@ done yet):
    host and keep its summary line with the deploy record:
    `node src/scripts/verify-launch-gate.ts --base-url https://<host> --mode <MODE> --target proxy --proxy-policy <policy>`,
    and on the host against the container port with `--target app`.
+   With `--proxy-policy site`, add `--build-dir <.next of the deployed build>`.
    Add `--check-links` in `INFORMATIONAL` (it fails if no public page could
    be read). Do not use `--tolerate-permitted-5xx` on a real host. Add
    `--include-unsafe-methods` only on staging: it sends anonymous empty
@@ -293,6 +345,8 @@ public pages only; documents live in the private bucket.
 | `/api/cron/retry-document-delivery` | `23 * * * *`   | same pattern                                                                                                                                        |
 
 Routes already authorise by bearer only, so no code change is required.
+On a host behind a whole-host access restriction (`--proxy-policy site`), the
+scheduler calls the container on `127.0.0.1` instead of `https://<host>`.
 Cron output goes to a log file; a failed run must alert (see Monitoring).
 
 ## Reverse proxy and client IP

@@ -6,13 +6,19 @@
  * ──────────────────────────────────────────────────────────────────────────
  * WHO ANSWERED
  *
- * Every response the application produces carries `x-launch-gate-seen: 1`
+ * Every response the gate handles carries `x-launch-gate-seen: 1`
  * (`proxy-handler.ts` sets it on everything it passes or refuses). A response
- * without it was produced in front of the application: by a reverse proxy.
- * That is the only way to tell "the proxy refused /admin" from "the
+ * without it is read as produced in front of the application: by a reverse
+ * proxy. That is the only way to tell "the proxy refused /admin" from "the
  * application answered /admin with a status that happens to be 403", and the
  * difference is the whole point of a proxy restriction: an endpoint the
  * application answered is an endpoint the client could reach.
+ *
+ * The inference has limits. The application also answers without the marker
+ * where the gate does not run: the build assets under `/_next/static`, and the
+ * framework's canonical-path redirects. And it holds only while the reverse
+ * proxy passes the marker through and does not replace application responses
+ * with its own. See `docs/DEPLOYMENT.md`, "What the check cannot see".
  *
  * ──────────────────────────────────────────────────────────────────────────
  * TARGETS AND POLICIES
@@ -28,18 +34,31 @@
  *     `admin`       the SC-009 policy for administration: `/admin` and the
  *                   Payload REST API must be refused BY THE PROXY. The
  *                   application answering any of them is a failure, whatever
- *                   the status. Cron routes may be refused by the proxy or
- *                   answered by the application (they hold their own bearer
- *                   check, and the scheduler may call the container
+ *                   the status. Cron routes may be refused by the proxy, or
+ *                   reach the application, which must then refuse the
+ *                   anonymous probe (the scheduler may call the container
  *                   directly). Everything else must reach the application:
  *                   a proxy that also refuses public pages is not this
  *                   policy.
  *     `site`        a non-public host (staging, a closed production): every
- *                   path must be refused by the proxy except the health
- *                   check, which must reach the application.
+ *                   path, cron and build assets included, must be refused by
+ *                   the proxy; only the health check must reach the
+ *                   application.
  *
  * A proxy refusal counts only as 401, 403 or 404 without the gate marker. A
- * proxy that answers 200, 500 or a redirect for a restricted path fails.
+ * proxy that answers 200, 500 or a redirect for a restricted path fails. For
+ * a build asset only 401 or 403 counts: the application's own answer for an
+ * asset it does not have is a 404 without the marker.
+ *
+ * A cron route reached anonymously must give its own refusal for the method
+ * (`cronRejectionStatus`). Any other answer fails.
+ *
+ * ──────────────────────────────────────────────────────────────────────────
+ * REDIRECTS
+ *
+ * The expectation belongs to the request that was sent. A redirect is judged
+ * as the answer to it, except for the two the framework issues on its own for
+ * a path the application is expected to be reached on (`followUp`).
  *
  * ──────────────────────────────────────────────────────────────────────────
  * WHAT DOES NOT COUNT AS EVIDENCE
@@ -59,6 +78,9 @@ export type VerificationTarget = (typeof VERIFICATION_TARGETS)[number]
 
 export const PROXY_POLICIES = ['none', 'admin', 'site'] as const
 export type ProxyPolicy = (typeof PROXY_POLICIES)[number]
+
+/** How a probe is sent: as a document, as the Next client, or as a Server Action. */
+export type ProbeKind = 'plain' | 'rsc' | 'prefetch' | 'action'
 
 export type ProbeCategory =
   | 'health'
@@ -96,16 +118,42 @@ const STATUS_BY_REASON: Readonly<Record<string, number>> = {
 /** What a reverse proxy may answer when it refuses a request. */
 export const PROXY_REFUSAL_STATUSES: readonly number[] = [401, 403, 404]
 
+/** The same for a build asset, where a 404 does not show who answered. */
+export const ASSET_REFUSAL_STATUSES: readonly number[] = [401, 403]
+
+/** Where the build's client assets are served. The gate does not run there. */
+const ASSET_PREFIX = '/_next/static/'
+
+/**
+ * What a cron route answers a caller without the bearer secret. GET, and HEAD
+ * which the framework derives from it, reach the handler, which refuses with
+ * 404; OPTIONS is the framework's own empty 204; no other method is exported,
+ * so 405. `verification.test.ts` holds the route files to this.
+ */
+export const cronRejectionStatus = (method: string): number => {
+  switch (method.toUpperCase()) {
+    case 'GET':
+    case 'HEAD':
+      return 404
+    case 'OPTIONS':
+      return 204
+    default:
+      return 405
+  }
+}
+
 /** The application's answer, as the gate decides it. */
 export type AppExpectation =
   | { kind: 'pass' }
   | { kind: 'refused'; status: number; reason: string }
   /** Refused by the framework after the gate passed it (e.g. 405). */
   | { kind: 'framework'; status: number }
+  /** A cron route refusing an anonymous caller, after the gate passed it. */
+  | { kind: 'cron-rejection'; status: number }
 
 export type Expectation =
   | { by: 'app'; app: AppExpectation }
-  | { by: 'proxy' }
+  | { by: 'proxy'; statuses: readonly number[] }
   /** Either a proxy refusal or the application's answer as given. */
   | { by: 'either'; app: AppExpectation }
 
@@ -158,6 +206,10 @@ export const appExpectation = (
     }
   }
 
+  if (decision.rule?.name === 'cron') {
+    return { kind: 'cron-rejection', status: cronRejectionStatus(method) }
+  }
+
   if (decision.rule?.name === 'payload-api') {
     if (!PAYLOAD_API_METHODS.has(method.toUpperCase())) {
       return { kind: 'framework', status: 405 }
@@ -196,21 +248,29 @@ export const expectationFor = ({
 
   if (policy === 'site') {
     if (category === 'health') return { by: 'app', app }
-    if (category === 'cron') return { by: 'either', app }
-    return { by: 'proxy' }
+
+    return {
+      by: 'proxy',
+      statuses: pathname.startsWith(ASSET_PREFIX)
+        ? ASSET_REFUSAL_STATUSES
+        : PROXY_REFUSAL_STATUSES,
+    }
   }
 
   // policy === 'admin'
-  if (isAdministrative(category)) return { by: 'proxy' }
+  if (isAdministrative(category)) {
+    return { by: 'proxy', statuses: PROXY_REFUSAL_STATUSES }
+  }
   if (category === 'cron') return { by: 'either', app }
 
   return { by: 'app', app }
 }
 
-const isProxyRefusal = (observed: Observation): boolean =>
-  !observed.seen &&
-  observed.gate === null &&
-  PROXY_REFUSAL_STATUSES.includes(observed.status)
+const isProxyRefusal = (
+  observed: Observation,
+  statuses: readonly number[],
+): boolean =>
+  !observed.seen && observed.gate === null && statuses.includes(observed.status)
 
 const judgeApp = (
   app: AppExpectation,
@@ -278,6 +338,18 @@ const judgeApp = (
             ok: false,
             note: `expected the framework's ${app.status}, got ${observed.status} ${observed.gate ?? ''}`.trim(),
           }
+
+    case 'cron-rejection':
+      return observed.gate === null && observed.status === app.status
+        ? {
+            ok: true,
+            serverError: false,
+            note: `cron route refused the anonymous probe, ${app.status}`,
+          }
+        : {
+            ok: false,
+            note: `expected the cron route's ${app.status} to an anonymous probe, got ${observed.status} ${observed.gate ?? ''}`.trim(),
+          }
   }
 }
 
@@ -287,7 +359,7 @@ export const judge = (
   { restResponse = false }: { restResponse?: boolean } = {},
 ): Verdict => {
   if (expected.by === 'proxy') {
-    if (isProxyRefusal(observed)) {
+    if (isProxyRefusal(observed, expected.statuses)) {
       return {
         ok: true,
         serverError: false,
@@ -299,11 +371,14 @@ export const judge = (
       ok: false,
       note: observed.seen
         ? `REACHABLE: answered by the application (${observed.status}) where the proxy must refuse`
-        : `the proxy answered ${observed.status}, which is not a refusal`,
+        : `answered ${observed.status} without the gate marker, which does not show a proxy refusal here (accepted: ${expected.statuses.join(', ')})`,
     }
   }
 
-  if (expected.by === 'either' && isProxyRefusal(observed)) {
+  if (
+    expected.by === 'either' &&
+    isProxyRefusal(observed, PROXY_REFUSAL_STATUSES)
+  ) {
     return {
       ok: true,
       serverError: false,
@@ -324,3 +399,165 @@ export const judge = (
 /** Is this normalised path one the REST cache rule applies to? */
 export const isRestPath = (pathname: string): boolean =>
   probeCategory(pathname) === 'payload-api'
+
+/* -------------------------------------------------------------------------- */
+/* Redirects                                                                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The spelling the framework redirects a request path to, or null if it is
+ * already canonical. Repeated slashes and backslashes are collapsed first;
+ * otherwise dot segments are resolved and a trailing slash is dropped.
+ */
+export const canonicalPath = (rawPath: string): string | null => {
+  const [path = ''] = rawPath.split('?', 1)
+
+  if (/\\|\/\//.test(path)) {
+    return normalisedPath(path.replace(/\\/g, '/').replace(/\/{2,}/g, '/'))
+  }
+
+  const resolved = normalisedPath(path)
+
+  return resolved.length > 1 && resolved.endsWith('/')
+    ? resolved.slice(0, -1)
+    : null
+}
+
+/** The framework's cache-busting parameter for RSC requests. */
+const RSC_PARAMETER = '_rsc'
+
+const queryWithoutRscParameter = (url: URL): string =>
+  url.search
+    .slice(1)
+    .split('&')
+    .filter(
+      (part) =>
+        part !== '' &&
+        part !== RSC_PARAMETER &&
+        !part.startsWith(`${RSC_PARAMETER}=`),
+    )
+    .join('&')
+
+export type SentProbe = {
+  mode: unknown
+  method: string
+  kind: ProbeKind
+  rawPath: string
+  target: VerificationTarget
+  policy: ProxyPolicy
+}
+
+/** A second request to make, and what it must be answered with. */
+export type FollowUp = { path: string; expected: Expectation }
+
+/**
+ * Whether the first answer to a probe is a redirect to follow. `null` means
+ * the first answer is the one to judge, against the probe's own expectation.
+ *
+ * Nothing is followed where the proxy must refuse the request: there the
+ * redirect itself is the answer, and it is not a refusal. Nor is anything
+ * followed towards a path the proxy must refuse. Otherwise only these two,
+ * both to the same origin and without a gate refusal:
+ *
+ *   - the canonical-path redirect: 308 without the gate marker (it is sent
+ *     before the gate runs), to `canonicalPath`, with the same query;
+ *   - the RSC cache-busting redirect: 307 with the gate marker, to an RSC
+ *     probe of a path the gate passes, on the same path, with the same query
+ *     apart from `_rsc`.
+ *
+ * What the first answer showed still holds afterwards: if the application
+ * gave it, or the application was expected for either path, a proxy refusal
+ * of the second request does not count.
+ */
+export const followUp = (
+  { mode, method, kind, rawPath, target, policy }: SentProbe,
+  observed: Observation & { location: string | null },
+  baseUrl: string,
+): FollowUp | null => {
+  const original = expectationFor({ mode, method, rawPath, target, policy })
+
+  if (original.by === 'proxy') return null
+  if (observed.gate !== null || observed.location === null) return null
+
+  const base = new URL(baseUrl)
+  // Concatenated, as in `normalisedPath`: `//x` is a path here, not a host.
+  const from = new URL(`${base.origin}${rawPath}`)
+
+  if (!URL.canParse(observed.location, from)) return null
+
+  const to = new URL(observed.location, from)
+
+  if (to.origin !== base.origin) return null
+
+  const isCanonicalRedirect =
+    observed.status === 308 &&
+    !observed.seen &&
+    to.pathname === canonicalPath(rawPath) &&
+    to.search === from.search
+
+  const isRscRedirect =
+    (kind === 'rsc' || kind === 'prefetch') &&
+    observed.status === 307 &&
+    observed.seen &&
+    to.pathname === normalisedPath(rawPath) &&
+    to.searchParams.has(RSC_PARAMETER) &&
+    queryWithoutRscParameter(to) === queryWithoutRscParameter(from) &&
+    decide({
+      mode,
+      method,
+      pathname: normalisedPath(rawPath),
+      development: false,
+    }).action === 'pass'
+
+  if (!isCanonicalRedirect && !isRscRedirect) return null
+
+  const path = `${to.pathname}${to.search}`
+  const destination = expectationFor({
+    mode,
+    method,
+    rawPath: path,
+    target,
+    policy,
+  })
+
+  if (destination.by === 'proxy') return null
+
+  const applicationRequired =
+    observed.seen || original.by === 'app' || destination.by === 'app'
+
+  return {
+    path,
+    expected: {
+      by: applicationRequired ? 'app' : 'either',
+      app: destination.app,
+    },
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Build assets                                                               */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The client assets to request under the `site` policy, chosen from the files
+ * the build holds under `static/` (relative, `/`-separated): one for every
+ * top-level folder and file extension, so that a proxy rule which exempts one
+ * kind of asset is seen. Only files that exist are ever probed.
+ */
+export const assetProbePaths = (files: readonly string[]): string[] => {
+  const chosen = new Map<string, string>()
+
+  for (const file of [...files].sort()) {
+    const segments = file.split('/')
+    const folder = segments.length > 1 ? segments[0] : ''
+    const extension = /\.[^./]*$/.exec(file)?.[0] ?? ''
+    const group = `${folder} ${extension}`
+
+    if (!chosen.has(group)) chosen.set(group, file)
+  }
+
+  return [...chosen.values()].map(
+    (file) =>
+      `${ASSET_PREFIX}${file.split('/').map(encodeURIComponent).join('/')}`,
+  )
+}

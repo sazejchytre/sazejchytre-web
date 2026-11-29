@@ -20,11 +20,21 @@
  *       none          this client is allowed everywhere: same as `app`.
  *       admin         `/admin` and `/api/*` must be refused BY THE PROXY
  *                     (401/403/404 without the gate marker); the application
- *                     answering any of them fails the run. Cron may be either.
- *                     Everything else must reach the application. Run it from
- *                     a client OUTSIDE the admin allowlist.
- *       site          a non-public host: everything but `/healthz` must be
- *                     refused by the proxy.
+ *                     answering any of them fails the run. Cron may be refused
+ *                     by the proxy or by the route itself. Everything else
+ *                     must reach the application. Run it from a client OUTSIDE
+ *                     the admin allowlist.
+ *       site          a non-public host: everything but `/healthz`, cron
+ *                     included, must be refused by the proxy. Needs
+ *                     --build-dir: client assets of the deployed build are
+ *                     requested too, and must be refused with 401 or 403.
+ *
+ * A cron route the application answers must refuse the anonymous probe with
+ * its own status for the method; 200 or 5xx there is always a mismatch.
+ *
+ * A redirect is judged as the answer to the request, so it fails where the
+ * proxy must refuse. Only the framework's canonical-path and RSC redirects on
+ * paths the application should answer are followed, one hop.
  *
  * Any difference is printed and makes the exit code 1. Run it after every
  * deploy and after every change to `LAUNCH_MODE` (SC-009).
@@ -39,6 +49,8 @@
  *     again as a Server Action call;
  *   - with `--build-dir`, every route in the build's own route manifest, so a
  *     route the build exposes but the source tree does not is reported;
+ *   - under the `site` policy, one client asset of that build for every folder
+ *     and file type under `static/`;
  *   - other spellings of closed paths, sent RAW (not normalised by a URL
  *     parser) so the reverse proxy and the server see exactly these bytes;
  *   - with `--check-links`, the HTML of every public page the gate serves:
@@ -61,7 +73,7 @@
  * with `--include-unsafe-methods`: every request is anonymous with an empty
  * body, but against an OPEN route it does reach the handler.
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { join } from 'node:path'
@@ -75,17 +87,19 @@ import { GATE_HEADER, GATE_SEEN_HEADER } from '../lib/launch-gate/responses.ts'
 import {
   PROXY_POLICIES,
   VERIFICATION_TARGETS,
+  assetProbePaths,
   expectationFor,
+  followUp,
   isRestPath,
   judge,
   normalisedPath,
   type Observation,
+  type ProbeKind,
   type ProxyPolicy,
   type VerificationTarget,
 } from '../lib/launch-gate/verification.ts'
 
-type Kind = 'plain' | 'rsc' | 'prefetch' | 'action'
-type Probe = { method: string; path: string; origin: string; kind: Kind }
+type Probe = { method: string; path: string; origin: string; kind: ProbeKind }
 type Response = Observation & {
   location: string | null
   contentType: string | null
@@ -102,7 +116,7 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024
 const SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'] as const
 const UNSAFE_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'] as const
 
-const KIND_HEADERS: Readonly<Record<Kind, Record<string, string>>> = {
+const KIND_HEADERS: Readonly<Record<ProbeKind, Record<string, string>>> = {
   plain: {},
   rsc: { rsc: '1' },
   prefetch: { rsc: '1', 'next-router-prefetch': '1' },
@@ -192,6 +206,13 @@ const mode = modeArg as LaunchMode
 const target = values.target as VerificationTarget
 const policy = values['proxy-policy'] as ProxyPolicy
 const hostHeader = values['host-header']
+
+if (policy === 'site' && values['build-dir'] === undefined) {
+  usage(
+    '--proxy-policy site needs --build-dir (the deployed build), to request its client assets',
+  )
+}
+
 const methods: readonly string[] = values['include-unsafe-methods']
   ? [...SAFE_METHODS, ...UNSAFE_METHODS]
   : SAFE_METHODS
@@ -267,11 +288,36 @@ if (values['build-dir'] !== undefined) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Client assets of the build                                                 */
+/* -------------------------------------------------------------------------- */
+
+if (policy === 'site' && values['build-dir'] !== undefined) {
+  const staticDir = join(values['build-dir'], 'static')
+  const files = existsSync(staticDir)
+    ? readdirSync(staticDir, { recursive: true, encoding: 'utf8' })
+        .filter((file) => statSync(join(staticDir, file)).isFile())
+        .map((file) => file.replaceAll('\\', '/'))
+    : []
+  const assets = assetProbePaths(files)
+
+  if (assets.length === 0) {
+    usage(`no client assets under ${staticDir}`)
+  }
+
+  // Plain requests only: an asset has no RSC or Server Action form.
+  for (const path of assets) {
+    for (const method of ['GET', 'HEAD']) {
+      probes.push({ method, path, origin: 'build asset', kind: 'plain' })
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Sending                                                                    */
 /* -------------------------------------------------------------------------- */
 
 const send = (
-  { method, path, kind }: Pick<Probe, 'method' | 'path' | 'kind'>,
+  { method, path, kind }: Omit<Probe, 'origin'>,
   { withBody = false }: { withBody?: boolean } = {},
 ): Promise<Response> =>
   new Promise((resolve, reject) => {
@@ -330,27 +376,6 @@ const send = (
     outgoing.end()
   })
 
-/**
- * Redirects the framework issues on its own, which carry no content:
- *
- *   - a 308 to the canonical path for a non-canonical spelling (`/x/`,
- *     `//x`, a resolved dot segment), sent BEFORE the proxy runs, so without
- *     the gate marker;
- *   - a 307 to `?_rsc=…` for an RSC request without the cache-busting
- *     parameter, sent after the gate passed it.
- *
- * What matters is what the target answers, so one same-origin redirect is
- * followed and the target is judged by the same rules — an administrative
- * target is still administrative. A gate refusal is never a redirect.
- */
-const REDIRECTS = new Set([301, 302, 307, 308])
-
-const isPreGateRedirect = (observed: Response): boolean =>
-  observed.gate === null &&
-  REDIRECTS.has(observed.status) &&
-  observed.location !== null &&
-  new URL(observed.location, baseUrl).origin === new URL(baseUrl).origin
-
 /* -------------------------------------------------------------------------- */
 /* Run                                                                        */
 /* -------------------------------------------------------------------------- */
@@ -368,16 +393,27 @@ const permitted5xx: string[] = []
 const rows: string[] = []
 
 for (const probe of probes) {
+  const sent = {
+    mode,
+    method: probe.method,
+    kind: probe.kind,
+    rawPath: probe.path,
+    target,
+    policy,
+  }
   let path = probe.path
+  let expected = expectationFor(sent)
   let observed: Response
   let hop = ''
 
   try {
     observed = await send(probe)
 
-    if (isPreGateRedirect(observed) && observed.location !== null) {
-      const location = new URL(observed.location, baseUrl)
-      path = `${location.pathname}${location.search}`
+    const next = followUp(sent, observed, baseUrl)
+
+    if (next !== null) {
+      path = next.path
+      expected = next.expected
       hop = `${observed.status} -> ${path}, then `
       observed = await send({ ...probe, path })
     }
@@ -389,16 +425,13 @@ for (const probe of probes) {
     continue
   }
 
-  const expected = expectationFor({
-    mode,
-    method: probe.method,
-    rawPath: path,
-    target,
-    policy,
-  })
   const result = judge(expected, observed, {
     restResponse: isRestPath(normalisedPath(path)),
   })
+  const redirect =
+    !result.ok && observed.location !== null
+      ? ` (redirect to ${observed.location}, not followed)`
+      : ''
 
   if (!result.ok) mismatches += 1
 
@@ -413,7 +446,7 @@ for (const probe of probes) {
 
   rows.push(
     `${label} ${probe.method.padEnd(7)} ${probe.kind.padEnd(8)} ${probe.path.padEnd(40)} ` +
-      `${hop}${result.note} [${probe.origin}]`,
+      `${hop}${result.note}${redirect} [${probe.origin}]`,
   )
 }
 
