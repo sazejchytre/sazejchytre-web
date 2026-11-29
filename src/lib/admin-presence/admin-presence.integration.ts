@@ -13,6 +13,13 @@
  * Covered here:
  *   - zero writes: the DB suite refuses before writing anything when the
  *     target is unmarked, is the privileged owner login, or is not loopback;
+ *   - zero writes when the ORIGINAL environment is production, for the suite
+ *     run directly and through the shared runner
+ *     (`src/scripts/test-disposable-database.ts`), and when it is any other
+ *     value than unset, "test" or "development" for the suite run directly;
+ *   - an error raised by PostgreSQL at COMMIT (a deferred constraint
+ *     trigger, which needs the owner to create) is reported as a rolled-back
+ *     command, never as a success;
  *   - an empty restore: the administrator tables replaced underneath a
  *     running check (renamed away → schema-missing), and bindings missing
  *     after a restore (→ absent);
@@ -40,12 +47,15 @@ import {
   PRESENCE_SQL,
 } from './policy.ts'
 import { createDatabaseProbe } from './runtime.ts'
+import { assertTestEnvironment } from './test-environment.ts'
 import { createAdministratorWatch, type RefusalEvent } from './watch.ts'
 
-Object.assign(process.env, { NODE_ENV: 'test' })
-
+// The original environment first, then both targets, and only then the
+// normalised NODE_ENV (`test-environment.ts`).
+assertTestEnvironment(process.env.NODE_ENV)
 const app = disposableTarget(process.env.DATABASE_URL)
 const owner = disposableTarget(process.env.DISPOSABLE_OWNER_URL)
+Object.assign(process.env, { NODE_ENV: 'test' })
 assert.equal(owner.host, app.host)
 assert.equal(owner.pathname, app.pathname)
 const database = app.pathname.slice(1)
@@ -66,21 +76,32 @@ const footprint = async (client: pg.Client) =>
 const { NODE_TEST_CONTEXT: _testContext, ...childEnv } = process.env
 
 /** Run the DB suite in a child process and return its exit code. */
-const runSuite = async (databaseUrl: string): Promise<number> => {
+const runSuite = async (
+  databaseUrl: string,
+  env: Record<string, string> = {},
+  entry: 'direct' | 'shared-runner' = 'direct',
+): Promise<number> => {
   const child = spawn(
     process.execPath,
-    [
-      '--no-deprecation',
-      '--import',
-      'tsx',
-      '--test',
-      '--test-force-exit',
-      'src/lib/admin-presence/admin-presence.db-test.ts',
-    ],
+    entry === 'direct'
+      ? [
+          '--no-deprecation',
+          '--import',
+          'tsx',
+          '--test',
+          '--test-force-exit',
+          'src/lib/admin-presence/admin-presence.db-test.ts',
+        ]
+      : [
+          '--no-deprecation',
+          '--import',
+          'tsx',
+          'src/scripts/test-disposable-database.ts',
+        ],
     {
       // Without NODE_TEST_CONTEXT, which would make the child report to this
       // runner as a subtest instead of running the suite on its own.
-      env: { ...childEnv, DATABASE_URL: databaseUrl },
+      env: { ...childEnv, DATABASE_URL: databaseUrl, ...env },
       stdio: ['ignore', 'ignore', 'ignore'],
     },
   )
@@ -142,6 +163,137 @@ test('zero writes when the target is unmarked, privileged or not loopback', asyn
     assert.notEqual(await runSuite(localhost.href), 0, 'non-loopback form')
     assert.deepEqual(await footprint(admin), before, 'not loopback: no writes')
   } finally {
+    await admin.end()
+    await guard.end()
+  }
+})
+
+test('zero writes when the original environment is production or unknown, directly and through the shared runner', async () => {
+  const guard = await openDisposableDatabase(app.href)
+  const admin = new pg.Client({ connectionString: owner.href })
+  await admin.connect()
+  try {
+    const before = await footprint(admin)
+    // Production on both paths. An unknown value is refused by this suite
+    // itself; the shared runner refuses only production (SC-022's guard), so
+    // with another value it would start the other suites as well.
+    for (const [NODE_ENV, entries] of [
+      ['production', ['direct', 'shared-runner']],
+      ['staging', ['direct']],
+    ] as const) {
+      for (const entry of entries) {
+        assert.notEqual(
+          await runSuite(app.href, { NODE_ENV }, entry),
+          0,
+          `${NODE_ENV}, ${entry}`,
+        )
+        assert.deepEqual(
+          await footprint(admin),
+          before,
+          `${NODE_ENV}, ${entry}: no writes`,
+        )
+      }
+    }
+  } finally {
+    await admin.end()
+    await guard.end()
+  }
+})
+
+test('an error raised at COMMIT is reported as a rolled-back command, never as success', async () => {
+  const guard = await openDisposableDatabase(app.href)
+  const admin = new pg.Client({ connectionString: owner.href })
+  await admin.connect()
+  const { getPayload } = await import('payload')
+  const { sql } = await import('@payloadcms/db-postgres/drizzle')
+  const { default: config } = await import('../../payload.config.ts')
+  const commands = await import('./commands.ts')
+  const payload = await getPayload({ config })
+  const address = `commit@${DOMAIN}`
+  const password = 'sc019-owner-commit-drill-password'
+  try {
+    const existing = await admin.query(
+      `SELECT 1 FROM "users" WHERE "email" = $1`,
+      [address],
+    )
+    if (!existing.rowCount) {
+      await commands.initAdministrator(payload, {
+        email: address,
+        name: 'Commit drill',
+        password,
+      })
+    }
+    // Raises at COMMIT, and only for a transaction that asked for it.
+    await admin.query(`
+      CREATE FUNCTION "sc019_fail_at_commit"() RETURNS trigger LANGUAGE plpgsql AS $f$
+      BEGIN
+        IF current_setting('sazejchytre.fail_at_commit', true) = 'on' THEN
+          RAISE EXCEPTION 'sc019: refused at commit';
+        END IF;
+        RETURN NEW;
+      END $f$`)
+    await admin.query(`
+      CREATE CONSTRAINT TRIGGER "sc019_fail_at_commit"
+        AFTER INSERT OR UPDATE ON "payload_kv"
+        DEFERRABLE INITIALLY DEFERRED
+        FOR EACH ROW EXECUTE FUNCTION "sc019_fail_at_commit"()`)
+
+    const before = await footprint(admin)
+    const credential = async () =>
+      (
+        await admin.query(
+          `SELECT "salt", "hash" FROM "users" WHERE "email" = $1`,
+          [address],
+        )
+      ).rows[0]
+    const stored = await credential()
+    for (const command of ['recover', 'verify'] as const) {
+      const checkpoint = async (
+        step: string,
+        tx?: { execute: (query: unknown) => Promise<unknown> },
+      ) => {
+        if (step === 'before-commit' && tx) {
+          await tx.execute(
+            sql`SELECT set_config('sazejchytre.fail_at_commit', 'on', true)`,
+          )
+        }
+      }
+      await assert.rejects(
+        command === 'recover'
+          ? commands.recoverAdministrator(payload, {
+              email: address,
+              password: `${password}-new`,
+              checkpoint,
+            })
+          : commands.verifyAdministrator(payload, {
+              email: address,
+              password,
+              checkpoint,
+            }),
+        (error) =>
+          error instanceof commands.CommandRefusal &&
+          error.exitCode === 1 &&
+          /rolled the transaction back at commit/.test(error.message),
+        command,
+      )
+      assert.deepEqual(await footprint(admin), before, command)
+      assert.deepEqual(await credential(), stored, command)
+    }
+  } finally {
+    await admin
+      .query(`DROP TRIGGER IF EXISTS "sc019_fail_at_commit" ON "payload_kv"`)
+      .catch(() => undefined)
+    await admin
+      .query(`DROP FUNCTION IF EXISTS "sc019_fail_at_commit"()`)
+      .catch(() => undefined)
+    await admin.query(
+      `DELETE FROM "payload_kv" WHERE "key" IN (
+         SELECT $1 || u."id"::text FROM "users" u WHERE u."email" LIKE $2)`,
+      [BINDING_KEY_PREFIX, `%@${DOMAIN}`],
+    )
+    await admin.query(`DELETE FROM "users" WHERE "email" LIKE $1`, [
+      `%@${DOMAIN}`,
+    ])
     await admin.end()
     await guard.end()
   }

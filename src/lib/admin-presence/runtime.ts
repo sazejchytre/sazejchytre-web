@@ -43,6 +43,7 @@ import {
   PROBE_DEADLINE_MS,
   SERVER_STATEMENT_TIMEOUT_MS,
   STALE_LIMIT_MS,
+  monotonicNow,
   isPresenceEnforced,
   probeFromError,
   probeFromRow,
@@ -210,7 +211,7 @@ const run = async (): Promise<void> => {
   }
 
   const { probe } = createDatabaseProbe(env.DATABASE_URL)
-  let lastDegradedLog = 0
+  let lastDegradedLog: number | undefined
 
   const watch = createAdministratorWatch({
     probe,
@@ -220,8 +221,11 @@ const run = async (): Promise<void> => {
     },
     onDegraded: (result) => {
       // At most one line per 5 s, never the driver's message.
-      const now = Date.now()
-      if (result.kind === 'unavailable' && now - lastDegradedLog >= 5_000) {
+      const now = monotonicNow()
+      if (
+        result.kind === 'unavailable' &&
+        (lastDegradedLog === undefined || now - lastDegradedLog >= 5_000)
+      ) {
         lastDegradedLog = now
         console.warn(
           `${LOG_PREFIX} check failed (${result.detail}); the server stops if ` +

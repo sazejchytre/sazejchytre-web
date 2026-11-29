@@ -18,6 +18,11 @@
  * "refuse" means — so the loop is unit-tested with a fake clock, and the
  * server wires in a database query and a process exit (`runtime.ts`).
  *
+ * CLOCK. Every elapsed time and deadline is measured on a monotonic clock
+ * (`monotonicNow`, `performance.now()`), and Node's timers are monotonic as
+ * well. Changing the system clock, forwards or backwards, neither fires the
+ * watchdog early nor holds it off. No wall-clock time is read here.
+ *
  * SCHEDULING LIMIT. Both timers run on the event loop. If the loop itself is
  * blocked (a long synchronous computation), every timer fires late by that
  * much. Such a block also stops the server from answering requests, and when
@@ -31,6 +36,7 @@ import {
   PROBE_DEADLINE_MS,
   STALE_LIMIT_MS,
   WATCHDOG_TICK_MS,
+  monotonicNow,
   verdictAtBoot,
   verdictWhileRunning,
   watchdogVerdict,
@@ -55,6 +61,7 @@ export type WatchDependencies = {
   onDegraded?: (probe: PresenceProbe) => void
   /** Called when the locked count changes (0 means none locked). */
   onLockedChange?: (locked: number, usable: number) => void
+  /** Monotonic milliseconds. Defaults to `monotonicNow` (`performance.now`). */
   now?: () => number
   setTimer?: (callback: () => void, ms: number) => Timer
   setRepeating?: (callback: () => void, ms: number) => Timer
@@ -138,7 +145,7 @@ export const createAdministratorWatch = ({
   refuse,
   onDegraded,
   onLockedChange,
-  now = Date.now,
+  now = monotonicNow,
   setTimer = defaultTimer,
   setRepeating = defaultRepeating,
   cadenceMs = PROBE_CADENCE_MS,

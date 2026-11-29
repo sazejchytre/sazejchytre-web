@@ -14,17 +14,28 @@
  * A row in `users` (the only auth-enabled collection; every user in it is a
  * full administrator) is usable when all of these hold:
  *
- *   1. it has a well-formed email and a non-empty password salt and hash, and
- *   2. a CREDENTIAL BINDING exists for it whose digest equals the digest of
+ *   1. it has a well-formed email and a non-empty password salt and hash,
+ *   2. its lockout state is one Payload's brute-force protection produces
+ *      (`VALID_LOCK_STATE_SQL`), and
+ *   3. a CREDENTIAL BINDING exists for it whose digest equals the digest of
  *      the row's current id, salt and hash.
  *
- * A binding is written only inside a transaction in which Payload's own
- * password check has just accepted a password for exactly that salt and hash:
- * a successful sign-in, a password reset, a password change through Payload
- * (re-verified in the same transaction), or the private command. Any later
- * change to the salt or hash — a password change outside Payload, a corrupted
- * or partial restore, a hand-edited row — changes the digest, so the old
- * binding no longer matches and the account stops counting.
+ * A binding is written (`hooks.ts`, `bindOnLogin`) only inside a
+ * transaction that holds the account's row lock, and only when:
+ *
+ *   - the password meets the administrator password policy and has been
+ *     checked, by this code (`credential.ts`) and not only by Payload,
+ *     against exactly the salt and hash being bound, and
+ *   - for a sign-in, the committed credential is still the one Payload
+ *     authenticated. A password change, reset or recovery that commits while
+ *     a sign-in is in flight makes the sign-in refuse, so a sign-in with an
+ *     old password can never write the old credential back and bind it.
+ *
+ * The write is conditional on that same salt and hash and must affect
+ * exactly one row, or the operation fails. Any later change to the salt or
+ * hash — a password change outside Payload, a corrupted or partial restore,
+ * a hand-edited row — changes the digest, so the old binding no longer
+ * matches and the account stops counting.
  *
  * What this proves: at some point, the stored credential was verified to
  * accept a password, and it has not changed since. What it does not prove:
@@ -34,6 +45,9 @@
  * A temporarily locked account (too many failed sign-ins) stays usable: the
  * lock expires by itself, and treating it as absence would let anyone stop
  * the site by failing to sign in five times. Locks are reported separately.
+ * A lock Payload cannot have set — ending more than one lock period from
+ * now, or with a missing or negative failure count — is not temporary, and
+ * such an account is not usable.
  *
  * Bindings live in Payload's internal key-value table (`payload_kv`), which
  * has no API access, so no schema change is needed.
@@ -87,6 +101,55 @@ export const WATCHDOG_TICK_MS = 250
  * Distinct from a crash (1), so `docker ps -a` tells them apart.
  */
 export const NO_ADMINISTRATOR_EXIT_CODE = 78
+
+/**
+ * The clock for every duration and deadline above: monotonic, so a
+ * wall-clock change (an NTP step, a manual change, a resumed VM) can neither
+ * fire the watchdog early nor hold it off. Wall-clock time is used only where
+ * a calendar timestamp is stored or printed.
+ */
+export const monotonicNow = (): number => performance.now()
+
+/* -------------------------------------------------------------------------- */
+/* Transactions that change administrator accounts                            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Server-side limits (`SET LOCAL`) in every transaction that changes an
+ * administrator account. The database cancels a statement or a lock wait
+ * that runs longer, which aborts the whole transaction: nothing in it can
+ * commit, and no later statement in it can write. The cancellation happens
+ * in the database; nothing is abandoned in the application while it runs.
+ */
+export const TRANSACTION_STATEMENT_TIMEOUT_MS = 10_000
+export const TRANSACTION_LOCK_TIMEOUT_MS = 5_000
+
+/**
+ * Upper bound for one run of the private command. When it passes, the
+ * process exits; the database rolls back the open transaction of the closed
+ * connection, so no write can follow.
+ */
+export const COMMAND_DEADLINE_MS = 60_000
+
+/** Exit code of the private command when the outcome cannot be confirmed. */
+export const OUTCOME_UNKNOWN_EXIT_CODE = 4
+
+/* -------------------------------------------------------------------------- */
+/* Brute-force protection                                                     */
+/* -------------------------------------------------------------------------- */
+
+/** `users.auth.maxLoginAttempts`: failures before the account is locked. */
+export const ADMIN_MAX_LOGIN_ATTEMPTS = 5
+
+/** `users.auth.lockTime`: how long a lock lasts. */
+export const ADMIN_LOCK_TIME_MS = 10 * 60 * 1000
+
+/**
+ * Allowance for the application clock (which sets the end of a lock) running
+ * ahead of the database clock (which reads it). Both use the host's clock in
+ * this deployment, so the real difference is milliseconds.
+ */
+export const LOCK_CLOCK_TOLERANCE_MS = 60_000
 
 /* -------------------------------------------------------------------------- */
 /* Environment                                                                 */
@@ -152,15 +215,34 @@ export const HAS_CREDENTIAL_SQL =
   `AND coalesce(u."salt", '') <> '' AND coalesce(u."hash", '') <> ''`
 
 /**
+ * SQL condition: the lockout state is one Payload's brute-force protection
+ * produces. Payload ends a lock one lock period after the failure that set
+ * it, and counts failures from 0. A lock ending later than that (an
+ * "indefinite" lock), or a missing or negative count (which would stop or
+ * delay locking), was not set by Payload and is not temporary.
+ *
+ * Deliberately NOT required: a count of at least the maximum while locked.
+ * Payload can legitimately leave a lock with a lower count (a successful
+ * sign-in resets the count while a parallel failure sets the lock).
+ */
+export const VALID_LOCK_STATE_SQL =
+  `(u."login_attempts" IS NOT NULL AND u."login_attempts" >= 0 ` +
+  `AND (u."lock_until" IS NULL OR u."lock_until" <= now() + interval '${ADMIN_LOCK_TIME_MS + LOCK_CLOCK_TOLERANCE_MS} milliseconds'))`
+
+/**
  * FROM/WHERE for usable administrators: `users u` joined to its binding `k`.
  * Shared by the presence probe, the removal guard and the private command,
  * so none of them can disagree about what is counted.
  */
 export const USABLE_ADMINISTRATORS_FROM_SQL =
   `"users" u JOIN "payload_kv" k ON k."key" = '${BINDING_KEY_PREFIX}' || u."id"::text ` +
-  `WHERE ${HAS_CREDENTIAL_SQL} AND k."data"->>'digest' = ${DIGEST_SQL}`
+  `WHERE ${HAS_CREDENTIAL_SQL} AND ${VALID_LOCK_STATE_SQL} ` +
+  `AND k."data"->>'digest' = ${DIGEST_SQL}`
 
-/** SQL: an account is locked out right now. */
+/**
+ * SQL: an account is locked out right now. Among usable accounts, whose lock
+ * state is valid, this is a legitimate, temporary lock.
+ */
 export const LOCKED_SQL = `(u."lock_until" IS NOT NULL AND u."lock_until" > now())`
 
 /** The presence probe's query: one row, `usable` and `locked` as integers. */
@@ -337,5 +419,9 @@ export const decideRemoval = ({
 /** Key for the advisory lock that serialises every change to the count. */
 export const ADMINISTRATOR_LOCK_KEY = 'sazejchytre:administrator-presence'
 
-/** Minimum length for a password set by the private command. */
+/**
+ * Minimum length of an administrator password, wherever one is set (the
+ * private command, the admin panel, the REST API, a password reset) and
+ * wherever one is bound (`credential.ts`, `checkAdministratorPassword`).
+ */
 export const ADMINISTRATOR_MIN_PASSWORD_LENGTH = 16

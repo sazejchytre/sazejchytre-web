@@ -4,10 +4,15 @@ import { canAccessAdminPanel, isAdmin } from '@/lib/access'
 import {
   bindOnLogin,
   guardAdministratorChanges,
+  lockOnLogout,
   refuseLastAdministratorRemoval,
   removeBindingAfterDelete,
   reverifyNewPassword,
 } from '@/lib/admin-presence/hooks'
+import {
+  ADMIN_LOCK_TIME_MS,
+  ADMIN_MAX_LOGIN_ATTEMPTS,
+} from '@/lib/admin-presence/policy'
 
 /**
  * Admin users. This is the only auth-enabled collection, and every user in
@@ -24,9 +29,13 @@ import {
  *   (`src/scripts/admin-access.ts`, `docs/DEPLOYMENT.md`) while no usable
  *   administrator exists. The rule lives in `beforeOperation`, which runs on
  *   every create regardless of access overrides.
- * - A new password is verified with Payload's own sign-in in the same
- *   transaction, and a successful sign-in binds the stored credential. Only
- *   bound, unchanged credentials make an account "usable".
+ * - Every new password meets the administrator password policy and is
+ *   verified with Payload's own sign-in in the same transaction. A sign-in
+ *   binds the stored credential only after checking it independently. Only
+ *   bound, unchanged credentials with a valid lockout state make an account
+ *   "usable".
+ * - Rows are locked before Payload's read-modify-write operations, so a
+ *   concurrent password change is never written back over.
  * - The last usable administrator cannot be removed through Payload.
  *   Removal by any other route is caught by the running server's presence
  *   check, which stops the server (`src/lib/admin-presence/runtime.ts`).
@@ -35,8 +44,9 @@ export const Users: CollectionConfig = {
   slug: 'users',
   auth: {
     // Brute-force protection: 5 failures locks the account for 10 minutes.
-    maxLoginAttempts: 5,
-    lockTime: 10 * 60 * 1000,
+    // Shared with the presence check, which treats a longer lock as invalid.
+    maxLoginAttempts: ADMIN_MAX_LOGIN_ATTEMPTS,
+    lockTime: ADMIN_LOCK_TIME_MS,
     tokenExpiration: 2 * 60 * 60, // seconds
     depth: 0,
     useAPIKey: false,
@@ -61,6 +71,7 @@ export const Users: CollectionConfig = {
     beforeOperation: [guardAdministratorChanges],
     afterChange: [reverifyNewPassword],
     beforeLogin: [bindOnLogin],
+    afterLogout: [lockOnLogout],
     beforeDelete: [refuseLastAdministratorRemoval],
     afterDelete: [removeBindingAfterDelete],
   },

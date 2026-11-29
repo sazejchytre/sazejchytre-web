@@ -7,13 +7,9 @@
  * comes from a hidden prompt on a terminal, or from standard input with
  * `--password-stdin` (for piping from a password manager).
  *
- * Dependency-free apart from the shared password policy, so it is unit-tested
+ * Dependency-free apart from the shared password policy (`credential.ts`), so it is unit-tested
  * under Node's type stripping.
  */
-import { checkPassword } from '../auth/password-policy.ts'
-
-import { ADMINISTRATOR_MIN_PASSWORD_LENGTH } from './policy.ts'
-
 export type Command = 'init' | 'verify' | 'recover' | 'status'
 
 export type CommandArguments = {
@@ -162,39 +158,11 @@ export const needsPassword = (command: Command): boolean => command !== 'status'
 export const setsPassword = (command: Command): boolean =>
   command === 'init' || command === 'recover'
 
-export type PasswordVerdict = { ok: true } | { ok: false; error: string }
-
-/**
- * The customer password policy (length, common-password list), with a
- * longer minimum: this account can read every customer and accounting
- * record.
- */
-export const checkAdministratorPassword = (
-  password: string,
-): PasswordVerdict => {
-  if ([...password].length < ADMINISTRATOR_MIN_PASSWORD_LENGTH) {
-    return {
-      ok: false,
-      error: `The password must have at least ${ADMINISTRATOR_MIN_PASSWORD_LENGTH} characters.`,
-    }
-  }
-
-  const check = checkPassword(password)
-
-  if (!check.ok) {
-    return {
-      ok: false,
-      error:
-        check.reason === 'TOO_COMMON'
-          ? 'The password is on the list of common passwords.'
-          : check.reason === 'TOO_LONG'
-            ? 'The password is too long.'
-            : 'The password is not acceptable.',
-    }
-  }
-
-  return { ok: true }
-}
+/** The one administrator password policy, shared with the Payload hooks. */
+export {
+  checkAdministratorPassword,
+  type PasswordVerdict,
+} from './credential.ts'
 
 /** Standard input as a password: one trailing newline removed, no more. */
 export const passwordFromStdinText = (text: string): string =>

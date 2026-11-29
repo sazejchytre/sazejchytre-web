@@ -11,19 +11,30 @@
  * Each command is one database transaction under the administrator lock, in
  * every environment: it either completes or leaves nothing behind, and can be
  * re-run after any interruption (`src/lib/admin-presence/commands.ts`).
+ * Success is printed only after the database has confirmed the commit and
+ * the account has been read back as usable with the new binding.
+ *
+ * DEADLINE. Everything from the first database query on is bounded
+ * (`COMMAND_DEADLINE_MS`). When it passes
+ * the process exits, which closes its connections; the database then rolls
+ * back the open transaction, so nothing can be written after that point.
  *
  * Passwords come from a hidden prompt (asked twice when setting one), or from
  * standard input with `--password-stdin`. Never from an argument or a
  * variable. The command prints no password, salt, hash, token or connection
  * string, and reduces database errors to their class and SQLSTATE.
  *
- * Exit codes: 0 done · 2 refused (nothing changed) · 3 refused because the
- * account is temporarily locked (nothing changed) · 1 anything else (nothing
- * changed).
+ * Exit codes: 0 done and confirmed · 2 refused (nothing changed) · 3 refused
+ * because the account is temporarily locked (nothing changed) · 4 the outcome
+ * could not be confirmed (run `status`) · 1 anything else (nothing changed).
  */
 /* eslint-disable no-console -- this is a CLI; stdout is its interface. */
 import { stdin, stdout } from 'node:process'
 
+import {
+  COMMAND_DEADLINE_MS,
+  OUTCOME_UNKNOWN_EXIT_CODE,
+} from '../lib/admin-presence/policy.ts'
 import {
   USAGE,
   checkAdministratorPassword,
@@ -131,6 +142,22 @@ try {
   payload = fail(`could not start Payload: ${commands.safeMessage(error)}`, 1)
 }
 
+// From the first query on, the run is bounded. (Loading Payload and the
+// configuration before this point writes nothing.)
+let committing = false
+const onCommitStart = () => {
+  committing = true
+}
+const deadline = setTimeout(() => {
+  const seconds = COMMAND_DEADLINE_MS / 1000
+  fail(
+    committing
+      ? `no answer within ${seconds} s while committing; the outcome is unknown. Run "status".`
+      : `no answer within ${seconds} s; stopped. The database rolls back the open transaction of this closed connection. Nothing was changed.`,
+    committing ? OUTCOME_UNKNOWN_EXIT_CODE : 1,
+  )
+}, COMMAND_DEADLINE_MS)
+
 const database = await (
   payload.db as unknown as {
     pool: { query: (text: string) => Promise<{ rows: { name: string }[] }> }
@@ -154,17 +181,20 @@ try {
             email: args.email as string,
             name: args.name as string,
             password,
+            onCommitStart,
           })
         : args.command === 'verify'
           ? await commands.verifyAdministrator(payload, {
               email: args.email as string,
               password,
+              onCommitStart,
             })
           : await commands.recoverAdministrator(payload, {
               email: args.email,
               id: args.id,
               name: args.name,
               password,
+              onCommitStart,
             })
     for (const line of result.lines) console.log(`admin-access: ${line}`)
     console.log(
@@ -180,12 +210,10 @@ try {
         ? 2
         : 1
   const message = commands.safeMessage(error)
-  fail(
-    /Nothing else was changed/.test(message)
-      ? message
-      : `${message} Nothing was changed.`,
-    code,
-  )
+  const explicit =
+    error instanceof commands.CommandRefusal && !error.appendNothingChanged
+  fail(explicit ? message : `${message} Nothing was changed.`, code)
 }
 
+clearTimeout(deadline)
 process.exit(0)

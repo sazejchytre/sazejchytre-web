@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { describe, it, type TestContext } from 'node:test'
 
 import type { PresenceProbe } from './policy.ts'
 import {
@@ -356,3 +356,102 @@ async function boot(h: {
   await h.clock.settle()
   assert.equal(await started, true)
 }
+
+describe('monotonic time', () => {
+  // The watch measures every duration on the monotonic clock. These tests
+  // move the WALL clock (Date.now) by an hour in either direction while the
+  // monotonic clock and the timers run normally, and check that nothing
+  // changes: no early refusal on a forward jump, no delayed refusal on a
+  // backward jump.
+  const jumpWallClock = (t: TestContext, by: number) => {
+    const real = Date.now.bind(Date)
+    let calls = 0
+    // Every call lands somewhere else, alternating around the offset.
+    t.mock.method(Date, 'now', () => real() + by * (calls++ % 2 === 0 ? 1 : -1))
+  }
+
+  it('uses performance.now, not Date.now, by default', async (t) => {
+    const { monotonicNow } = await import('./policy.ts')
+    t.mock.method(Date, 'now', () => 0)
+    const a = monotonicNow()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const b = monotonicNow()
+    assert.ok(b - a >= 15, `${b - a}`)
+    assert.ok(Math.abs(a - performance.now()) < 1_000)
+  })
+
+  for (const [label, by] of [
+    ['forward', 3_600_000],
+    ['backward', -3_600_000],
+  ] as const) {
+    it(`a ${label} wall-clock jump neither fires the watchdog early nor holds it off (real timers, default clock)`, async (t) => {
+      jumpWallClock(t, by)
+      const stale = 400
+      const tick = 20
+
+      // Healthy: probes answer at once. No refusal for well over the limit.
+      const healthy: RefusalEvent[] = []
+      const ok = createAdministratorWatch({
+        probe: async () => present,
+        refuse: (event) => healthy.push(event),
+        cadenceMs: 50,
+        deadlineMs: 30,
+        staleLimitMs: stale,
+        tickMs: tick,
+      })
+      assert.equal(await ok.start(), true)
+      await new Promise((resolve) => setTimeout(resolve, stale * 3))
+      ok.stop()
+      assert.deepEqual(healthy, [])
+
+      // Hung after boot: the watchdog refuses near the limit, not an hour
+      // early or late.
+      let first = true
+      const hung: number[] = []
+      const startedAt = performance.now()
+      const watch = createAdministratorWatch({
+        probe: async () => {
+          if (first) {
+            first = false
+            return present
+          }
+          return never()
+        },
+        refuse: () => hung.push(performance.now() - startedAt),
+        cadenceMs: 50,
+        deadlineMs: 30,
+        staleLimitMs: stale,
+        tickMs: tick,
+      })
+      assert.equal(await watch.start(), true)
+      await new Promise((resolve) => setTimeout(resolve, stale * 3))
+      watch.stop()
+      assert.equal(hung.length, 1)
+      assert.ok(hung[0]! >= stale - 2 * tick - 5, `${hung[0]} ms`)
+      assert.ok(hung[0]! <= stale + 150, `${hung[0]} ms`)
+    })
+  }
+
+  it('with the fake monotonic clock, refusal timing is unaffected by wall-clock jumps', async (t) => {
+    const clock = fakeClock()
+    jumpWallClock(t, 3_600_000)
+    const refusals: number[] = []
+    let calls = 0
+    const watch = createAdministratorWatch({
+      probe: () => (calls++ === 0 ? Promise.resolve(present) : never()),
+      refuse: () => refusals.push(clock.now()),
+      now: clock.now,
+      setTimer: clock.setTimer,
+      setRepeating: clock.setRepeating,
+    })
+    assert.equal(await watch.start(), true)
+    await clock.advance(14_000)
+    assert.deepEqual(refusals, [])
+    await clock.advance(2_000)
+    assert.equal(refusals.length, 1)
+    assert.ok(
+      refusals[0]! >= 14_500 && refusals[0]! <= 15_000,
+      `${refusals[0]}`,
+    )
+  })
+})

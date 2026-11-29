@@ -42,7 +42,7 @@ stays private (SC-017 private mode) and the launch moves.
 
 ### Content
 
-- [ ] Owner administrator created with the private initialization step (`docs/DEPLOYMENT.md`, "First administrator") before the host was reachable; command output recorded in the private tracker (date: ____ )
+- [ ] Owner administrator created with the private initialization step (`docs/DEPLOYMENT.md`, "First administrator") before the host was reachable; exit code 0 and `commit confirmed` in the output; command output recorded in the private tracker (date: ____ )
 - [ ] Production server log shows `[admin-presence] usable administrator present` after the deploy, and `/healthz` answers 200
 - [ ] Second factor enforced for the owner administrator account on every administrator entry point (SC-026, route named in D-015): ____
 - [ ] Methodology page complete

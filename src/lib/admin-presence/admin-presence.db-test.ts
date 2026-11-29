@@ -18,16 +18,19 @@
  * administrator" for a foreign key (the billing checks do) borrows the anchor
  * and never an account this suite later removes.
  *
- * POLICY. NODE_ENV is set to "test" before any application module loads, so
- * the hooks apply the rules for everything that is not explicit development.
+ * POLICY. The original NODE_ENV is checked first (production and unknown
+ * values are refused), the target is verified, and only then is NODE_ENV set
+ * to "test", before any application module loads, so the hooks apply the
+ * rules for everything that is not explicit development.
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { randomBytes } from 'node:crypto'
+import { pbkdf2Sync, randomBytes } from 'node:crypto'
 import net from 'node:net'
 import { after, before, describe, it } from 'node:test'
 
+import { sql } from '@payloadcms/db-postgres/drizzle'
 import pg from 'pg'
 
 import { openDisposableDatabase } from '../testing/disposable-database.ts'
@@ -39,13 +42,16 @@ import {
   PROBE_DEADLINE_MS,
   STALE_LIMIT_MS,
 } from './policy.ts'
+import { assertTestEnvironment } from './test-environment.ts'
 import { createAdministratorWatch, type RefusalEvent } from './watch.ts'
 
-Object.assign(process.env, { NODE_ENV: 'test' })
-
+// Order matters (`test-environment.ts`): the original environment is checked
+// and the target verified before NODE_ENV is normalised, and before any write.
+assertTestEnvironment(process.env.NODE_ENV)
 const url = process.env.DATABASE_URL
 const guard = await openDisposableDatabase(url)
 const target = url as string
+Object.assign(process.env, { NODE_ENV: 'test' })
 
 const { getPayload } = await import('payload')
 const { default: config } = await import('../../payload.config.ts')
@@ -587,6 +593,741 @@ describe('credentials of an existing administrator', () => {
       password: PASSWORD,
     })
     assert.equal(await usableCount(), 1)
+  })
+})
+
+/* -------------------------------------------------------------------------- */
+/* Re-review: binding consistency, concurrency, commit outcome, cancellation  */
+/* -------------------------------------------------------------------------- */
+
+/** A promise that is resolved from outside. */
+const gate = () => {
+  let open = () => {}
+  const opened = new Promise<void>((resolve) => {
+    open = resolve
+  })
+
+  return { open, opened }
+}
+
+/**
+ * Run `recover` and pause it at `step` (inside its transaction, holding the
+ * advisory lock and the account's row lock) until `release` is called.
+ */
+const pausedRecovery = async (password: string, step = 'before-commit') => {
+  const paused = gate()
+  const release = gate()
+  const done = commands.recoverAdministrator(payload, {
+    email: email('owner'),
+    password,
+    checkpoint: async (at) => {
+      if (at !== step) return
+      paused.open()
+      await release.opened
+    },
+  })
+  await Promise.race([
+    paused.opened,
+    done.then(() => {
+      throw new Error(`the recovery finished without pausing at ${step}`)
+    }),
+  ])
+
+  return { release: release.open, done }
+}
+
+/** Wait until another session of this database waits for a lock. */
+const lockWaitSeen = async (locktype?: string) => {
+  for (let i = 0; i < 400; i += 1) {
+    const [row] = await rows<{ count: number }>(
+      `SELECT count(*)::int AS "count" FROM pg_stat_activity a
+        WHERE a.datname = current_database() AND a.wait_event_type = 'Lock'
+          AND a.pid <> pg_backend_pid()
+          AND ($1::text IS NULL OR EXISTS (
+                SELECT 1 FROM pg_locks l
+                 WHERE l.pid = a.pid AND NOT l.granted AND l.locktype = $1))`,
+      [locktype ?? null],
+    )
+    if ((row?.count ?? 0) > 0) return
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error('no lock wait seen')
+}
+
+const outcomeOf = (pending: Promise<unknown>) =>
+  pending.then(
+    () => ({ ok: true as const }),
+    (error: unknown) => ({ ok: false as const, error }),
+  )
+
+const signIn = (password: string, address = email('owner')) =>
+  payload.login({
+    collection: 'users',
+    data: { email: address, password },
+    depth: 0,
+  })
+
+const credentialOf = async (id: number) =>
+  (
+    await rows<{ salt: string; hash: string }>(
+      `SELECT "salt", "hash" FROM "users" WHERE "id" = $1`,
+      [id],
+    )
+  )[0]
+
+const sessionsOf = async (id: number) =>
+  rows(`SELECT "id" FROM "users_sessions" WHERE "_parent_id" = $1`, [id])
+
+const bindingOf = async (id: number) =>
+  (
+    await rows<{ digest: string; via: string }>(
+      `SELECT "data"->>'digest' AS "digest", "data"->>'via' AS "via"
+         FROM "payload_kv" WHERE "key" = $1`,
+      [`${BINDING_KEY_PREFIX}${id}`],
+    )
+  )[0]
+
+/** A Payload-compatible stored credential, made without Payload. */
+const storedCredential = (password: string, format: 'current' | 'legacy') => {
+  const salt = randomBytes(32).toString('hex')
+  const key =
+    format === 'current'
+      ? pbkdf2Sync(password, salt, 600_000, 32, 'sha256')
+      : pbkdf2Sync(password, salt, 25_000, 512, 'sha256')
+
+  return {
+    salt,
+    hash:
+      format === 'current'
+        ? `pbkdf2-sha256-v1:${key.toString('hex')}`
+        : key.toString('hex'),
+  }
+}
+
+/** Insert an account with a given credential directly (a restored row). */
+const insertAccount = async (
+  address: string,
+  credential: { salt: string; hash: string },
+): Promise<number> => {
+  const [row] = await rows<{ id: number }>(
+    `INSERT INTO "users" ("name", "email", "salt", "hash", "login_attempts")
+     VALUES ('SC-019 restored', $1, $2, $3, 0) RETURNING "id"`,
+    [address, credential.salt, credential.hash],
+  )
+
+  return Number(row?.id)
+}
+
+/** Which of the two test passwords the account has now (no sign-in). */
+const currentPassword = async (id: number) => {
+  const { verifyStoredPassword } = await import('./credential.ts')
+  const stored = await credentialOf(id)
+
+  return (await verifyStoredPassword(PASSWORD, stored?.salt, stored?.hash))
+    ? PASSWORD
+    : SECOND
+}
+
+const removeAccount = async (id: number) => {
+  await direct.query(`DELETE FROM "payload_kv" WHERE "key" = $1`, [
+    `${BINDING_KEY_PREFIX}${id}`,
+  ])
+  await direct.query(`DELETE FROM "users" WHERE "id" = $1`, [id])
+}
+
+describe('binding consistency under concurrency', () => {
+  let owner: number
+
+  before(async () => {
+    owner = (await idOf(email('owner'))) as number
+    await commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+    assert.equal(await usableCount(), 1)
+  })
+
+  after(async () => {
+    // Leave the owner usable with PASSWORD for the next block.
+    await commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+  })
+
+  it('a sign-in with the old password racing a recovery cannot restore or bind the old credential', async () => {
+    const recovery = await pausedRecovery(SECOND)
+    // Authenticates against the committed (old) credential, then waits for
+    // the recovery's row lock to record its session.
+    const racing = outcomeOf(signIn(PASSWORD))
+    await lockWaitSeen()
+    recovery.release()
+    await recovery.done
+    const outcome = await racing
+
+    assert.equal(outcome.ok, false)
+    assert.equal(statusOf(outcome.ok ? undefined : outcome.error), 409)
+    assert.match(
+      String((outcome as { error: Error }).error.message),
+      /changed while the sign-in was in progress/,
+    )
+    assert.equal(await usableCount(), 1)
+    assert.deepEqual(await sessionsOf(owner), [])
+    await assert.rejects(signIn(PASSWORD))
+    await signIn(SECOND)
+  })
+
+  it('a sign-in racing a password change in another transaction is refused; the change stands', async () => {
+    const { createLocalReq, initTransaction, commitTransaction } =
+      await import('payload')
+    const req = await createLocalReq({}, payload)
+    await initTransaction(req)
+    await payload.update({
+      collection: 'users',
+      id: owner,
+      data: { password: PASSWORD },
+      overrideAccess: true,
+      depth: 0,
+      req,
+    })
+    const racing = outcomeOf(signIn(SECOND))
+    await lockWaitSeen()
+    await commitTransaction(req)
+    const outcome = await racing
+
+    assert.equal(outcome.ok, false)
+    assert.equal(await usableCount(), 1)
+    await assert.rejects(signIn(SECOND))
+    await signIn(PASSWORD)
+  })
+
+  it('a logout racing a recovery neither restores the old credential nor brings revoked sessions back', async () => {
+    const { createLocalReq, logoutOperation } = await import('payload')
+    const login = await signIn(PASSWORD)
+    const sid = JSON.parse(
+      Buffer.from(
+        String(login.token).split('.')[1] ?? '',
+        'base64url',
+      ).toString(),
+    ).sid as string
+    const recovery = await pausedRecovery(SECOND)
+    const req = await createLocalReq({}, payload)
+    const user = await payload.findByID({
+      collection: 'users',
+      id: owner,
+      overrideAccess: true,
+      depth: 0,
+    })
+    req.user = { ...user, collection: 'users', _sid: sid } as never
+    const racing = outcomeOf(
+      logoutOperation({ collection: payload.collections.users, req } as never),
+    )
+    await lockWaitSeen()
+    recovery.release()
+    await recovery.done
+    await racing
+
+    assert.equal(await usableCount(), 1)
+    assert.deepEqual(await sessionsOf(owner), [])
+    await signIn(SECOND)
+  })
+
+  for (const [label, operation] of [
+    [
+      'an update of another field',
+      () =>
+        payload.update({
+          collection: 'users',
+          id: owner,
+          data: { name: 'Renamed during recovery' },
+          overrideAccess: true,
+          depth: 0,
+        }),
+    ],
+    [
+      'a forgot-password request',
+      () =>
+        payload.forgotPassword({
+          collection: 'users',
+          data: { email: email('owner') },
+          disableEmail: true,
+        }),
+    ],
+  ] as const) {
+    it(`${label} racing a recovery does not write the old credential back`, async () => {
+      const password =
+        (await currentPassword(owner)) === PASSWORD ? SECOND : PASSWORD
+      const recovery = await pausedRecovery(password)
+      const racing = outcomeOf(operation())
+      await lockWaitSeen()
+      recovery.release()
+      await recovery.done
+      await racing
+
+      assert.equal(await usableCount(), 1, 'the recovered credential stands')
+      await signIn(password)
+    })
+  }
+
+  it('a token refresh racing a recovery does not write the old credential back', async () => {
+    const { createLocalReq, refreshOperation } = await import('payload')
+    const password = await currentPassword(owner)
+    const login = await signIn(password)
+    const sid = JSON.parse(
+      Buffer.from(
+        String(login.token).split('.')[1] ?? '',
+        'base64url',
+      ).toString(),
+    ).sid as string
+    const other = password === PASSWORD ? SECOND : PASSWORD
+    const recovery = await pausedRecovery(other)
+    const req = await createLocalReq({}, payload)
+    const user = await payload.findByID({
+      collection: 'users',
+      id: owner,
+      overrideAccess: true,
+      depth: 0,
+    })
+    req.user = { ...user, collection: 'users', _sid: sid } as never
+    ;(req as { url?: string }).url = 'http://localhost/api/users/refresh-token'
+    const racing = outcomeOf(
+      refreshOperation({ collection: payload.collections.users, req } as never),
+    )
+    await lockWaitSeen()
+    recovery.release()
+    await recovery.done
+    await racing
+
+    assert.equal(await usableCount(), 1)
+    assert.deepEqual(await sessionsOf(owner), [])
+    await signIn(other)
+  })
+
+  it('a password reset with a token issued before a recovery is refused; the recovery stands', async () => {
+    const password = await currentPassword(owner)
+    const other = password === PASSWORD ? SECOND : PASSWORD
+    await payload.forgotPassword({
+      collection: 'users',
+      data: { email: email('owner') },
+      disableEmail: true,
+    })
+    const [{ token } = { token: '' }] = await rows<{ token: string }>(
+      `SELECT "reset_password_token" AS "token" FROM "users" WHERE "id" = $1`,
+      [owner],
+    )
+    assert.ok(token)
+    const recovery = await pausedRecovery(other)
+    const racing = outcomeOf(
+      payload.resetPassword({
+        collection: 'users',
+        data: { token, password: `${RUN}-reset-after-recovery-pw` },
+        overrideAccess: true,
+      }),
+    )
+    await lockWaitSeen()
+    recovery.release()
+    await recovery.done
+    const outcome = await racing
+
+    assert.equal(outcome.ok, false)
+    assert.equal(statusOf((outcome as { error: unknown }).error), 403)
+    assert.equal(await usableCount(), 1)
+    await signIn(other)
+  })
+
+  it('two concurrent recoveries run one after the other; both are confirmed and the later one wins', async () => {
+    const first = await pausedRecovery(SECOND)
+    const second = commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+    await lockWaitSeen('advisory')
+    first.release()
+    const [a, b] = await Promise.all([first.done, second])
+    assert.equal(a.id, owner)
+    assert.equal(b.id, owner)
+    assert.equal(await usableCount(), 1)
+    await assert.rejects(signIn(SECOND))
+    await signIn(PASSWORD)
+  })
+})
+
+describe('what a binding requires', () => {
+  let owner: number
+
+  before(async () => {
+    owner = (await idOf(email('owner'))) as number
+    await commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+  })
+
+  after(async () => {
+    await commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+  })
+
+  it('the independent check agrees with Payload on both stored formats, and a re-hash on sign-in is bound', async () => {
+    const { verifyStoredPassword } = await import('./credential.ts')
+    const current = await credentialOf(owner)
+    assert.ok(current?.hash.startsWith('pbkdf2-sha256-v1:'))
+    assert.equal(
+      await verifyStoredPassword(PASSWORD, current?.salt, current?.hash),
+      true,
+    )
+    assert.equal(
+      await verifyStoredPassword(SECOND, current?.salt, current?.hash),
+      false,
+    )
+
+    const legacyPassword = `${RUN}-legacy-format-password`
+    const legacy = storedCredential(legacyPassword, 'legacy')
+    assert.equal(
+      await verifyStoredPassword(legacyPassword, legacy.salt, legacy.hash),
+      true,
+    )
+    const id = await insertAccount(email('legacy'), legacy)
+    try {
+      // Payload accepts the legacy format and re-hashes it during sign-in;
+      // the binding is for the re-hashed credential.
+      await signIn(legacyPassword, email('legacy'))
+      const after = await credentialOf(id)
+      assert.ok(after?.hash.startsWith('pbkdf2-sha256-v1:'))
+      assert.notEqual(after?.salt, legacy.salt)
+      assert.equal(await usableCount(), 2)
+      assert.equal((await bindingOf(id))?.via, 'sign-in')
+    } finally {
+      await removeAccount(id)
+    }
+  })
+
+  it('a sign-in whose password is below the administrator policy is refused and binds nothing', async () => {
+    const weak = 'short-pw-1'
+    const id = await insertAccount(
+      email('weak'),
+      storedCredential(weak, 'current'),
+    )
+    try {
+      await assert.rejects(
+        signIn(weak, email('weak')),
+        (error) =>
+          statusOf(error) === 409 && /password policy/.test(String(error)),
+      )
+      assert.equal(await bindingOf(id), undefined)
+      assert.deepEqual(await sessionsOf(id), [])
+    } finally {
+      await removeAccount(id)
+    }
+  })
+
+  it('a failed binding write fails the sign-in instead of being ignored', async () => {
+    // An address the usability rules do not accept, but Payload's sign-in
+    // finds: the conditional write affects no row.
+    const address = `two@at@${DOMAIN}`
+    const password = `${RUN}-malformed-address-pw`
+    const id = await insertAccount(
+      address,
+      storedCredential(password, 'current'),
+    )
+    try {
+      await assert.rejects(
+        signIn(password, address),
+        (error) =>
+          statusOf(error) === 409 && /could not be bound/.test(String(error)),
+      )
+      assert.equal(await bindingOf(id), undefined)
+      assert.deepEqual(await sessionsOf(id), [])
+    } finally {
+      await removeAccount(id)
+    }
+  })
+
+  it('the verifying sign-in must return the expected account', async () => {
+    // Two rows whose addresses differ only in case. The command selects the
+    // exact one; Payload's sign-in lower-cases and finds the other.
+    const password = `${RUN}-case-variant-password`
+    const lower = `case-${RUN}@${DOMAIN}`
+    const upper = `Case-${RUN}@${DOMAIN}`
+    const a = await insertAccount(upper, storedCredential(password, 'current'))
+    const b = await insertAccount(lower, storedCredential(password, 'current'))
+    try {
+      await assert.rejects(
+        commands.verifyAdministrator(payload, { email: upper, password }),
+        /different account|does not match/,
+      )
+      assert.equal(await bindingOf(a), undefined)
+      assert.equal(await bindingOf(b), undefined)
+    } finally {
+      await removeAccount(a)
+      await removeAccount(b)
+    }
+  })
+
+  it('every way of setting a password applies the administrator policy', async () => {
+    const before = await snapshot()
+    const weak = ['short-pw-2', ' '.repeat(20), 'x'.repeat(300)]
+    for (const password of weak) {
+      await assert.rejects(
+        payload.update({
+          collection: 'users',
+          id: owner,
+          data: { password },
+          overrideAccess: true,
+        }),
+        (error) => statusOf(error) === 400,
+        `update: ${password.length}`,
+      )
+      await assert.rejects(
+        payload.create({
+          collection: 'users',
+          data: { email: email('weak-new'), name: 'x', password },
+          overrideAccess: false,
+          user: asAdministrator({ id: owner }),
+        }),
+        (error) => statusOf(error) === 400,
+        `create: ${password.length}`,
+      )
+    }
+
+    await payload.forgotPassword({
+      collection: 'users',
+      data: { email: email('owner') },
+      disableEmail: true,
+    })
+    const [{ token } = { token: '' }] = await rows<{ token: string }>(
+      `SELECT "reset_password_token" AS "token" FROM "users" WHERE "id" = $1`,
+      [owner],
+    )
+    // A whitespace-only password is accepted by Payload's own reset rules
+    // (three characters) but refused by its sign-in input: it must never be
+    // set, let alone bound.
+    for (const password of ['   ', 'short-pw-3']) {
+      await assert.rejects(
+        payload.resetPassword({
+          collection: 'users',
+          data: { token, password },
+          overrideAccess: true,
+        }),
+        (error) => statusOf(error) === 400,
+      )
+    }
+    const after = await snapshot()
+    assert.deepEqual(after.bindings, before.bindings)
+    assert.deepEqual(
+      after.users.map(({ salt, hash }) => ({ salt, hash })),
+      before.users.map(({ salt, hash }) => ({ salt, hash })),
+    )
+    assert.equal(await idOf(email('weak-new')), undefined)
+  })
+})
+
+describe('lockout states', () => {
+  let owner: number
+  let peer: number
+
+  before(async () => {
+    owner = (await idOf(email('owner'))) as number
+    await commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+    const created = await payload.create({
+      collection: 'users',
+      data: { email: email('lock-peer'), name: 'Peer', password: SECOND },
+      overrideAccess: false,
+      user: asAdministrator({ id: owner }),
+      depth: 0,
+    })
+    peer = Number(created.id)
+    assert.equal(await usableCount(), 2)
+  })
+
+  after(async () => {
+    if (await idOf(email('lock-peer'))) await removeAccount(peer)
+    await commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+  })
+
+  const setLock = (lockUntil: string | null, attempts: number | null) =>
+    direct.query(
+      `UPDATE "users" SET "lock_until" = ${lockUntil ?? 'NULL'}, "login_attempts" = $2 WHERE "id" = $1`,
+      [owner, attempts],
+    )
+
+  it('an indefinite lock is not temporary: the account stops counting and cannot protect removal', async () => {
+    await setLock(`now() + interval '1 year'`, 5)
+    assert.equal(await usableCount(), 1)
+    const status = await commands.administratorStatus(payload)
+    assert.equal(
+      status.accounts.find((account) => account.id === owner)?.state,
+      'invalid-lock',
+    )
+    await assert.rejects(
+      commands.verifyAdministrator(payload, {
+        email: email('owner'),
+        password: PASSWORD,
+      }),
+      (error) =>
+        error instanceof commands.CommandRefusal &&
+        error.exitCode === 2 &&
+        /lockout state/.test(error.message),
+    )
+    // The peer is the only usable administrator left: its removal is refused.
+    await assert.rejects(
+      payload.delete({
+        collection: 'users',
+        id: peer,
+        overrideAccess: false,
+        user: asAdministrator({ id: peer }),
+      }),
+      (error) => statusOf(error) === 409,
+    )
+  })
+
+  it('a missing or negative failure count is not a valid state either', async () => {
+    for (const attempts of [null, -100]) {
+      await setLock(null, attempts)
+      assert.equal(await usableCount(), 1, String(attempts))
+    }
+  })
+
+  it('a lock of at most one lock period counts as temporary and still protects', async () => {
+    await setLock(`now() + interval '10 minutes'`, 5)
+    assert.deepEqual(await probeOnce(), {
+      kind: 'present',
+      usable: 2,
+      locked: 1,
+    })
+    // Removing the peer is allowed: the temporarily locked owner remains.
+    await payload.delete({
+      collection: 'users',
+      id: peer,
+      overrideAccess: false,
+      user: asAdministrator({ id: peer }),
+    })
+    assert.equal(await usableCount(), 1)
+  })
+
+  it('recovery resets an invalid lock', async () => {
+    await setLock(`now() + interval '1 year'`, -1)
+    assert.equal(await usableCount(), 0)
+    await commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+    assert.deepEqual(await probeOnce(), {
+      kind: 'present',
+      usable: 1,
+      locked: 0,
+    })
+  })
+})
+
+describe('command outcome', () => {
+  let owner: number
+
+  before(async () => {
+    owner = (await idOf(email('owner'))) as number
+    await commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+  })
+
+  it('a transaction PostgreSQL rolls back at COMMIT is reported as a failure, not a success', async () => {
+    const before = await snapshot()
+    // A statement fails inside the transaction and its error is caught;
+    // PostgreSQL then rolls the transaction back at COMMIT.
+    for (const command of ['recover', 'verify'] as const) {
+      const checkpoint = async (
+        step: string,
+        tx?: { execute: (query: unknown) => Promise<unknown> },
+      ) => {
+        if (step !== 'before-commit' || !tx) return
+        await tx.execute(sql`SELECT 1 / 0`).catch(() => undefined)
+      }
+      await assert.rejects(
+        command === 'recover'
+          ? commands.recoverAdministrator(payload, {
+              email: email('owner'),
+              password: SECOND,
+              checkpoint,
+            })
+          : commands.verifyAdministrator(payload, {
+              email: email('owner'),
+              password: PASSWORD,
+              checkpoint,
+            }),
+        (error) =>
+          error instanceof commands.CommandRefusal &&
+          error.exitCode === 1 &&
+          /rolled the transaction back at commit/.test(error.message),
+        command,
+      )
+      const after = await snapshot()
+      assert.deepEqual(after, before, command)
+    }
+    await signIn(PASSWORD)
+  })
+
+  it('a change committed concurrently right after the commit is not reported as success', async () => {
+    await assert.rejects(
+      commands.recoverAdministrator(payload, {
+        email: email('owner'),
+        password: SECOND,
+        checkpoint: async (step) => {
+          if (step !== 'after-commit') return
+          await direct.query(
+            `UPDATE "users" SET "salt" = repeat('a', 64) WHERE "id" = $1`,
+            [owner],
+          )
+        },
+      }),
+      (error) =>
+        error instanceof commands.CommandOutcomeUnknown &&
+        error.exitCode === 4 &&
+        /changed it at the same time/.test(error.message),
+    )
+    await commands.recoverAdministrator(payload, {
+      email: email('owner'),
+      password: PASSWORD,
+    })
+  })
+
+  it('a lock wait inside the command is cancelled by the database, and nothing is written afterwards', async (t) => {
+    const before = await snapshot()
+    const holder = new pg.Client({ connectionString: target })
+    await holder.connect()
+    try {
+      await holder.query('BEGIN')
+      await holder.query(
+        `SELECT 1 FROM "payload_kv" WHERE "key" = $1 FOR UPDATE`,
+        [`${BINDING_KEY_PREFIX}${owner}`],
+      )
+      const startedAt = performance.now()
+      await assert.rejects(
+        commands.verifyAdministrator(payload, {
+          email: email('owner'),
+          password: PASSWORD,
+          limits: { statementTimeoutMs: 10_000, lockTimeoutMs: 300 },
+        }),
+        (error) => error instanceof commands.CommandRefusal,
+      )
+      const elapsed = performance.now() - startedAt
+      t.diagnostic(`lock wait cancelled after ${Math.round(elapsed)} ms`)
+      assert.ok(elapsed < 3_000, `${elapsed} ms`)
+    } finally {
+      await holder.query('COMMIT')
+      await holder.end()
+    }
+    // Nothing that was in flight writes anything once the lock is free.
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+    assert.deepEqual(await snapshot(), before)
   })
 })
 
