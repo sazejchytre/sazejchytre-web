@@ -869,3 +869,79 @@ describe('a recovery freezes the record until it is reconciled (T25)', () => {
     }
   })
 })
+
+/* ========================================================================== */
+/* Event status rules (14.9, T14)                                             */
+/* ========================================================================== */
+
+describe('event status rules', () => {
+  it('keeps FINISHED terminal while the score stays correctable', async () => {
+    const eventId = await makeEvent('1 day')
+    await sql.query(`UPDATE "sporting_events" SET status = 'FINISHED', final_score = '{"home":1,"away":0}' WHERE id = $1`, [eventId])
+
+    for (const status of ['POSTPONED', 'CANCELLED', 'SCHEDULED', 'LIVE']) {
+      await expectCode(
+        sql.query(`UPDATE "sporting_events" SET status = $2 WHERE id = $1`, [eventId, status]),
+        '23000',
+        /je ukončená \(FINISHED\)/,
+      )
+    }
+    await sql.query(`UPDATE "sporting_events" SET final_score = '{"home":2,"away":0}' WHERE id = $1`, [eventId])
+  })
+
+  it('needs a reason for POSTPONED or CANCELLED after the deadline, and discloses it with the tip', async () => {
+    const eventId = await makeEvent('1 day')
+    const tipId = await makeDraft(eventId)
+    await observe(observer)
+    await sql.query(PUBLISH, [tipId])
+    await observe(observer)
+
+    // Before the deadline no reason is needed; the start then moves into the past.
+    await sql.query(`UPDATE "sporting_events" SET starts_at = clock_timestamp() - interval '1 minute' WHERE id = $1`, [eventId])
+
+    await expectCode(
+      sql.query(`UPDATE "sporting_events" SET status = 'POSTPONED' WHERE id = $1`, [eventId]),
+      '23000',
+      /po termínu .* potřebuje nový důvod/,
+    )
+    await expectCode(
+      sql.query(`UPDATE "sporting_events" SET status = 'CANCELLED', status_change_reason = 'krátce' WHERE id = $1`, [eventId]),
+      '23000',
+      /potřebuje nový důvod/,
+    )
+
+    const reason = 'Zápas byl odložen kvůli nezpůsobilému hřišti.'
+    await sql.query(
+      `UPDATE "sporting_events" SET status = 'POSTPONED', status_change_reason = $2 WHERE id = $1`,
+      [eventId, reason],
+    )
+
+    const tip = await loadTipBySlug({ payload }, await slugOf(tipId))
+    assert.ok(tip, 'the tip is VALID and served')
+    const change = tip.eventHistory.find((row) => row.newStatus === 'POSTPONED')
+    assert.equal(change?.reason, reason, 'the reason is shown with the tip')
+  })
+
+  it('never turns a SETTLED tip into VOIDED', async () => {
+    const tipId = await makeDraft(await makeEvent('1 day'))
+    await observe(observer)
+    await sql.query(PUBLISH, [tipId])
+    await sql.query(SETTLE_LEG, [tipId])
+    await sql.query(SETTLE_TIP, [tipId])
+
+    await expectCode(
+      sql.query(
+        `INSERT INTO "tip_audit_events" (tip_id, type, occurred_at, actor, reason, note)
+         VALUES ($1, 'VOIDED', now(), 'x', 'MARKET_VOIDED', 'Pokus o zrušení vypořádaného tipu.')`,
+        [tipId],
+      ),
+      '23000',
+      /is SETTLED and cannot be voided/,
+    )
+    await expectCode(
+      sql.query(`UPDATE "tips" SET status = 'VOIDED' WHERE id = $1`, [tipId]),
+      '23000',
+    )
+    assert.equal(await statusOf(tipId), 'SETTLED')
+  })
+})

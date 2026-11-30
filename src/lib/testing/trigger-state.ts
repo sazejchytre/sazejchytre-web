@@ -41,6 +41,7 @@ export async function readProtectedTriggers(client: pg.Client) {
     'tips_fixture_observation',
     // Honest path and recovery freeze (D-025).
     'tips_publication_honest_path',
+    'sporting_events_status_rules',
     'tip_audit_events_request_honest_path',
     'record_settings_validate_freeze',
     'tips_writes_frozen',

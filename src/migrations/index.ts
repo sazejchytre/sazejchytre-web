@@ -25,6 +25,7 @@ import * as migration_20261130_215640_sc_023_observer_function from './20261130_
 import * as migration_20261130_220542_sc_023_cancellation_request_type from './20261130_220542_sc_023_cancellation_request_type';
 import * as migration_20261130_221500_sc_023_cancellation_request from './20261130_221500_sc_023_cancellation_request';
 import * as migration_20261130_223000_sc_023_honest_path_and_freeze from './20261130_223000_sc_023_honest_path_and_freeze';
+import * as migration_20261130_224500_sc_023_event_status_rules from './20261130_224500_sc_023_event_status_rules';
 
 export const migrations = [
   {
@@ -161,5 +162,10 @@ export const migrations = [
     up: migration_20261130_223000_sc_023_honest_path_and_freeze.up,
     down: migration_20261130_223000_sc_023_honest_path_and_freeze.down,
     name: '20261130_223000_sc_023_honest_path_and_freeze',
+  },
+  {
+    up: migration_20261130_224500_sc_023_event_status_rules.up,
+    down: migration_20261130_224500_sc_023_event_status_rules.down,
+    name: '20261130_224500_sc_023_event_status_rules',
   },
 ];
