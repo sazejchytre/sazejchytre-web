@@ -1,7 +1,13 @@
 # Design
 
-Status: **direction proposed, not approved.** No page redesign starts until
-D-005 in `docs/DECISIONS.md` is marked approved.
+Status: **approved by the owner on 2026-11-30 (D-005).** The binding visual
+reference is the published V3 homepage artifact (design canvas
+`f6342d4b-b62c-490e-98cb-b9140225a125`, version `1796020509-155e`). It is
+reproduced, not reinterpreted. The detailed specification, reference
+screenshots, measurements, demonstration data and the verification tool are
+held privately by the owner and are not in this repository; ask the owner for
+the handoff package before implementing. This file carries the decision, the
+tokens and the rules.
 
 ## Direction
 
@@ -15,34 +21,100 @@ not layouts or assets.
 The one sentence the design must prove: **"Výsledky neschováváme. Ani ty
 špatné."** The history table is the hero of the product, not decoration.
 
+The approved artifact carries that direction with a dark default surface, a
+mint accent, uppercase display headings in Archivo and a public performance
+dashboard in the hero. Where the wording below and the artifact differ, the
+artifact decides the appearance and this file records why the rule existed.
+
 ## Tokens
 
-| Token       | Value                                                                                                                         | Use                                                   |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `bg`        | `#F8F9F6`                                                                                                                     | page background                                       |
-| `surface`   | `#FFFFFF`                                                                                                                     | tables, panels, inputs                                |
-| `ink`       | `#171A18`                                                                                                                     | primary text                                          |
-| `ink-muted` | `#6B716E`                                                                                                                     | secondary text (check contrast per size, see rule 31) |
-| `border`    | `#DFE3DF`                                                                                                                     | hairlines, dividers                                   |
-| `accent`    | `#236344`                                                                                                                     | primary actions, links, focus ring                    |
-| `win`       | `#18794E`                                                                                                                     | won result                                            |
-| `loss`      | `#B42318`                                                                                                                     | lost result                                           |
-| `pending`   | `#8C6D28`                                                                                                                     | unsettled / void-pending                              |
-| radius      | `6px` (inputs, buttons, panels), `0` for table rows                                                                           |                                                       |
-| spacing     | 4 px base: 4, 8, 12, 16, 24, 32, 48, 64                                                                                       |                                                       |
-| type        | Geist Sans; Geist Mono for odds, units, money, dates in tables; `font-variant-numeric: tabular-nums` everywhere numbers align |                                                       |
-| sizes       | H1 48/56, H2 32/40, H3 20/28, body 16/26, small 14/20, table 14/20                                                            | mobile H1 32/40                                       |
-| max width   | 1200 px content, 720 px for long reading                                                                                      |                                                       |
+Values are taken from the approved artifact without change. Both themes carry
+the same names, and the desktop and mobile layouts carry the same values, so
+one set per theme is enough. In the implementation they are CSS custom
+properties on the root element, switched by theme.
+
+| Token      | Dark (default)                         | Light                           |
+| ---------- | -------------------------------------- | ------------------------------- |
+| `bg`       | `#0A0C0B`                              | `#F6F7F4`                       |
+| `surface`  | `#111513`                              | `#FFFFFF`                       |
+| `raised`   | `#181D1A`                              | `#EEF1EC`                       |
+| `border`   | `#232A26`                              | `#DCE1DD`                       |
+| `input`    | `#5A665F`                              | `#8A938D`                       |
+| `ink`      | `#F2F4F1`                              | `#101412`                       |
+| `muted`    | `#9AA39E`                              | `#5B635E`                       |
+| `accent`   | `#4FE3A1`                              | `#0F7A4D`                       |
+| `onaccent` | `#04130C`                              | `#FFFFFF`                       |
+| `win`      | `#4FE3A1`                              | `#14733F`                       |
+| `loss`     | `#FF6B5C`                              | `#B42318`                       |
+| `pend`     | `#F0B93B`                              | `#8A5F00`                       |
+| `void`     | `#8E9892`                              | `#5B635E`                       |
+| `winbg`    | `rgba(79,227,161,0.12)`                | `rgba(20,115,63,0.10)`          |
+| `lossbg`   | `rgba(255,107,92,0.12)`                | `rgba(180,35,24,0.08)`          |
+| `pendbg`   | `rgba(240,185,59,0.12)`                | `rgba(138,95,0,0.10)`           |
+| `voidbg`   | `rgba(142,152,146,0.14)`               | `rgba(91,99,94,0.10)`           |
+| `glow`     | `0 0 56px -14px rgba(79,227,161,0.30)` | `none`                          |
+| `heroglow` | `rgba(79,227,161,0.10)`                | `rgba(15,122,77,0.0)`           |
+| `grid`     | `rgba(255,255,255,0.035)`              | `rgba(16,20,18,0.05)`           |
+| `ctabg`    | `#0A0C0B`                              | `#0E1512`                       |
+| `ctaink`   | `#F2F4F1`                              | `#F2F4F1`                       |
+| `ctamuted` | `#9AA39E`                              | `#A7B0AB`                       |
+| `ctaglow`  | `rgba(79,227,161,0.14)`                | `rgba(79,227,161,0.16)`         |
+| `shadow`   | `none`                                 | `0 1px 2px rgba(16,20,18,0.04)` |
+| `areafill` | `rgba(79,227,161,0.10)`                | `rgba(15,122,77,0.08)`          |
+
+Two constants sit outside the themed set and are identical in both: the
+demonstration banner background `#F0B93B` and its text `#1A1300`.
+
+Geometry that the artifact fixes and the implementation keeps: content width
+1240 px centred (page margins 100 px at the 1440 px reference width), mobile
+gutters 24 px, section padding 128 px top and bottom on desktop and 64 px on
+mobile, radius 10 px on buttons and the theme toggle, 16 px on cards and the
+results table, 20 px on the hero dashboard card and the free-tip card, 6 px on
+result badges, hairlines 1 px.
+
+Type scale, desktop then mobile: hero H1 80/76 then 36/38, section H2 56/56
+then 34/36, final CTA H2 72/72 then 38/38, large metric 72/72 then 56/56,
+dashboard figure 64/64 then 52/52, all Archivo 800 uppercase except the
+metrics. Body 20/30 and 18/28 lead text, 16/26 and 15/22 supporting text in
+Geist. Labels and figures that must align use Geist Mono and
+`font-variant-numeric: tabular-nums`. Non-breaking spaces stay between a
+number and its unit or percent sign.
+
+Three families are self-hosted: Archivo (800 only), Geist and Geist Mono (400,
+500, 600, 700). Licences ship with them. The artifact declares weight 700 once,
+for the dashboard card title, but it only ever loads the 800 face, so that
+declaration resolved to 800 in the reference render: measured, with no
+synthetic bolding and no pixel difference. The implementation declares 800
+there, which keeps the reference appearance and removes a declaration that
+would silently change the title if a 700 face were ever added. Note on the typefaces: Geist (like
+Inter, which the current build uses) appears on community lists of fonts
+associated with generic AI-built sites. It is still a sound, legible choice
+with good figures, and in the approved artifact the display voice comes from
+Archivo rather than from it; distinctiveness here must come from data
+presentation, copy and restraint, not from the font.
+
+Spacing is not a free scale: the values are those of the artifact. They are
+multiples of 2 px, in practice 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 36, 40,
+44, 48, 56, 64, 72, 80, 104, 128, 136 and 144. Two deliberate exceptions exist,
+the 3 px accent rule under a metric and the 9 px banner padding.
+
+Responsive bands, approved in D-005: desktop from 1280 px with the 1240 px
+container, tablet 768 to 1279 px using layouts derived from the original
+components, mobile below 768 px. The appearance at 1440 and 390 px is
+preserved exactly; the bands between them are derived, reviewed from
+screenshots and never described as pixel-perfect.
+
+Themes: dark by default, light fully supported, a manual toggle with a
+persisted preference and no wrong-theme flash on first render. The mechanism
+that prevents the flash must work within the security headers the project
+already sets and must not change them: there is no Content-Security-Policy
+today (`next.config.ts` says why) and a nonce-based one belongs to SC-012, so
+the theme script is written to accept a nonce later rather than to need a
+policy change now.
 
 Contrast must be measured, not assumed: `src/lib/design/contrast.ts` already
-has a checker with tests. Every token pair used for text gets a test.
-
-Note on the typeface: Geist (like Inter, which the current build uses)
-appears on community lists of fonts associated with generic AI-built sites.
-It is still a sound, legible choice with good figures; distinctiveness here
-must come from data presentation, copy and restraint, not from the font.
-Load it from the `geist` npm package (self-hosted, no build-time network
-fetch) if adopted.
+has a checker with tests. Every token pair used for text gets a test, in both
+themes.
 
 ## Rules
 
@@ -63,7 +135,7 @@ patterns widely called out as generic AI design in designer communities,
 7. Full keyboard path for sign-up, sign-in, 2FA, checkout, cancel, filters. [WCAG]
 8. Skip link to main content on every page. [WCAG]
 9. One `h1` per page; headings in order; landmarks (`header`, `nav`, `main`, `footer`). [WCAG]
-10. Data tables use `<table>`, `<th scope>`, a `<caption>`; never div grids for tabular data. [WCAG]
+10. Data tables use `<table>`, `<th scope>`, a `<caption>`; never div grids for tabular data. The approved artifact draws the results table as a CSS grid, so the implementation keeps table semantics and reproduces that appearance with `display: grid` on the table elements. [WCAG]
 11. Charts have a text alternative: the same numbers available as a table or summary sentence. [WCAG]
 12. Form fields have visible labels, not placeholder-only labels. [WCAG]
 13. Errors are announced (`aria-live` or focus to the error summary) and say how to fix. [WCAG]
@@ -79,7 +151,7 @@ patterns widely called out as generic AI design in designer communities,
 
 21. LCP at most 2.5 s, INP at most 200 ms, CLS at most 0.1, at the 75th percentile, mobile. [CWV]
 22. The LCP element on every page is text or a table, not an image or a chart. [CWV] [P]
-23. Fonts self-hosted, at most two families, `font-display: swap` with metric-adjusted fallback. [CWV]
+23. Fonts self-hosted, `font-display: swap` with metric-adjusted fallback. Three families (Archivo for display, Geist, Geist Mono), amended by D-005 from the earlier limit of two; Archivo is loaded at weight 800 only. [CWV]
 24. Reserve space for charts, images and embeds (explicit width/height or aspect-ratio). [CWV]
 25. Server-render history and analyses; client JS only for filters, charts and forms. [CWV]
 26. No third-party script on pages that do not need it (Turnstile only on form pages, as the footer already does). [CWV]
@@ -96,15 +168,15 @@ patterns widely called out as generic AI design in designer communities,
 34. Odds always two decimals with a comma (`1,85`); units one decimal (`1,5 j.`); money with a non-breaking space thousands separator (`1 890 Kč`). [P]
 35. Dates in Czech format (`27. 11. 2026, 20:45`), time zone stated once on the page (Europe/Prague). [P]
 36. One grid: 12 columns, 24 px gutter desktop, 16 px mobile. [P]
-37. Vertical rhythm from the spacing scale only; no arbitrary pixel values. [P]
+37. Vertical rhythm from the spacing values listed under Tokens only; no value that the artifact does not use. [P]
 38. Hero is at most ~50 % of a desktop viewport and states what the service is in one sentence. [Slop] [P]
 39. No headline without information; the H1 says what the page contains. [NNg]
-40. No decorative eyebrow badges above headings. [Slop]
-41. No "three cards with icons" feature rows; explain with real examples instead. [Slop]
+40. Amended by D-005: the artifact uses short uppercase eyebrow labels above section headings, and they carry information ("Z veřejné historie", "Metodika"). Decorative badges that say nothing stay out. [Slop]
+41. No "three cards with icons" feature rows; explain with real examples instead. The artifact's three cards carry figures from the record and the trust section is numbered text, not icon cards, so both stay. [Slop]
 42. Cards only when items are independent and clickable; lists and tables otherwise. [Slop] [P]
-43. Borders over shadows; at most one subtle shadow level for overlays. [Slop] [P]
-44. Radius 6 px everywhere it applies; no pill buttons, no 16 px+ rounded containers. [Slop] [P]
-45. No gradients, glow, glassmorphism or neon. Flat surfaces only. [Slop] [P]
+43. Amended by D-005: borders carry the structure, and the only shadows are the resting card shadow in the light theme and the accent glow on the hero dashboard card in the dark theme. Nothing else casts a shadow. [Slop] [P]
+44. Amended by D-005: the radii are those of the artifact (6, 10, 12, 16, 20 px as listed under Tokens). The eyebrow pill is the one fully rounded element. No other radius is introduced. [Slop] [P]
+45. Amended by D-005: surfaces are flat except the three effects the artifact specifies, the hero radial glow with its 64 px grid overlay, the final CTA radial glow and the dashboard card glow. No glassmorphism, no neon, no gradient fills on text, buttons or cards. [Slop] [P]
 
 ### Data presentation and trust (46 to 65)
 
@@ -122,7 +194,7 @@ patterns widely called out as generic AI design in designer communities,
 57. The chart shows cumulative units over time from real settled tips, with the zero line visible. [P]
 58. Filters (sport, month, result) are links with URL state, so a filtered view can be shared. [NNg] [P]
 59. Tables sort by date descending by default; sorting is announced to assistive tech. [WCAG] [P]
-60. On mobile, history rows become a two-line layout, not a horizontally scrolling 9-column table. [P]
+60. On mobile, history rows become a stacked layout, not a horizontally scrolling table: three lines in the artifact, match and profit, tip and odds, date and result badge. [P]
 61. Methodology is one click from every figure ("Jak to počítáme"). [P]
 62. Operator identity (name, IČO, address, contact) in the footer of every page. [P]
 63. No logos of media, bookmakers or "as seen on". [P]
