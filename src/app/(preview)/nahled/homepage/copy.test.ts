@@ -202,8 +202,8 @@ describe('the copy', () => {
     )
   })
 
-  it('reproduces the free-tip profit with the ordinary space the artifact uses', () => {
-    assert.equal(COPY.freeTip.profit('+1,24'), '+1,24 j.')
+  it('joins the free-tip profit and its unit with a non-breaking space', () => {
+    assert.equal(COPY.freeTip.profit('+1,24'), `+1,24${NBSP}j.`)
   })
 
   it('renders the operator line as a visible placeholder, never as data', () => {
@@ -233,6 +233,10 @@ describe('a number never wraps away from its unit', () => {
     'src/i18n/messages/cs.ts',
   ]
   const unit = /\d (?=%|hodin|gól|kB|min|dn[ií]|měs|let\b|Kč|CZK|j\.)/
+  // A figure inserted through a placeholder (`${value}`, `{count}`) followed
+  // by a unit: the digit is only known at runtime, so the space is checked
+  // where it is written.
+  const placeholderUnit = /\} (?=%|j\.|Kč|CZK|kB|hodin|gól)/
 
   for (const file of sources) {
     it(`${file}: a figure and its unit are joined by a non-breaking space`, () => {
@@ -242,6 +246,7 @@ describe('a number never wraps away from its unit', () => {
         .join('\n')
 
       assert.doesNotMatch(text, unit)
+      assert.doesNotMatch(text, placeholderUnit)
     })
   }
 })

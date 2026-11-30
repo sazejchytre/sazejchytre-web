@@ -17,8 +17,9 @@
  * the surfaces it sits on, every filled pair, the focus outline, the control
  * outline. A pair below its threshold is listed in `CONTRAST_FINDINGS` with
  * its measurement and reported to the owner; the list is empty now that the
- * two earlier ones were fixed (`APPROVED_TOKEN_ADJUSTMENTS`). This file fails if a finding stops measuring what
- * is written, or if a failing placement is missing from the list.
+ * two earlier ones were fixed (`APPROVED_TOKEN_ADJUSTMENTS`). This file fails
+ * if a finding stops measuring what is written, or if a failing placement is
+ * missing from the list.
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
@@ -169,38 +170,72 @@ describe('tokens.ts is the DESIGN.md token table', () => {
     )
   })
 
-  for (const row of rows) {
-    it(`${row.name}: dark and light values are copied without change`, () => {
-      for (const theme of THEMES) {
-        const value =
-          (PALETTE[theme] as Record<string, string>)[row.name] ??
-          (EFFECTS[theme] as Record<string, string>)[row.name]
+  const valueOf = (theme: ThemeMode, token: string): string | undefined =>
+    (PALETTE[theme] as Record<string, string>)[token] ??
+    (EFFECTS[theme] as Record<string, string>)[token]
 
-        const adjusted = APPROVED_TOKEN_ADJUSTMENTS.some(
-          (entry) =>
-            entry.theme === theme &&
-            entry.token === row.name &&
-            entry.designValue === row[theme] &&
-            entry.value === value,
+  /*
+   * Exactly one difference from the table is allowed per approved
+   * adjustment, and only while the table still carries the value the
+   * adjustment replaced. Once the documentation owner writes the new value
+   * into DESIGN.md the row simply matches, so that documentation-only change
+   * passes too. Any other difference fails, in either state.
+   */
+  for (const row of rows) {
+    it(`${row.name}: dark and light values are the table's, or an approved adjustment of it`, () => {
+      for (const theme of THEMES) {
+        const value = valueOf(theme, row.name)
+
+        if (value === row[theme]) continue
+
+        const entry = APPROVED_TOKEN_ADJUSTMENTS.find(
+          (candidate) =>
+            candidate.theme === theme && candidate.token === row.name,
         )
 
         assert.ok(
-          value === row[theme] || adjusted,
+          entry !== undefined &&
+            entry.designValue === row[theme] &&
+            entry.value === value,
           `${theme} ${row.name}: ${String(value)} vs table ${String(row[theme])}`,
         )
       }
     })
   }
 
+  it('the approved adjustments are exactly the two the owner approved on 2026-11-30', () => {
+    // Adding a third entry is a new design decision, not a code change.
+    assert.deepEqual(
+      APPROVED_TOKEN_ADJUSTMENTS.map((entry) => ({ ...entry })),
+      [
+        {
+          theme: 'light',
+          token: 'input',
+          designValue: '#8A938D',
+          value: '#88918B',
+        },
+        {
+          theme: 'light',
+          token: 'pend',
+          designValue: '#8A5F00',
+          value: '#865C00',
+        },
+      ],
+    )
+  })
+
   for (const entry of APPROVED_TOKEN_ADJUSTMENTS) {
-    it(`${entry.theme} ${entry.token}: the adjustment entry is removed once the table carries it`, () => {
+    it(`${entry.theme} ${entry.token}: applied in tokens.ts, and the table holds its old or its new value`, () => {
+      assert.equal(valueOf(entry.theme, entry.token), entry.value)
+
       const row = rows.find((candidate) => candidate.name === entry.token)
 
-      assert.ok(row)
-      assert.equal(
-        row[entry.theme],
-        entry.designValue,
-        'DESIGN.md now carries the new value: delete this adjustment entry',
+      assert.ok(row, `${entry.token} is missing from the DESIGN.md table`)
+      assert.ok(
+        ([entry.designValue, entry.value] as string[]).includes(
+          row[entry.theme],
+        ),
+        `${entry.theme} ${entry.token}: table ${row[entry.theme]} is neither ${entry.designValue} nor ${entry.value}`,
       )
     })
   }

@@ -167,10 +167,11 @@ export const COPY = {
     odds: (value: string) => `Kurz ${value}`,
     /**
      * The artifact writes this one figure with an ordinary space, unlike
-     * every other unit on the page. Reproduced as written; reported to the
-     * owner rather than corrected.
+     * every other unit on the page. Joined with a non-breaking space here, as
+     * the typography rule requires (handoff 4, DESIGN.md): it renders the same
+     * and only stops "j." from wrapping away from its figure.
      */
-    profit: (value: string) => `${value} j.`,
+    profit: (value: string) => `${value}${NBSP}j.`,
     note: 'Zdarma zobrazeno s odstupem 24 hodin od zveřejnění. Výsledek je veřejný vždy.',
     analysis: 'Celá analýza',
   },

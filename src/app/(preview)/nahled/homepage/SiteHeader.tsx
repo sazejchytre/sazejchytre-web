@@ -124,16 +124,17 @@ export const SiteHeader = () => {
                 </li>
               ))}
             </ul>
+            {/* Inside the landmark, so nothing in the panel sits outside one. */}
+            <Button
+              inertLink
+              variant="primary"
+              size="md"
+              arrow
+              className="v3-menu__cta"
+            >
+              {COPY.header.cta}
+            </Button>
           </nav>
-          <Button
-            inertLink
-            variant="primary"
-            size="md"
-            arrow
-            className="v3-menu__cta"
-          >
-            {COPY.header.cta}
-          </Button>
         </div>
       </div>
     </>

@@ -242,9 +242,12 @@ export const CONTRAST_FINDINGS: readonly ContrastFinding[] = []
  *   hovered table row (`--raised`) measured 4.34:1, now 4.56:1, against 4.5:1.
  *   The tint `pendbg` keeps its approved value.
  *
- * `docs/DESIGN.md` still lists `designValue`. The documentation owner updates
- * it; until then the table test accepts exactly this pair, and fails the
- * moment the table carries the new value, so the entry cannot go stale.
+ * `docs/DESIGN.md` may list either `designValue` (before the documentation
+ * owner updates it) or `value` (after). The table test accepts exactly those
+ * two states for exactly these two tokens, so the documentation-only update
+ * passes without a code change, and rejects every other difference. Once the
+ * table carries both new values, this list may be emptied in a later code
+ * change; nothing forces it.
  */
 export const APPROVED_TOKEN_ADJUSTMENTS = [
   { theme: 'light', token: 'input', designValue: '#8A938D', value: '#88918B' },

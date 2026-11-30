@@ -7,8 +7,12 @@
  * first paint, before this component hydrates. The accessible name names
  * the action and follows the attribute through `useSyncExternalStore`: the
  * server snapshot is the dark default, the client reads the attribute the
- * head script may already have changed, so there is no hydration mismatch
- * and no stale label.
+ * head script may already have changed, so there is no hydration mismatch.
+ *
+ * Known limit: until hydration, a visitor with a stored light preference
+ * gets the server's dark-default name ("Přepnout na světlý režim") on a page
+ * that is already light. Hydration corrects it. Fixing it earlier would give
+ * the head script a second job, which the theme rules (handoff 6.15) forbid.
  *
  * Clicking writes the attribute and the stored preference. Nothing animates.
  */

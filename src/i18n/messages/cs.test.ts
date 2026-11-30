@@ -391,7 +391,7 @@ describe('the void rule is stated on the page, not only in code', () => {
   it('says voids leave the ROI entirely', () => {
     const text = cs.history.methodology.voidRule
 
-    assert.match(text, /void|zrušen/i)
+    assert.match(text, /void|vrácen/i)
     assert.match(text, /ROI/)
     // Both sides of the fraction, which is the part a reader would otherwise
     // have to guess at.
@@ -409,5 +409,48 @@ describe('the void rule is stated on the page, not only in code', () => {
   it('promises that losses cannot be filtered out', () => {
     assert.match(cs.history.filters.noResultFilterNote, /prohry/i)
     assert.match(cs.history.lead, /prohry|prohran/i)
+  })
+})
+
+/* -------------------------------------------------------------------------- */
+/* A void is a returned stake, never a cancellation (D-022, section 1)        */
+/* -------------------------------------------------------------------------- */
+
+describe('void wording never reads as a cancellation', () => {
+  // `VOIDED` is a result: the stake came back. `CANCELLED` is a withdrawn
+  // claim, with its own count. The void wording uses "vrácen-" and never the
+  // "zruš-" stem, which is what a cancellation is called, so neither can be
+  // read as the other.
+  const voidTexts = {
+    'common.result.void': cs.common.result.void,
+    'common.metrics.void': cs.common.metrics.void,
+    'common.metrics.stakedNote': cs.common.metrics.stakedNote,
+    'history.methodology.voidRule': cs.history.methodology.voidRule,
+    'history.methodology.voidLegNote': cs.history.methodology.voidLegNote,
+  }
+
+  for (const [key, text] of Object.entries(voidTexts)) {
+    it(`${key} says "vrácen-", not "zruš-"`, () => {
+      assert.match(text, /vrácen|vrátil/i)
+      assert.doesNotMatch(text, /zruš/i)
+    })
+  }
+
+  it('the result badge carries the same four labels as the catalogue', () => {
+    // Read as text: `node --test` cannot load a .tsx module.
+    const badge = readFileSync(
+      path.join(process.cwd(), 'src/components/ui/ResultIndicator.tsx'),
+      'utf8',
+    )
+    const { won, lost, void: voided, pending } = cs.common.result
+
+    for (const [outcome, label] of [
+      ['WON', won],
+      ['LOST', lost],
+      ['VOID', voided],
+      ['PENDING', pending],
+    ] as const) {
+      assert.match(badge, new RegExp(`${outcome}: \\{ label: '${label}'`))
+    }
   })
 })

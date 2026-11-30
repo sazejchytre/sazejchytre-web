@@ -11,8 +11,9 @@
  * Each needle is searched in the forms a bundler may write it: as written,
  * with non-ASCII characters as `\uXXXX` escapes, and as HTML entities.
  *
- * The needles are the fixture's marker, its team names, its analysis text
- * and its headline figures as the page would format them. A positive
+ * The needles are the fixture's marker, its team names, its analysis text,
+ * its headline figures as the page would format them, and the same figures
+ * as raw numbers the way a bundled module would hold them. A positive
  * control proves the search reaches the compiled preview code: the preview
  * route's own copy IS in the build (the route is compiled; it answers 404
  * at runtime), so finding it shows a miss on the fixture is meaningful.
@@ -106,6 +107,39 @@ describe('the production build output', () => {
   })
 
   const { summary } = DEMO_DATASET
+
+  /*
+   * The figures as a bundle would carry them. The formatted strings below
+   * exist only in rendered HTML; a leaked fixture module holds numbers, so
+   * it is found by its property-value pairs (minified `key:value` or
+   * formatted `key: value`) and by a run of its cumulative series. The run
+   * uses values a minifier prints unchanged: no integers, none below 1 in
+   * absolute value (`0.84` becomes `.84`).
+   */
+  const RAW_KEYS = [
+    'profitUnits',
+    'roiPercent',
+    'hitRatePercent',
+    'maxDrawdownUnits',
+    'avgOdds',
+  ] as const
+  const rawFigures = RAW_KEYS.flatMap((key) => [
+    `${key}:${String(summary[key])}`,
+    `${key}: ${String(summary[key])}`,
+  ])
+  const printable = (value: number) =>
+    Math.abs(value) >= 1 && !Number.isInteger(value)
+  const runStart = DEMO_DATASET.cumulative.findIndex(
+    (_, index, series) =>
+      series.slice(index, index + 4).every(printable) &&
+      index + 4 <= series.length,
+  )
+  const run = DEMO_DATASET.cumulative.slice(runStart, runStart + 4).map(String)
+
+  it('finds a printable run of the cumulative series, or that needle is vacuous', () => {
+    assert.ok(runStart >= 0 && run.length === 4, `run ${run.join(',')}`)
+  })
+
   const needles = [
     DEMO_DATASET.fixtureId,
     // Team names, not tip wording: a market name such as "Oba týmy dají
@@ -118,6 +152,9 @@ describe('the production build output', () => {
     percent(summary.hitRatePercent),
     COPY.numbers.hitRateNote(summary.wins, summary.decided, DEMO_DATASET.since),
     COPY.dashboard.asOf(DEMO_DATASET.asOf.date),
+    ...rawFigures,
+    run.join(','),
+    run.join(', '),
   ]
 
   for (const needle of needles) {
