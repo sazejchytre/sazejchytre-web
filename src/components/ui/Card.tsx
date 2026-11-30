@@ -1,17 +1,21 @@
 /**
- * Card, badge, section heading and headline figure.
+ * Card, badge, section heading and headline figure, in V3 values (D-005).
  *
- * Small, boring components whose only job is to stop the same six utility
- * strings being retyped on twelve pages — which is how a design system drifts
- * one `rounded-xl` at a time.
+ * Small components whose only job is to stop the same utility strings being
+ * retyped on twelve pages, which is how a design system drifts.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * A "CARD" IS A QUIET PANEL
+ * A CARD (handoff 6.5 to 6.9)
  *
- * Flat, 12px corners, a hairline edge or a soft tint — no shadow, no
- * gradient, no glow. Whether a page should use one at all is the page's
- * decision: in the SC-005 direction most content sits directly on the page,
- * and sections are separated by space and the soft band rather than boxes.
+ * A 1px `--border` hairline, radius 16 (`card`) or 20 (`panel`, the hero
+ * dashboard and the free-tip card), 12 for the mobile KPI tiles (`tile`).
+ * Three surfaces: `--surface` (`raised`, the default), `--raised`
+ * (`accent`, the metric cards) and `--bg` (`page`).
+ *
+ * Shadows are the artifact's and nothing else (DESIGN.md rule 43): `shadow`
+ * is `var(--shadow)`, a resting shadow in the light theme and `none` in the
+ * dark one; `glow` is `var(--glow)`, the hero dashboard's accent glow in the
+ * dark theme and `none` in the light one.
  */
 import type { ComponentProps, ReactNode } from 'react'
 
@@ -22,12 +26,12 @@ import { cn } from './cn'
 /* -------------------------------------------------------------------------- */
 
 export type CardProps = Omit<ComponentProps<'div'>, 'className'> & {
-  /**
-   * `raised` is the default: a white panel with a hairline. `accent` is the
-   * soft-tinted panel for a callout, with no border at all. `page` matches
-   * the canvas, for a panel that should read as part of it.
-   */
+  /** `raised`: `--surface`. `accent`: `--raised`. `page`: `--bg`. */
   tone?: 'raised' | 'accent' | 'page'
+  /** 16px by default; 20px for the two feature panels; 12px for tiles. */
+  radius?: 'card' | 'panel' | 'tile'
+  /** `none` by default. See the header. */
+  elevation?: 'none' | 'shadow' | 'glow'
   /** Removes the padding, for a card whose child owns its own edges (a table). */
   flush?: boolean
   className?: string
@@ -35,13 +39,27 @@ export type CardProps = Omit<ComponentProps<'div'>, 'className'> & {
 }
 
 const TONES = {
-  raised: 'bg-surface-raised border-border-subtle',
-  accent: 'bg-surface-accent border-transparent',
-  page: 'bg-surface-page border-border-subtle',
+  raised: 'bg-surface',
+  accent: 'bg-raised',
+  page: 'bg-bg',
+} as const
+
+const RADII = {
+  card: 'rounded-card',
+  panel: 'rounded-panel',
+  tile: 'rounded-tile',
+} as const
+
+const ELEVATIONS = {
+  none: '',
+  shadow: 'shadow-card',
+  glow: 'shadow-glow',
 } as const
 
 export const Card = ({
   tone = 'raised',
+  radius = 'card',
+  elevation = 'none',
   flush = false,
   className,
   children,
@@ -49,12 +67,13 @@ export const Card = ({
 }: CardProps) => (
   <div
     className={cn(
-      // 12px radius. `overflow-hidden` so a flush child (a table, an image)
-      // cannot square off the corners.
-      'rounded-card border overflow-hidden',
+      // `overflow-hidden` so a flush child (a table) cannot square the corners.
+      'overflow-hidden border border-border',
       TONES[tone],
-      // 20px on a phone, 32px from 640px.
-      !flush && 'p-5 sm:p-8',
+      RADII[radius],
+      ELEVATIONS[elevation],
+      // 24px on a phone, 32px from 640px: the artifact's card padding.
+      !flush && 'p-6 sm:p-8',
       className,
     )}
     {...rest}
@@ -67,34 +86,24 @@ export const Card = ({
 /* Badge                                                                      */
 /* -------------------------------------------------------------------------- */
 
-export type BadgeTone = 'neutral' | 'brand' | 'accent' | 'win' | 'loss' | 'void'
-
 /**
- * Badge tones.
- *
- * A 6px chip, not a pill (rule 44), with a hairline or a tone-coloured edge.
- *
- * `accent` was the yellow attention fill. Its successor is the `pending`
- * ochre as an outline: the same "look at this" job, now at AA as text
- * (4.85:1 on white), and its one caller in the codebase marks an unsettled
- * result — which is exactly what that colour means everywhere else
- * (rule 56: one colour per state).
- *
- * Every tone brings its own background, so a result tone never inherits the
- * accent surface, where `result-pending` measures under 4.5:1.
- *
- * A FILLED result chip comes from `ResultIndicator`, which also carries the
- * shape and the Czech word; it is not duplicated here.
+ * `outline` is the artifact's chip (1px `--input`, radius 6, Geist 600
+ * 14/14, 30px high including the border). The result tones are the tinted
+ * badge colours; for a full result badge with its icon use
+ * `ResultIndicator`.
  */
-const BADGE_TONES: Readonly<Record<BadgeTone, string>> = {
-  neutral: 'bg-surface-page text-ink-muted border-border-subtle',
-  brand: 'bg-brand text-ink-on-brand border-transparent',
-  accent: 'bg-surface-raised text-result-pending border-result-pending',
+export type BadgeTone =
+  'neutral' | 'outline' | 'brand' | 'accent' | 'win' | 'loss' | 'void'
 
-  // Outlined: the result colour as text, on its own white.
-  win: 'bg-surface-raised text-result-win border-result-win',
-  loss: 'bg-surface-raised text-result-loss border-result-loss',
-  void: 'bg-surface-raised text-result-void border-result-void',
+const BADGE_TONES: Readonly<Record<BadgeTone, string>> = {
+  neutral: 'border-border bg-bg text-muted',
+  outline: 'border-input text-ink',
+  brand: 'border-accent bg-accent text-onaccent',
+  // Pending: the ochre on its tint, as in the result badge.
+  accent: 'border-transparent bg-pendbg text-pend',
+  win: 'border-transparent bg-winbg text-win',
+  loss: 'border-transparent bg-lossbg text-loss',
+  void: 'border-transparent bg-voidbg text-void',
 }
 
 export type BadgeProps = {
@@ -110,7 +119,8 @@ export const Badge = ({
 }: BadgeProps) => (
   <span
     className={cn(
-      'inline-flex items-center gap-1 rounded-badge border px-2 text-label',
+      'inline-flex h-7.5 items-center gap-1.5 rounded-badge border px-3',
+      'text-sm leading-none font-semibold whitespace-nowrap',
       BADGE_TONES[tone],
       className,
     )}
@@ -124,10 +134,10 @@ export const Badge = ({
 /* -------------------------------------------------------------------------- */
 
 export type SectionProps = {
-  /** The heading. Rendered as h2 by default — pages own their single h1. */
+  /** The heading. Rendered as h2 by default; pages own their single h1. */
   title: string
   as?: 'h1' | 'h2' | 'h3'
-  /** One sentence under the heading. No eyebrow labels above it. */
+  /** One sentence under the heading. */
   lead?: ReactNode
   /** Rendered at the end of the heading row, for a "see all" link. */
   action?: ReactNode
@@ -136,25 +146,12 @@ export type SectionProps = {
   children: ReactNode
 }
 
-/**
- * The heading style for each level — DESIGN.md's H1 / H2 / H3.
- *
- * H1 48/56 (32/40 on mobile), H2 32/40 (24/32), H3 20/28. Before SC-005 a
- * Section's h2 used the H3 size, which flattened every page into one level.
- */
 const HEADING_STYLES = {
-  h1: 'text-display-xl',
-  h2: 'text-display-lg',
+  h1: 'text-display-xl font-display',
+  h2: 'text-display-lg font-display',
   h3: 'text-heading',
 } as const
 
-/**
- * A titled block of page.
- *
- * The vertical rhythm lives here rather than in each page, which is what
- * stops the 96px-of-air-between-everything problem: a section's spacing is
- * one decision made once, not a judgement call per page.
- */
 export const Section = ({
   title,
   as: Heading = 'h2',
@@ -171,7 +168,7 @@ export const Section = ({
           {title}
         </Heading>
         {lead ? (
-          <p className="max-w-prose text-body text-ink-muted">{lead}</p>
+          <p className="max-w-prose text-body text-muted">{lead}</p>
         ) : null}
       </div>
       {action ? <div className="shrink-0">{action}</div> : null}
@@ -191,34 +188,18 @@ export type FigureProps = {
   value: string
   /** A result tone, when the figure carries one (profit, ROI). */
   tone?: 'default' | 'win' | 'loss' | 'void'
-  /** Smaller print under the value — a sample size, a unit. */
+  /** Smaller print under the value: a sample size, a unit. */
   foot?: ReactNode
   className?: string
 }
 
 const FIGURE_TONES = {
   default: 'text-ink',
-  win: 'text-result-win',
-  loss: 'text-result-loss',
-  void: 'text-result-void',
+  win: 'text-win',
+  loss: 'text-loss',
+  void: 'text-void',
 } as const
 
-/**
- * One headline number.
- *
- * The value uses `text-data-xl`, which carries tabular figures — so a row of
- * these lines up rather than wobbling by a digit width.
- *
- * ──────────────────────────────────────────────────────────────────────────
- * THE FOOTNOTE LIVES INSIDE THE `<dd>`
- *
- * A `<dl>` may contain only `<dt>`, `<dd>`, `<div>`, `<script>` and
- * `<template>`, and a `<div>` wrapper may hold only dt/dd groups. A stray
- * `<p>` in there breaks the association between the term and its
- * description — caught by Lighthouse's `definition-list` audit. Inside the
- * `<dd>` the note is announced as part of the value, which is where it
- * belongs: "Vsazeno — 15 jednotek, bez zrušených tipů" is one fact.
- */
 export const Figure = ({
   label,
   value,
@@ -227,12 +208,12 @@ export const Figure = ({
   className,
 }: FigureProps) => (
   <div className={cn('flex flex-col gap-1', className)}>
-    <dt className="text-label text-ink-muted">{label}</dt>
+    <dt className="font-mono text-label text-muted">{label}</dt>
     <dd className="flex flex-col gap-1">
-      <span className={cn('text-data-xl', FIGURE_TONES[tone])}>{value}</span>
-      {foot ? (
-        <span className="text-body-sm text-ink-muted">{foot}</span>
-      ) : null}
+      <span className={cn('font-display text-data-xl', FIGURE_TONES[tone])}>
+        {value}
+      </span>
+      {foot ? <span className="text-body-sm text-muted">{foot}</span> : null}
     </dd>
   </div>
 )

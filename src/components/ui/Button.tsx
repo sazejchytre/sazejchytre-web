@@ -1,117 +1,129 @@
 /**
- * The button, in four variants.
+ * The button, and the two text links of the V3 design (D-005).
  *
  * ──────────────────────────────────────────────────────────────────────────
- * THE CONTRAST RULE IS BUILT IN
+ * VARIANTS (handoff 6.3)
  *
- * The `primary` variant is `bg-brand text-ink-on-brand`. In light mode the
- * brand green is dark and takes white (6.81:1); in dark mode it is a light
- * mint and takes dark ink (9.70:1). The token flips, the component does not
- * know, and the foreground is not a prop, so no call site can get it wrong.
+ *   primary    `--accent` fill and border, `--onaccent` text. The token
+ *              flips with the theme, the component does not know.
+ *   secondary  transparent, 1px `--input` outline, `--ink` text.
+ *   accent     the final call to action: the mint written as a constant,
+ *              because that section is dark in both themes.
+ *   ghost      the accent text link (Geist 600 15/24, `--accent`).
+ *   quiet      the underlined ink link ("Metodika" in the dashboard).
  *
- * `accent` is the main action ON the deep brand band (the hero and the
- * closing call to action): the `signal` mint with its own dark ink, 10.51:1
- * in both themes. Its API is unchanged.
- *
- * ON THE BRAND BAND the other variants are recoloured by CSS through
- * `data-variant` (see `.band-brand` in globals.css): an outlined secondary
- * with dark ink would be invisible on dark green. No prop, so a button keeps
- * one API wherever it is placed.
+ * SIZES: 44, 56 and 60px high, radius 10, Geist 600 at line height 1. The
+ * height is fixed rather than a minimum because the artifact fixes it; the
+ * label never wraps (`whitespace-nowrap`), so a fixed height cannot clip.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * STATES (DESIGN.md rule 99)
+ * STATES (handoff 6.14), and nothing that moves
  *
- *   default · hover · focus-visible (global ring) · active · disabled ·
- *   loading (`aria-busy="true"`, set by a form while it submits) — and error,
- *   which belongs to the form message rather than to the button.
+ *   hover     pointer devices only (Tailwind's `hover:` is already inside
+ *             `@media (hover: hover)`): fills drop to 0.9 opacity, outlines
+ *             take `--ink`, text links underline at a 4px offset.
+ *   active    0.8 opacity.
+ *   focus     the global `:focus-visible` outline in globals.css.
+ *   disabled  0.5 opacity, `cursor: not-allowed`.
  *
- * Motion is a 150ms colour transition only (rule 98), and the global
- * reduced-motion rule collapses it.
+ * No transition: the design specifies no motion (handoff section 2, item 10).
  *
  * ──────────────────────────────────────────────────────────────────────────
- * WHY IT RENDERS AN ANCHOR WHEN GIVEN AN href
+ * ELEMENTS
  *
- * Because a link that looks like a button is still a link: reachable with
- * Tab, opens in a new tab with the middle button, announced as a link, and
- * works before any JavaScript has run. `href` switches the element rather
- * than being handled by the caller, so a caller cannot get it wrong.
+ * `href` renders a `next/link`: a link that looks like a button is still a
+ * link. `inertLink` renders a link with no destination at all, for the
+ * design preview, where every destination is still undecided (handoff
+ * section 2, item 5): it is focusable and announced as a link, and
+ * activating it does nothing. Inventing an `href` would be inventing a page.
  */
 import Link from 'next/link'
 import type { ComponentProps, ReactNode } from 'react'
 
 import { cn } from './cn'
 
-export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'accent'
-export type ButtonSize = 'md' | 'lg'
+export type ButtonVariant =
+  'primary' | 'secondary' | 'accent' | 'ghost' | 'quiet'
+export type ButtonSize = 'md' | 'lg' | 'xl'
 
-/**
- * Shared geometry.
- *
- * `min-h-11` is 44px, the minimum touch target. Declared here as well as in
- * the base layer because this is the component most likely to be given a
- * smaller padding by a caller. 8px radius, no pills. Sentence-case
- * labels come from the catalogue; nothing here transforms case.
- */
-const BASE = cn(
-  'inline-flex items-center justify-center gap-2',
-  'rounded-button border font-medium text-center',
-  'whitespace-nowrap select-none',
-  'transition-colors duration-150',
-  // The ring is declared globally; this makes sure nothing here removes it.
-  'focus-visible:outline-2 focus-visible:outline-offset-2',
-  'disabled:cursor-not-allowed disabled:opacity-50',
-  'aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
-  'aria-busy:cursor-progress aria-busy:opacity-70',
+/** Box buttons: everything but the two text links. */
+const BOX = cn(
+  'inline-flex items-center gap-2.5 rounded-button',
+  'font-semibold leading-none whitespace-nowrap select-none',
 )
 
+const BOX_SIZES: Readonly<Record<ButtonSize, string>> = {
+  /** 44px: header and mobile panel. Geist 600 15/15, padding 0 20. */
+  md: 'h-11 px-5 text-[0.9375rem]',
+  /** 56px: hero and section actions. Geist 600 17/17, padding 0 28. */
+  lg: 'h-14 px-7 text-[1.0625rem]',
+  /** 60px: the final call to action. Geist 600 18/18, padding 0 36. */
+  xl: 'h-15 px-9 text-[1.125rem]',
+}
+
+/** Arrow icon size per button size (handoff section 7). */
+const ARROW_SIZES: Readonly<Record<ButtonSize, number>> = {
+  md: 18,
+  lg: 20,
+  xl: 22,
+}
+
 const VARIANTS: Readonly<Record<ButtonVariant, string>> = {
-  /** The filled brand green. Its ink flips with the theme — see the header. */
   primary: cn(
-    'border-transparent bg-brand text-ink-on-brand',
-    'hover:bg-brand-strong active:bg-brand-strong',
+    'border border-accent bg-accent text-onaccent',
+    'hover:opacity-90 active:opacity-80',
   ),
-  /**
-   * Outlined. `border-strong` reaches 3:1 as a non-text boundary on every
-   * surface; on hover the edge goes to full ink rather than the fill
-   * changing, which reads the same on a white panel and on the page.
-   */
   secondary: cn(
-    'border-border-strong bg-surface-raised text-ink',
-    'hover:border-ink active:bg-surface-page',
+    'border border-input bg-transparent text-ink',
+    'hover:border-ink active:opacity-80',
   ),
-  /** No chrome. For tertiary actions in dense UI: a link with a target. */
-  ghost: cn(
-    'border-transparent text-brand-text',
-    'underline-offset-4 hover:underline active:underline',
-  ),
-  /** The signal mint, for the main action on the brand band. */
+  // No border: the artifact draws this one button without one.
   accent: cn(
-    'border-transparent bg-signal text-ink-on-signal',
-    'hover:brightness-105 active:brightness-95',
+    'bg-cta-accent text-cta-onaccent',
+    'hover:opacity-90 active:opacity-80',
+  ),
+  ghost: cn(
+    'inline-flex items-center gap-2 text-accent',
+    'text-[0.9375rem] leading-6 font-semibold',
+    'underline-offset-4 hover:underline active:opacity-80',
+  ),
+  quiet: cn(
+    'text-ink text-[0.9375rem] leading-6 font-medium',
+    'underline decoration-input underline-offset-4',
+    'hover:decoration-ink active:opacity-80',
   ),
 }
 
-/**
- * Size, including the touch-target floor (44px md, 48px lg).
- *
- * `cn` joins rather than merges, so two utilities for one property would be
- * settled by stylesheet order, not by intent. Every property is therefore
- * set exactly once: the ghost variant gets its own, tighter padding table
- * instead of overriding this one.
- */
-const SIZES: Readonly<Record<ButtonSize, string>> = {
-  md: 'min-h-11 px-4 py-2 text-label',
-  lg: 'min-h-12 px-5 py-3 text-body',
-}
+const DISABLED = cn(
+  'disabled:cursor-not-allowed disabled:opacity-50',
+  'aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
+  'aria-busy:cursor-progress',
+)
 
-const GHOST_SIZES: Readonly<Record<ButtonSize, string>> = {
-  md: 'min-h-11 px-2 py-2 text-label',
-  lg: 'min-h-12 px-3 py-3 text-body',
-}
+/** The artifact's arrow: `M5 12h14M13 6l6 6-6 6`, stroke 2.2. */
+export const ArrowIcon = ({ size }: { size: number }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2.2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    focusable="false"
+    className="block flex-none"
+  >
+    <path d="M5 12h14M13 6l6 6-6 6" />
+  </svg>
+)
 
 type CommonProps = {
   variant?: ButtonVariant
   size?: ButtonSize
+  /** The trailing arrow the design draws on its forward actions. */
+  arrow?: boolean
   className?: string
   children: ReactNode
 }
@@ -119,29 +131,75 @@ type CommonProps = {
 type AsButton = CommonProps &
   Omit<ComponentProps<'button'>, 'className' | 'children'> & {
     href?: undefined
+    inertLink?: undefined
   }
 
 type AsLink = CommonProps &
   Omit<ComponentProps<typeof Link>, 'className' | 'children' | 'href'> & {
     href: string
+    inertLink?: undefined
   }
 
-export type ButtonProps = AsButton | AsLink
+type AsInertLink = CommonProps & {
+  href?: undefined
+  /** A link whose destination does not exist yet. See the header. */
+  inertLink: true
+}
 
-export const Button = ({
-  variant = 'primary',
-  size = 'md',
-  className,
-  children,
-  ...rest
-}: ButtonProps) => {
-  // A ghost link sits closer to the text it follows, so it has its own
-  // padding table rather than an override (see SIZES).
-  const sizing = variant === 'ghost' ? GHOST_SIZES[size] : SIZES[size]
-  const classes = cn(BASE, sizing, VARIANTS[variant], className)
+export type ButtonProps = AsButton | AsLink | AsInertLink
 
-  if ('href' in rest && rest.href !== undefined) {
-    const { href, ...anchorProps } = rest
+export const buttonClasses = (
+  variant: ButtonVariant,
+  size: ButtonSize,
+  className?: string,
+): string =>
+  variant === 'ghost' || variant === 'quiet'
+    ? cn(VARIANTS[variant], DISABLED, className)
+    : cn(BOX, BOX_SIZES[size], VARIANTS[variant], DISABLED, className)
+
+export const Button = (props: ButtonProps) => {
+  const {
+    variant = 'primary',
+    size = 'md',
+    arrow = false,
+    className,
+    children,
+  } = props
+  const classes = buttonClasses(variant, size, className)
+  const content = (
+    <>
+      {children}
+      {arrow ? (
+        <ArrowIcon
+          size={
+            variant === 'ghost' || variant === 'quiet' ? 17 : ARROW_SIZES[size]
+          }
+        />
+      ) : null}
+    </>
+  )
+
+  if (props.inertLink) {
+    return (
+      // No href on purpose (see the header). `role="link"` and `tabIndex`
+      // keep it in the keyboard order and announced as what it looks like.
+      <a role="link" tabIndex={0} className={classes} data-variant={variant}>
+        {content}
+      </a>
+    )
+  }
+
+  if (props.href !== undefined) {
+    const {
+      variant: _variant,
+      size: _size,
+      arrow: _arrow,
+      className: _className,
+      children: _children,
+      inertLink: _inertLink,
+      href,
+      ...anchorProps
+    } = props
 
     return (
       <Link
@@ -150,12 +208,21 @@ export const Button = ({
         data-variant={variant}
         {...anchorProps}
       >
-        {children}
+        {content}
       </Link>
     )
   }
 
-  const buttonProps = rest as Omit<ComponentProps<'button'>, 'className'>
+  const {
+    variant: _variant,
+    size: _size,
+    arrow: _arrow,
+    className: _className,
+    children: _children,
+    inertLink: _inertLink,
+    href: _href,
+    ...buttonProps
+  } = props
 
   return (
     // `type` defaults to "submit" inside a form, which fires the form when a
@@ -167,7 +234,7 @@ export const Button = ({
       data-variant={variant}
       {...buttonProps}
     >
-      {children}
+      {content}
     </button>
   )
 }
