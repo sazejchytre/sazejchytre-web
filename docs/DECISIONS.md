@@ -34,10 +34,61 @@ the server. If the measurement shows the application cannot run there with
 room to spare, that comes back to the owner as a new decision with numbers,
 not as an assumption.
 
-## D-005 · 2026-11-27 · Needs owner
+## D-005 · 2026-11-30 · Accepted (owner)
 
-Visual direction in `docs/DESIGN.md` (tokens, Geist, rules). Approve after
-seeing the homepage prototype from SC-005.
+**The published V3 homepage artifact is the binding visual direction.** The
+owner approved the artifact as published (design canvas
+`f6342d4b-b62c-490e-98cb-b9140225a125`, version `1796020509-155e`) and
+rejected the overnight frontend prototype as a visual reference. The artifact
+is reproduced, not reinterpreted: no new visual elements and no restyling of
+existing ones. The detailed specification (reference screenshots, measured
+geometry, demonstration data and the verification tool) is held privately by
+the owner; it is not published in this repository. What this file and
+`docs/DESIGN.md` carry is the decision and the token set the implementation
+needs.
+
+The owner approved these parameters with it:
+
+1. **Responsive layout.** Desktop from 1280 px, tablet 768 to 1279 px with
+   adaptive layouts derived from the original components, mobile below
+   768 px. Maximum content width 1240 px. The appearance at the two reference
+   widths of the artifact, 1440 and 390 px, is preserved exactly. Intermediate
+   widths are tested and must not scroll horizontally.
+2. **Mobile navigation.** A simple expandable navigation directly below the
+   header, built from the existing tokens, with keyboard access,
+   `aria-expanded`, Escape handling and focus management. No decorative
+   animation.
+3. **Interactive states.** A visible, contrast-compliant 2 px `:focus-visible`
+   outline, subtle hover states from the existing tokens, accessible disabled
+   states. No new visual language.
+4. **Themes.** Dark by default, a fully supported light theme, a manual toggle
+   with a persisted preference, and no wrong-theme flash on first render.
+5. **Typography.** The supplied fonts are self-hosted with their licences
+   kept. Original typography and geometry are preserved.
+6. **Demonstration data.** Only in an isolated preview that production does
+   not serve, always with the demonstration banner. No demonstration data in
+   production bundles, pages, statistics, feeds, history or exports, proven by
+   regression tests. Production empty states stay truthful.
+7. **Legal footer.** Operator details are supplied and verified separately
+   under SC-015. Invented or placeholder legal information is never published.
+8. **Visual acceptance.** All four reference states are compared with the
+   supplied verification tool against its geometry and pixel-difference
+   thresholds, with screenshots and a written comparison in the PR. No claim
+   of pixel-perfect fidelity at widths the artifact does not contain.
+
+Approving the artifact supersedes the taste rules in `docs/DESIGN.md` that
+contradict it: rule 23 (two font families; the artifact needs three), 40
+(eyebrow labels), 43 (shadows), 44 (6 px radius), 45 (gradients and glow) and
+60 (two-line mobile history rows). Those rules are amended in `docs/DESIGN.md`
+and the reasons they were written are kept there. No accessibility or Core Web
+Vitals rule is superseded: rule 10 in particular still applies, so the results
+table keeps real table semantics while looking exactly as the artifact draws
+it.
+
+Still open after this approval, and not to be invented by an agent: the
+contents of the mobile navigation panel, the destinations of every link, and
+the tablet band's exact arrangement, which is derived rather than designed and
+is reviewed from screenshots at 768, 1024 and 1279 px.
 
 ## D-006 · 2026-11-27 · Needs owner
 
