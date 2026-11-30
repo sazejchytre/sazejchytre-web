@@ -30,7 +30,7 @@
       "Získat přístup", never "Ziskat pristup". Buttons, links and headings
       are written in sentence case (DESIGN.md rule 70): a capital on the
       first word only, no ALL CAPS. Case is never changed with CSS
-      `text-transform` anywhere in this codebase — the text on screen is
+      `text-transform` anywhere in this codebase: the text on screen is
       the text in this file, diacritics included, so nothing a stylesheet
       does can drop a háček. Abbreviations (ROI, IČO, DPH) keep their
       capitals.

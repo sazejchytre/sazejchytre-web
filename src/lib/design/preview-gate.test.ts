@@ -1,8 +1,8 @@
 /**
  * The design-preview gate: development only, decided by NODE_ENV alone.
  *
- * The route wiring — that the layout and the page actually call this, first,
- * with no bypass beside it — is asserted in
+ * The route wiring (that the layout and the page actually call this, first,
+ * with no bypass beside it) is asserted in
  * `src/app/(preview)/preview-route.test.ts`. This file is the decision.
  */
 import { describe, it } from 'node:test'

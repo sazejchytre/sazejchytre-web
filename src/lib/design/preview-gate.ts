@@ -7,7 +7,7 @@
  * The SC-005 homepage prototype is a proposal for owner decision D-005. It
  * must not be reachable on the public site, so it answers 404 everywhere
  * except a local development server. It is decided from `NODE_ENV` and from
- * nothing else — no new setting (`src/lib/env.ts` belongs to SC-017 and
+ * nothing else: no new setting (`src/lib/env.ts` belongs to SC-017 and
  * SC-018), and no cookie, header or query parameter. A bypass that a request
  * can switch on is a bypass anyone can switch on.
  *

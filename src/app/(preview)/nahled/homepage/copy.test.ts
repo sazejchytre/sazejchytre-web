@@ -152,7 +152,7 @@ describe('the copy', () => {
 
   it('has no em dash, no double space and no stray whitespace', () => {
     for (const { path, value } of ALL) {
-      assert.equal(value.includes('—'), false, path)
+      assert.equal(value.includes(String.fromCharCode(0x2014)), false, path)
       assert.equal(/ {2}/.test(value), false, path)
       assert.equal(value, value.trim(), path)
     }

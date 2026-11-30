@@ -12,8 +12,8 @@
  *     layout with no loading boundary, so the 404 is decided before a byte is
  *     streamed; nothing in the group reads a cookie, header or query string;
  *     and the pages are `noindex`.
- *   - The END-TO-END proof — `next build`, `next start`, request the URL, get
- *     a 404 — needs a built server and is not part of `pnpm test`. It was run
+ *   - The END-TO-END proof (`next build`, `next start`, request the URL, get
+ *     a 404) needs a built server and is not part of `pnpm test`. It was run
  *     for SC-005 and its output is in the PR description.
  *
  * Source-level assertions are deliberate: they fail at the exact line that
@@ -47,7 +47,7 @@ const entries = sourceFiles.filter((file) => ENTRY_NAMES.test(file))
 
 /**
  * The statements of the default export's body, up to the first `await` or
- * `return` — i.e. everything that runs before the component can render or
+ * `return`, i.e. everything that runs before the component can render or
  * load anything.
  */
 const bodyBeforeFirstWork = (source: string): string => {
@@ -122,7 +122,7 @@ describe('the (preview) route group', () => {
 
   it('reads no cookie, header, query parameter or draft mode anywhere', () => {
     // "No production bypass using a cookie, request header or query
-    // parameter" — so none of the request APIs appear in the group at all.
+    // parameter", so none of the request APIs appear in the group at all.
     const BYPASSES = [
       /\bcookies\s*\(/,
       /\bheaders\s*\(/,

@@ -133,7 +133,7 @@ describe('rule 1: never an imperative to place a bet', () => {
 })
 
 /* -------------------------------------------------------------------------- */
-/* DESIGN.md rule 70 — sentence case, no ALL CAPS                             */
+/* DESIGN.md rule 70: sentence case, no ALL CAPS                              */
 /* -------------------------------------------------------------------------- */
 
 describe('rule 70: action labels and headings are in sentence case', () => {
