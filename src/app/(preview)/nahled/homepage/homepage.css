@@ -1,0 +1,1752 @@
+/* ===========================================================================
+   V3 HOMEPAGE PREVIEW (D-005), SC-005
+   ---------------------------------------------------------------------------
+   The approved artifact's values as classes. Colours are only the theme
+   tokens from globals.css; nothing here introduces a colour.
+
+   Bands (handoff section 9):
+     mobile   below 768px    the mobile component set, exact at 390px
+     tablet   768 to 1279px  derived from the two designed sets
+     desktop  1280px and up  the desktop component set, exact at 1440px
+
+   Mobile first: the base rules are the mobile set, `min-width: 64rem`
+   (1024px) brings back the desktop arrangements the tablet rules name, and
+   `min-width: 80rem` (1280px) is the desktop set.
+
+   Sizing note: the artifact was drawn without a box-sizing reset, so its
+   declared heights exclude borders. Tailwind's preflight makes every box
+   border-box, so a bordered element with a declared height carries the
+   border in that height here (a 28px chip with a 1px border is 30px).
+
+   This file is unlayered on purpose: it must win over the primitives'
+   utility classes where a band changes a value (a card radius, a button
+   size), and unlayered rules beat `@layer utilities` regardless of order.
+   =========================================================================== */
+
+/* globals.css reserves a scrollbar gutter for the production pages. The
+   artifact reserves none, so where scrollbars overlay the content (as in the
+   reference renders) the preview keeps the full viewport width. */
+html:has(.v3) {
+  scrollbar-gutter: auto;
+}
+
+.v3 {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  /* The artifact sets no line height on its containers. */
+  line-height: normal;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+.v3-container {
+  width: var(--container);
+  margin-inline: auto;
+}
+
+/* One element per band where the artifact's two artboards differ. These
+   rules only ever hide, so an element keeps its own display value (flex,
+   block, inline) in the band where it shows. Two classes, so they win over
+   every single-class rule below. */
+@media (max-width: 79.9375rem) {
+  .v3 .v3-desktop-only {
+    display: none;
+  }
+}
+
+@media (min-width: 80rem) {
+  .v3 .v3-mobile-only {
+    display: none;
+  }
+}
+
+/* SVG paint from the theme tokens, as classes rather than attributes. */
+.v3-logo__tile {
+  fill: var(--accent);
+}
+
+.v3-logo__check {
+  stroke: var(--onaccent);
+}
+
+.v3-chart__area {
+  fill: var(--areafill);
+  stroke: none;
+}
+
+.v3-chart__zero {
+  stroke: var(--input);
+}
+
+.v3-chart__line {
+  stroke: var(--accent);
+}
+
+.v3-chart__dot {
+  fill: var(--accent);
+}
+
+/* Typography helpers shared by several sections. ------------------------- */
+
+.v3-eyebrow {
+  font: 600 13px/16px var(--font-mono);
+  color: var(--accent);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.v3-h2 {
+  margin: 0;
+  font: 800 34px/36px var(--font-display);
+  letter-spacing: -0.025em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.v3-label {
+  font: 500 13px/16px var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+@media (min-width: 80rem) {
+  .v3-eyebrow {
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .v3-h2 {
+    font-size: 56px;
+    line-height: 56px;
+  }
+}
+
+/* Interactive states (handoff 6.14). Focus is global, in globals.css. ---- */
+
+.v3 [role='link'] {
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .v3-navlink:hover,
+  .v3-footer__link:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+
+  .v3-iconbtn:hover {
+    border-color: var(--ink);
+  }
+
+  .v3-iconbtn:active,
+  .v3-navlink:active,
+  .v3-footer__link:active {
+    opacity: 0.8;
+  }
+}
+
+/* ===========================================================================
+   0  DEMONSTRATION BANNER
+   =========================================================================== */
+
+.v3-banner {
+  background: var(--demo-banner-bg);
+  color: var(--demo-banner-ink);
+  font: 600 12px/16px var(--font-mono);
+  letter-spacing: 0.04em;
+  text-align: center;
+  padding: 8px 16px;
+}
+
+@media (min-width: 80rem) {
+  .v3-banner {
+    font-size: 13px;
+    line-height: 18px;
+    padding: 9px 24px;
+  }
+}
+
+/* ===========================================================================
+   1  HEADER, AND THE MOBILE NAVIGATION PANEL (handoff 6.2, 6.13)
+   =========================================================================== */
+
+.v3-header {
+  position: relative;
+  z-index: 3;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.v3-header__bar {
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.v3-logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.v3-logo__mark {
+  display: block;
+  flex: none;
+  width: 30px;
+  height: 30px;
+}
+
+.v3-wordmark {
+  font: 800 19px/1 var(--font-display);
+  letter-spacing: -0.01em;
+  text-transform: uppercase;
+}
+
+.v3-age {
+  font: 500 11px/1 var(--font-mono);
+  border: 1px solid var(--input);
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+
+.v3-nav {
+  display: none;
+}
+
+.v3-navlink {
+  color: var(--ink);
+  text-decoration: none;
+  font: 600 14px/20px var(--font-sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* The first item at full strength, the others at 0.72, as drawn. */
+.v3-navlink--dim {
+  opacity: 0.72;
+}
+
+.v3-header__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.v3-header__cta {
+  display: none;
+}
+
+.v3-iconbtn {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--input);
+  background: transparent;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+
+.v3-iconbtn svg {
+  display: block;
+  flex: none;
+}
+
+/* The toggle shows the sun in the dark theme and the moon in the light
+   one. Switched by the theme attribute, so the icon is right on first paint,
+   before any script has run. */
+.v3-iconbtn .v3-theme-icon--moon {
+  display: none;
+}
+
+:root[data-theme='light'] .v3-iconbtn .v3-theme-icon--sun {
+  display: none;
+}
+
+:root[data-theme='light'] .v3-iconbtn .v3-theme-icon--moon {
+  display: block;
+}
+
+.v3-menu {
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  padding-block: 8px 24px;
+}
+
+.v3-menu[hidden] {
+  display: none;
+}
+
+.v3-menu__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.v3-menu__item + .v3-menu__item {
+  border-top: 1px solid var(--border);
+}
+
+.v3-menu__link {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  width: 100%;
+}
+
+.v3-menu__cta {
+  margin-top: 16px;
+  width: 100%;
+  justify-content: center;
+}
+
+@media (min-width: 80rem) {
+  .v3-header__bar {
+    height: 72px;
+  }
+
+  .v3-logo {
+    gap: 12px;
+  }
+
+  .v3-logo__mark {
+    width: 32px;
+    height: 32px;
+  }
+
+  .v3-wordmark {
+    font-size: 21px;
+  }
+
+  .v3-age {
+    font-size: 12px;
+    padding: 5px 7px;
+  }
+
+  .v3-nav {
+    display: flex;
+    gap: 40px;
+  }
+
+  .v3-header__actions {
+    gap: 12px;
+  }
+
+  .v3-header__cta {
+    display: inline-flex;
+  }
+
+  .v3-hamburger,
+  .v3-menu,
+  .v3-menu[hidden] {
+    display: none;
+  }
+}
+
+/* ===========================================================================
+   2  HERO, WITH THE PUBLIC PERFORMANCE DASHBOARD (handoff 6.4, 6.5)
+   =========================================================================== */
+
+.v3-hero {
+  position: relative;
+  overflow: hidden;
+  background: radial-gradient(
+    420px 360px at 85% 30%,
+    var(--heroglow),
+    transparent 70%
+  );
+}
+
+/* Decorative: the 48px (desktop 64px) grid, masked to a soft ellipse. */
+.v3-hero__grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 48px 48px;
+  -webkit-mask-image: radial-gradient(
+    ellipse 90% 50% at 70% 30%,
+    #000 0%,
+    transparent 80%
+  );
+  mask-image: radial-gradient(
+    ellipse 90% 50% at 70% 30%,
+    #000 0%,
+    transparent 80%
+  );
+}
+
+.v3-hero__inner {
+  position: relative;
+  padding-block: 48px 64px;
+  display: flex;
+  flex-direction: column;
+}
+
+.v3-hero__text {
+  display: flex;
+  flex-direction: column;
+}
+
+.v3-pill {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  /* Fully rounded: half the height, 15 on mobile and 16 on desktop. */
+  border-radius: 15px;
+  background: var(--surface);
+  font: 500 12px/16px var(--font-mono);
+  color: var(--muted);
+}
+
+.v3-pill__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--accent);
+  flex: none;
+}
+
+.v3-h1 {
+  margin: 24px 0 0;
+  font: 800 36px/38px var(--font-display);
+  letter-spacing: -0.03em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.v3-accent {
+  color: var(--accent);
+}
+
+.v3-hero__lead {
+  margin: 24px 0 0;
+  font: 400 18px/28px var(--font-sans);
+  color: var(--muted);
+}
+
+.v3-hero__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 32px;
+}
+
+.v3-hero__actions > * {
+  width: 100%;
+  justify-content: center;
+}
+
+.v3-hero__disclaimer {
+  margin: 20px 0 0;
+  font: 400 14px/20px var(--font-sans);
+  color: var(--muted);
+}
+
+.v3-hero__aside {
+  margin-top: 40px;
+}
+
+/* Dashboard card. Mobile: radius 16, padding 20, gap 20. */
+.v3-dash {
+  border-radius: 16px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.v3-dash__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+/* Declared 800: the artifact's 700 resolved to the only Archivo face loaded,
+   800 (measured; see DESIGN.md under Tokens). */
+.v3-dash__title {
+  font: 800 18px/24px var(--font-display);
+  color: var(--ink);
+}
+
+.v3-dash__asof {
+  font: 500 12px/16px var(--font-mono);
+  color: var(--muted);
+}
+
+.v3-dash__metric {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.v3-dash__figure {
+  font: 800 52px/52px var(--font-display);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.v3-dash__figure--win {
+  color: var(--win);
+}
+
+.v3-dash__figure--loss {
+  color: var(--loss);
+}
+
+/* The ROI badge: the tinted result badge, without the border a Badge has. */
+.v3-roi {
+  height: 28px;
+  padding: 0 10px;
+  gap: 6px;
+  border: 0;
+  font: 600 13px/1 var(--font-sans);
+}
+
+.v3-chart {
+  display: block;
+  overflow: visible;
+}
+
+/* The mobile chart is exactly 300 x 88 at 390px and shrinks below that. */
+.v3-chart--mobile {
+  width: 100%;
+  max-width: 300px;
+  height: auto;
+}
+
+.v3-dash__stats {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+  margin: 0;
+}
+
+.v3-dash__stat-label {
+  font: 500 12px/16px var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.v3-dash__stat-value {
+  margin: 0;
+  font: 700 20px/28px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.v3-dash__stat-value--loss {
+  color: var(--loss);
+}
+
+.v3-dash__links {
+  display: flex;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
+/* Tablet: one column, text capped at 640, the card at 480. */
+@media (min-width: 48rem) and (max-width: 79.9375rem) {
+  .v3-hero__text {
+    max-width: 640px;
+  }
+
+  .v3-hero__aside {
+    max-width: 480px;
+  }
+}
+
+@media (min-width: 80rem) {
+  .v3-hero {
+    background: radial-gradient(
+      640px 520px at 76% 42%,
+      var(--heroglow),
+      transparent 70%
+    );
+  }
+
+  .v3-hero__grid {
+    background-size: 64px 64px;
+    -webkit-mask-image: radial-gradient(
+      ellipse 60% 70% at 72% 40%,
+      #000 0%,
+      transparent 75%
+    );
+    mask-image: radial-gradient(
+      ellipse 60% 70% at 72% 40%,
+      #000 0%,
+      transparent 75%
+    );
+  }
+
+  .v3-hero__inner {
+    display: grid;
+    grid-template-columns: 1fr 480px;
+    column-gap: 72px;
+    align-items: center;
+    padding-block: 104px 136px;
+  }
+
+  .v3-pill {
+    gap: 10px;
+    height: 34px;
+    border-radius: 16px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+
+  .v3-pill__dot {
+    width: 8px;
+    height: 8px;
+  }
+
+  .v3-h1 {
+    margin-top: 28px;
+    font-size: 80px;
+    line-height: 76px;
+  }
+
+  .v3-hero__lead {
+    margin-top: 32px;
+    max-width: 540px;
+    font-size: 20px;
+    line-height: 30px;
+  }
+
+  .v3-hero__actions {
+    flex-direction: row;
+    gap: 16px;
+    margin-top: 40px;
+  }
+
+  .v3-hero__actions > * {
+    width: auto;
+    justify-content: flex-start;
+  }
+
+  .v3-hero__disclaimer {
+    margin-top: 28px;
+    max-width: 540px;
+  }
+
+  .v3-hero__aside {
+    margin-top: 0;
+  }
+
+  .v3-dash {
+    border-radius: 20px;
+    padding: 32px;
+    gap: 24px;
+  }
+
+  .v3-dash__figure {
+    font-size: 64px;
+    line-height: 64px;
+  }
+}
+
+/* ===========================================================================
+   3  NUMBERS FROM THE PUBLIC HISTORY (handoff 6.6)
+   =========================================================================== */
+
+.v3-band {
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.v3-band--top {
+  border-bottom: 0;
+}
+
+.v3-plain {
+  background: var(--bg);
+}
+
+.v3-section {
+  padding-block: 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.v3-numbers__head .v3-h2 {
+  margin-top: 12px;
+}
+
+.v3-numbers__lead {
+  margin: 16px 0 0;
+  font: 400 16px/26px var(--font-sans);
+  color: var(--muted);
+}
+
+.v3-metrics {
+  display: grid;
+  gap: 28px;
+}
+
+.v3-metric {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.v3-metric__figure {
+  font: 800 56px/56px var(--font-display);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.v3-metric__figure--win {
+  color: var(--win);
+}
+
+.v3-metric__rule {
+  width: 28px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.v3-metric__note {
+  font: 400 15px/22px var(--font-sans);
+  color: var(--muted);
+}
+
+.v3-dist {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.v3-dist__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.v3-dist__note {
+  font: 400 14px/20px var(--font-sans);
+  color: var(--muted);
+}
+
+.v3-dist__bar {
+  display: flex;
+  height: 12px;
+  border-radius: 6px;
+  overflow: hidden;
+  gap: 3px;
+}
+
+.v3-dist__seg--win {
+  background: var(--win);
+}
+
+.v3-dist__seg--loss {
+  background: var(--loss);
+}
+
+.v3-dist__seg--void {
+  background: var(--void);
+}
+
+.v3-dist__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 600 14px/20px var(--font-sans);
+  color: var(--ink);
+}
+
+.v3-dist__item {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.v3-dist__icon--win {
+  color: var(--win);
+}
+
+.v3-dist__icon--loss {
+  color: var(--loss);
+}
+
+.v3-dist__icon--void {
+  color: var(--void);
+}
+
+/* Desktop legend icons are 18px, mobile 16px. */
+.v3-dist__icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* KPIs. Mobile: a 2 by 2 grid of bordered tiles, no captions. */
+.v3-kpis {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 0;
+}
+
+.v3-kpi {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  background: var(--raised);
+}
+
+.v3-kpi__label {
+  font: 500 12px/16px var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.v3-kpi__value {
+  margin: 6px 0 0;
+  font: 700 24px/32px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.v3-kpi__value--win {
+  color: var(--win);
+}
+
+.v3-kpi__value--loss {
+  color: var(--loss);
+}
+
+.v3-kpi__caption,
+.v3-kpi__long {
+  display: none;
+}
+
+/* From 1024px the desktop arrangements come back with the mobile type. */
+@media (min-width: 64rem) {
+  .v3-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 24px;
+  }
+
+  .v3-kpis {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0;
+    padding-top: 8px;
+  }
+
+  .v3-kpi {
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    background: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .v3-kpi + .v3-kpi {
+    border-left: 1px solid var(--border);
+    padding-left: 28px;
+  }
+
+  .v3-kpi__value {
+    margin: 0;
+  }
+
+  .v3-kpi__short {
+    display: none;
+  }
+
+  .v3-kpi__long {
+    display: inline;
+  }
+
+  .v3-kpi__caption {
+    display: block;
+    margin: 0;
+    font: 400 14px/20px var(--font-sans);
+    color: var(--muted);
+  }
+}
+
+/* Tablet text blocks are capped at 640 (rule 32). */
+@media (min-width: 48rem) and (max-width: 79.9375rem) {
+  .v3-numbers__head,
+  .v3-method__head,
+  .v3-free__card {
+    max-width: 640px;
+  }
+}
+
+@media (min-width: 80rem) {
+  .v3-section {
+    padding-block: 128px;
+    gap: 48px;
+  }
+
+  .v3-numbers__head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 80px;
+  }
+
+  .v3-numbers__head .v3-h2 {
+    margin-top: 16px;
+  }
+
+  .v3-numbers__lead {
+    margin: 0;
+    max-width: 400px;
+    font-size: 18px;
+    line-height: 28px;
+  }
+
+  .v3-metric {
+    padding: 32px;
+    gap: 20px;
+  }
+
+  .v3-metric__figure {
+    font-size: 72px;
+    line-height: 72px;
+  }
+
+  .v3-metric__note {
+    min-height: 44px;
+  }
+
+  .v3-dist {
+    padding: 28px 32px;
+    gap: 16px;
+  }
+
+  .v3-dist__bar {
+    height: 14px;
+    border-radius: 7px;
+  }
+
+  .v3-dist__legend {
+    gap: 40px;
+    font-size: 15px;
+    line-height: 22px;
+  }
+
+  .v3-dist__item {
+    gap: 8px;
+  }
+
+  .v3-dist__icon svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .v3-kpi__value {
+    font-size: 32px;
+    line-height: 40px;
+    letter-spacing: -0.01em;
+  }
+}
+
+/* ===========================================================================
+   4  LATEST RESULTS (handoff 6.7)
+   ---------------------------------------------------------------------------
+   One real <table> (rule 10). From 1280px it is drawn as the artifact's
+   grid; below that the same rows are drawn as the mobile row list. The
+   caption and the column headers stay in the accessibility tree in both.
+   =========================================================================== */
+
+.v3-results {
+  gap: 24px;
+}
+
+.v3-results__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+}
+
+/* Below 1280px there is no table card: the rows sit on the page. */
+.v3-results__card {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.v3-table {
+  display: block;
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.v3-table caption,
+.v3-table thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.v3-table tbody {
+  display: block;
+}
+
+.v3-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'match profit'
+    'tip odds'
+    'date result';
+  column-gap: 12px;
+  row-gap: 8px;
+  padding: 16px 0;
+  border-top: 1px solid var(--border);
+}
+
+.v3-row > * {
+  padding: 0;
+  text-align: start;
+}
+
+.v3-cell--date {
+  grid-area: date;
+  align-self: center;
+  font: 400 13px/16px var(--font-mono);
+  color: var(--muted);
+}
+
+.v3-cell--match {
+  grid-area: match;
+  align-self: baseline;
+  font: 600 15px/22px var(--font-sans);
+  color: var(--ink);
+}
+
+.v3-cell--tip {
+  grid-area: tip;
+  align-self: center;
+  font: 400 14px/20px var(--font-sans);
+  color: var(--muted);
+}
+
+.v3-cell--odds {
+  grid-area: odds;
+  align-self: center;
+  justify-self: end;
+  font: 500 14px/20px var(--font-mono);
+  color: var(--ink);
+}
+
+.v3-cell--result {
+  grid-area: result;
+  align-self: center;
+  justify-self: end;
+}
+
+.v3-cell--profit {
+  grid-area: profit;
+  align-self: baseline;
+  justify-self: end;
+  font: 600 15px/22px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.v3-cell--win {
+  color: var(--win);
+}
+
+.v3-cell--loss {
+  color: var(--loss);
+}
+
+.v3-cell--muted {
+  color: var(--muted);
+}
+
+.v3-results__note {
+  font: 400 14px/20px var(--font-sans);
+  color: var(--muted);
+}
+
+@media (min-width: 80rem) {
+  .v3-results {
+    gap: 48px;
+  }
+
+  .v3-results__card {
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+
+  .v3-table thead {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
+    display: block;
+  }
+
+  .v3-row,
+  .v3-row--head {
+    grid-template-columns: 128px 1fr 240px 84px 140px 92px;
+    grid-template-areas: 'date match tip odds result profit';
+    align-items: center;
+    column-gap: 20px;
+    row-gap: 0;
+    padding: 0 28px;
+  }
+
+  .v3-row {
+    height: 65px;
+  }
+
+  .v3-row--head {
+    display: grid;
+    height: 48px;
+    border-top: 0;
+    font: 500 13px/16px var(--font-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .v3-row--head > * {
+    font: inherit;
+  }
+
+  .v3-cell--date {
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .v3-cell--match,
+  .v3-cell--tip,
+  .v3-cell--date,
+  .v3-cell--odds,
+  .v3-cell--result,
+  .v3-cell--profit {
+    align-self: center;
+  }
+
+  .v3-cell--tip {
+    font-size: 15px;
+    line-height: 22px;
+  }
+
+  .v3-cell--odds {
+    font-size: 15px;
+    line-height: 20px;
+    text-align: right;
+  }
+
+  .v3-cell--profit {
+    line-height: 20px;
+    text-align: right;
+  }
+
+  .v3-cell--result {
+    justify-self: stretch;
+    padding-left: 12px;
+  }
+
+  .v3-cell--num {
+    text-align: right;
+  }
+
+  .v3-cell--result-head {
+    padding-left: 12px;
+  }
+}
+
+@media (hover: hover) and (min-width: 80rem) {
+  .v3-table tbody .v3-row:hover {
+    background: var(--raised);
+  }
+}
+
+/* ===========================================================================
+   5  METHODOLOGY (handoff 6.8)
+   =========================================================================== */
+
+.v3-method__head .v3-h2 {
+  margin-top: 12px;
+}
+
+.v3-method__lead {
+  margin: 16px 0 0;
+  font: 400 18px/28px var(--font-sans);
+  color: var(--muted);
+}
+
+.v3-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Mobile cards are on `--bg`, desktop cards on `--surface` (as drawn). */
+.v3-step {
+  background: var(--bg);
+  padding: 20px;
+  display: flex;
+  gap: 16px;
+  box-shadow: none;
+}
+
+.v3-step__number {
+  font: 700 22px/28px var(--font-mono);
+  color: var(--accent);
+  width: 36px;
+  flex: none;
+}
+
+.v3-step__title {
+  margin: 0;
+  font: 600 18px/26px var(--font-sans);
+  color: var(--ink);
+}
+
+.v3-step__body {
+  margin: 4px 0 0;
+  font: 400 15px/24px var(--font-sans);
+  color: var(--muted);
+}
+
+.v3-method__button {
+  width: 100%;
+  justify-content: center;
+}
+
+.v3-method__button-wrap {
+  margin-top: 36px;
+}
+
+@media (min-width: 80rem) {
+  .v3-method {
+    display: grid;
+    grid-template-columns: 1fr 640px;
+    column-gap: 80px;
+    align-items: center;
+  }
+
+  .v3-method__head .v3-h2 {
+    margin-top: 16px;
+  }
+
+  .v3-method__lead {
+    margin-top: 24px;
+    max-width: 420px;
+    font-size: 20px;
+    line-height: 30px;
+  }
+
+  .v3-method__button-wrap .v3-method__button {
+    width: auto;
+  }
+
+  .v3-steps {
+    gap: 16px;
+  }
+
+  .v3-step {
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    padding: 28px;
+    gap: 24px;
+  }
+
+  .v3-step__number {
+    font-size: 28px;
+    line-height: 32px;
+    width: 48px;
+  }
+
+  .v3-step__title {
+    font-size: 20px;
+    line-height: 28px;
+  }
+
+  .v3-step__body {
+    margin-top: 6px;
+  }
+}
+
+/* ===========================================================================
+   6  YESTERDAY'S FREE TIP (handoff 6.9)
+   =========================================================================== */
+
+.v3-free {
+  gap: 24px;
+}
+
+.v3-free__card {
+  border-radius: 16px;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  box-shadow: none;
+}
+
+/* On mobile the two column wrappers dissolve into the card's own column. */
+.v3-free__main,
+.v3-free__side,
+.v3-free__meta {
+  display: contents;
+}
+
+.v3-free__match {
+  margin: 0;
+  font: 800 26px/30px var(--font-display);
+  letter-spacing: -0.02em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.v3-free__chips {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.v3-chip {
+  height: 30px;
+  padding: 0 12px;
+  font: 600 14px/1 var(--font-sans);
+  gap: 0;
+}
+
+.v3-chip--mono {
+  font-family: var(--font-mono);
+}
+
+.v3-free__result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.v3-free__profit {
+  font: 600 15px/20px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--win);
+}
+
+.v3-free__profit--loss {
+  color: var(--loss);
+}
+
+.v3-free__profit--muted {
+  color: var(--muted);
+}
+
+.v3-free__note {
+  order: 1;
+  font: 400 13px/18px var(--font-sans);
+  color: var(--muted);
+}
+
+.v3-free__analysis {
+  margin: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 18px;
+  font: 400 16px/26px var(--font-sans);
+  color: var(--ink);
+}
+
+@media (min-width: 80rem) {
+  .v3-free {
+    gap: 40px;
+  }
+
+  .v3-free__card {
+    border-radius: 20px;
+    padding: 48px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 64px;
+    box-shadow: var(--shadow);
+  }
+
+  .v3-free__main {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+  }
+
+  .v3-free__meta {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .v3-free__chips,
+  .v3-free__result {
+    display: contents;
+  }
+
+  .v3-free__match {
+    font-size: 36px;
+    line-height: 40px;
+  }
+
+  .v3-free__note {
+    order: 0;
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .v3-free__side {
+    border-left: 1px solid var(--border);
+    padding-left: 64px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    justify-content: center;
+  }
+
+  .v3-free__analysis {
+    border-top: 0;
+    padding-top: 0;
+    font-size: 18px;
+    line-height: 30px;
+  }
+}
+
+/* ===========================================================================
+   7  WHY TRUST US (handoff 6.10)
+   =========================================================================== */
+
+.v3-trust {
+  gap: 32px;
+}
+
+.v3-trust__list {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.v3-trust__item {
+  border-top: 1px solid var(--border);
+  padding-top: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.v3-trust__number {
+  font: 600 14px/20px var(--font-mono);
+  color: var(--accent);
+}
+
+.v3-trust__title {
+  margin: 0;
+  font: 800 24px/28px var(--font-display);
+  letter-spacing: -0.01em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.v3-trust__body {
+  margin: 0;
+  font: 400 16px/26px var(--font-sans);
+  color: var(--muted);
+}
+
+@media (min-width: 64rem) {
+  .v3-trust__list {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: 40px;
+  }
+
+  .v3-trust__item {
+    border-top: 0;
+    padding-top: 0;
+    gap: 16px;
+  }
+
+  .v3-trust__item + .v3-trust__item {
+    border-left: 1px solid var(--border);
+    padding-left: 40px;
+  }
+}
+
+@media (min-width: 80rem) {
+  .v3-trust {
+    gap: 64px;
+  }
+
+  .v3-trust__title {
+    font-size: 28px;
+    line-height: 32px;
+  }
+}
+
+/* ===========================================================================
+   8  FINAL CALL TO ACTION (handoff 6.11). Dark in both themes.
+   =========================================================================== */
+
+.v3-final {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--ctabg);
+  background-image: radial-gradient(
+    90% 60% at 50% 40%,
+    var(--ctaglow),
+    transparent 70%
+  );
+}
+
+.v3-final__inner {
+  position: relative;
+  padding-block: 80px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+}
+
+.v3-final__title {
+  margin: 0;
+  max-width: 980px;
+  font: 800 38px/38px var(--font-display);
+  letter-spacing: -0.03em;
+  text-transform: uppercase;
+  color: var(--ctaink);
+}
+
+.v3-final__accent {
+  color: var(--cta-accent);
+}
+
+.v3-final__lead {
+  margin: 0;
+  max-width: 640px;
+  font: 400 17px/26px var(--font-sans);
+  color: var(--ctamuted);
+}
+
+.v3-final__button {
+  display: flex;
+  width: 100%;
+  height: 56px;
+  padding: 0;
+  justify-content: center;
+  font-size: 17px;
+}
+
+.v3-final__button svg {
+  width: 20px;
+  height: 20px;
+}
+
+@media (min-width: 80rem) {
+  .v3-final {
+    background-image: radial-gradient(
+      60% 80% at 50% 45%,
+      var(--ctaglow),
+      transparent 70%
+    );
+  }
+
+  .v3-final__inner {
+    padding-block: 144px;
+    gap: 36px;
+  }
+
+  .v3-final__title {
+    font-size: 72px;
+    line-height: 72px;
+  }
+
+  .v3-final__lead {
+    font-size: 20px;
+    line-height: 30px;
+  }
+
+  .v3-final__button {
+    display: inline-flex;
+    width: auto;
+    height: 60px;
+    padding: 0 36px;
+    font-size: 18px;
+  }
+
+  .v3-final__button svg {
+    width: 22px;
+    height: 22px;
+  }
+}
+
+/* ===========================================================================
+   9  FOOTER (handoff 6.12)
+   =========================================================================== */
+
+.v3-footer {
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.v3-footer__inner {
+  padding-block: 40px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.v3-footer__top,
+.v3-footer__about {
+  display: contents;
+}
+
+.v3-footer__brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink);
+}
+
+/* The footer wordmark stays at 19px in every band. */
+.v3-footer__brand .v3-wordmark {
+  font-size: 19px;
+}
+
+.v3-footer__mark {
+  display: block;
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.v3-footer__nav {
+  order: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.v3-footer__link {
+  align-self: flex-start;
+  color: var(--muted);
+  text-decoration: none;
+  font: 500 15px/24px var(--font-sans);
+}
+
+.v3-footer__disclaimer {
+  order: 2;
+  margin: 0;
+  font: 400 14px/22px var(--font-sans);
+  color: var(--muted);
+}
+
+.v3-footer__bottom {
+  order: 3;
+  border-top: 1px solid var(--border);
+  padding-top: 20px;
+  display: flex;
+  flex-direction: column;
+  font: 400 13px/20px var(--font-sans);
+  color: var(--muted);
+}
+
+@media (min-width: 80rem) {
+  .v3-footer__inner {
+    padding-block: 0;
+    gap: 0;
+  }
+
+  .v3-footer__top {
+    padding-block: 56px;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    column-gap: 80px;
+    align-items: start;
+  }
+
+  .v3-footer__about {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    max-width: 560px;
+  }
+
+  .v3-footer__brand {
+    gap: 12px;
+  }
+
+  .v3-footer__nav {
+    order: 0;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 32px;
+    padding-top: 6px;
+  }
+
+  .v3-footer__link {
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .v3-footer__disclaimer {
+    order: 0;
+  }
+
+  .v3-footer__bottom {
+    order: 0;
+    padding: 24px 0 36px;
+    flex-direction: row;
+    justify-content: space-between;
+    gap: 40px;
+  }
+}
