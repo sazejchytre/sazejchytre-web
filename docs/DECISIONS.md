@@ -238,10 +238,12 @@ Consequences:
   SC-024 in sequence. This is a launch-date risk and is tracked in
   `docs/STATUS.md`.
 
-## D-018 · 2026-11-28 · Proposed
+## D-018 · 2026-11-30 · Accepted (owner), conditional
 
 **Corrections of a published result are append-only records made through the
-administration panel.** Proposed by SC-023 (PR #35). A correction is a record
+administration panel.** Approved by the owner on 2026-11-30, conditional on the
+blocking findings of the PR #35 review being resolved before the PR is merged.
+The model stands; the implementation does not yet. A correction is a record
 in a new collection (`tip-corrections`, "Opravy výsledků" in the panel). The
 database writes the true previous value, the author, the reason, the database
 role, the transaction and the time, and applies the change in the same
@@ -250,26 +252,103 @@ a rollback removes both the record and the change. Any other change to a
 settled result is refused.
 Reason: the public promise is a record that does not change silently. A
 legitimate correction must stay visible and attributable instead of being an
-edit. Needs owner approval; the review of PR #35 is the evidence.
+edit.
 
-## D-019 · 2026-11-28 · Proposed
+The condition is not a formality. Attribution has to be worth the name: the
+author recorded with a correction must come from the authenticated session and
+from nothing else, and the rules in D-022 below are part of what "approved"
+means here. Until those are satisfied in the implementation, the decision
+stands but the PR does not merge.
 
-**The historically meaningful source fields are locked, not copied into
-snapshots.** Proposed by SC-023 (PR #35). At publication the event,
-competition and sport a tip refers to are stamped, and their identifying
-fields are frozen and the rows cannot be deleted. Lifecycle fields (event
-status and score, provider references, a sport's active flag and order) stay
-writable.
-Reason: the public pages read these rows directly, so a snapshot would create
-a second source of truth. Known limitation: for rows that existing published
-tips already depend on, the stamp records the time of the migration, not the
-time of publication, because the values at publication were never recorded.
-They are not reconstructed. Needs owner approval.
+## D-019 · 2026-11-30 · Proposed, not approved
 
-## D-020 · 2026-11-28 · Proposed
+**How a published record keeps its meaning: locking the source rows, or
+snapshotting the values at publication.** The owner did not approve the
+locking model on 2026-11-30 and asked for the snapshot alternative to be
+evaluated first. PR #35 implements locking today; it stays unapproved until
+this is settled.
+
+**What PR #35 does now.** When a tip is published, the sporting event, the
+competition and the sport it refers to are stamped with `record_locked_at` and
+every column except a short allow-list is frozen for good, and the rows can
+never be deleted. Writable after the stamp: the event's status, final score
+and provider references; a competition's provider references; a sport's active
+flag and sort order. Everything else, including the two team names, the
+scheduled start, the competition name and the sport name, is frozen by the
+first published tip that touches it.
+
+**Why that is a problem.** Sports and competitions are shared reference data.
+One published tip freezes a competition's name for every event that will ever
+sit under it, and a sport's name for the whole site. A misspelled team name
+can never be corrected; a league that changes its sponsor name can never be
+renamed; a postponed match can never record its new kick-off time, because
+`starts_at` is frozen while only `status` stays writable. The workaround in
+each case is to create a duplicate row, which damages the data model more than
+the edit would have.
+
+**The alternative.** Copy the values the public record displays onto the
+published record at the moment of publication, freeze the copy, and let the
+live reference rows stay editable. The project already does exactly this for
+the number that matters most: `oddsAtPublication` on a selection is captured at
+publication and frozen. Extending that to the event and competition labels is
+the same idea applied to the rest of what the public page shows, not a new
+pattern.
+
+**Recommendation, for the owner to accept or replace.** Snapshot the display
+values, keep narrow guards on the live rows:
+
+1. At publication, write onto the selection the sport name, the competition
+   name, the two team names and the scheduled start as they stood at that
+   moment, in the same transaction and under the same row locks the current
+   implementation already takes. Freeze them exactly as `oddsAtPublication` is
+   frozen.
+2. Replace the blanket freeze on sports, competitions and events with two
+   narrow guards: a row a published record depends on cannot be deleted, and
+   its parent reference cannot be re-pointed. Everything else stays editable,
+   so typos, renames and postponements are ordinary work again.
+3. The public history renders from the snapshot and never joins the live rows.
+4. Backfill for records published before this exists is marked as
+   reconstructed, not captured. The values at publication were never recorded,
+   so a snapshot built at migration time is today's value wearing yesterday's
+   label. It is stored with a source marker and the public page never presents
+   a reconstructed value as the published one.
+
+**Against the four criteria the owner named.**
+
+- _Migration complexity._ Higher than locking, and honestly so. Locking needs
+  one stamp column per table and is already written. Snapshots need columns on
+  the selection, a write at publication, a freeze trigger, and the backfill in
+  point 4. The backfill is where the real cost sits, and it is the same
+  epistemic gap either way: neither model can reconstruct what was published.
+  Locking leaves the gap visible by stamping the migration time; snapshots
+  would hide it unless the source marker in point 4 is mandatory. It is.
+- _Public projection._ Locking needs no change, which is its strongest
+  argument. Snapshots move the public pages onto snapshot columns, which
+  touches `src/lib/tips/loader.ts`. Until that switch lands the snapshot
+  protects nothing, so the write and the projection ship together.
+- _Historical integrity._ Snapshots are stronger. A locked row is only as
+  immutable as the triggers guarding it: drop them in a migration, restore a
+  dump, run as a superuser or read from a replica built without them and the
+  published history silently changes under the reader. A snapshot carries its
+  own meaning and cannot be rewritten by an edit somewhere else.
+- _SC-024 dependencies._ `src/lib/tips/loader.ts` and
+  `src/lib/tips/settlement.ts` are already recorded as shared between SC-023
+  and SC-024, and SC-023 is ahead in the queue, so SC-023 takes them and SC-024
+  rebases. No new ownership is created. SC-024 then verifies the fixture
+  exclusion against the snapshot columns rather than against the live rows,
+  which is the easier check of the two.
+
+**The cost of the recommendation, stated plainly.** It adds a migration, a
+trigger and a projection change to a PR that is already large and already has
+blocking findings, and it discards part of what is written. The cheaper path is
+to keep locking and accept that reference data is frozen for good. That is a
+real option and the owner may take it; this decision stays Proposed until he
+does.
+
+## D-020 · 2026-11-30 · Accepted (owner)
 
 **The diagnostic counts must be evaluated before the SC-023 migration runs on
-production.** Proposed. The migration logs three counts of existing rows the
+production.** Approved by the owner on 2026-11-30. The migration logs three counts of existing rows the
 new rules cannot vouch for: published tips without a leg, settled tips with a
 pending leg, and events edited after a dependent tip was published. On an
 empty database all three were 0, but production data has not been measured.
@@ -277,13 +356,18 @@ Before the production migration the three counts are obtained from the
 production data (or a restored copy) without writing to it, and any non-zero
 count is decided by the owner and recorded here. The migration itself never
 runs on production without the owner's approval (`AGENTS.md`, rule 7).
-Open question for PR #35: whether the counts can also be produced by a
-read-only command before the migration, instead of only inside it.
+The open question is settled with the approval: a **read-only command is
+required**, not optional. It produces the three counts against production or a
+restored copy without writing anything, it is runnable before the migration and
+independently of it, it opens no transaction that writes, and its output is
+what the owner decides from. Logging the counts only from inside the migration
+would mean learning them at the moment it is too late to act on them.
 
-## D-021 · 2026-11-28 · Proposed
+## D-021 · 2026-11-30 · Accepted (owner)
 
-**SC-023's scope is extended to the files its design requires.** Proposed. The
-issue named migrations, the tip collections, the immutability module, the
+**SC-023's scope is extended to the files its design requires.** Approved by
+the owner on 2026-11-30 as a narrowly scoped, one-time exception. The issue
+named migrations, the tip collections, the immutability module, the
 tests and `docs/DATABASE.md`. PR #35 also changes:
 
 - `src/payload.config.ts`: one line registering the new collection (the PR
@@ -299,3 +383,58 @@ tests and `docs/DATABASE.md`. PR #35 also changes:
 Like D-016, this is a one-time exception for PR #35 and does not lift the
 file-ownership rule. `src/payload.config.ts` and `src/payload-types.ts` stay
 shared hotspots: SC-026 will also change them and rebases after SC-023.
+
+## D-022 · 2026-11-30 · Proposed
+
+**Six rules the published record has to satisfy, beyond the correction
+model.** Drafted at the owner's request on 2026-11-30 after the PR #35 review.
+They are requirements on SC-023, not a new package. Each is enforced in the
+database, because the admin panel is one of several ways a row can change.
+
+1. **A published analysis can be cancelled, and the cancellation is
+   auditable.** Cancellation is withdrawing a claim that should not have been
+   published. It is not `VOIDED`, which is a result: a returned stake. The two
+   must never be conflated, because one is about the match and the other is
+   about us. A cancellation is a terminal state reachable only from
+   `PUBLISHED`, written together with an append-only record carrying the
+   author, the reason and the database time, in the same transaction and by
+   the same rules as a correction. The analysis stays in the public history,
+   labelled as cancelled with its reason, and it is excluded from the staked,
+   profit, hit-rate and ROI figures. It is never deleted, never hidden and
+   never silently converted into a void.
+2. **Nothing is published retrospectively.** A tip cannot move to `PUBLISHED`
+   when the earliest event it refers to has already started. The comparison
+   uses the database clock, not the application's, and the event's start is
+   read under the row lock the publication already takes. There is no in-play
+   product today; if one is ever wanted, it is a decision recorded here and a
+   visible label on the record, never a silent allowance.
+3. **Correction attribution is derived, never supplied.** The author of a
+   correction or a cancellation comes from the authenticated session and from
+   nothing else. A value sent by the caller is ignored, and a write with no
+   authenticated user is refused rather than attributed to a fallback. The
+   database records its own witness, the session role, alongside it, so a
+   write made outside the panel is visible as such. An attribution that can be
+   chosen by the writer is worse than none, because it looks like evidence.
+4. **The public history stays complete.** Every published analysis remains
+   publicly reachable for its whole life: corrected, cancelled, won or lost.
+   Nothing is removed, hidden, collapsed, paginated away or filtered out of
+   the default view, and corrections and cancellations are shown on the record
+   they belong to. Deletion and truncation stay blocked in the database.
+5. **Publication, correction, cancellation and settlement are atomic and
+   concurrency-safe.** Each is one transaction that either completes or leaves
+   nothing behind. Rows are locked in one global order so concurrent writers
+   queue instead of deadlocking, every path that touches a published record
+   takes the same locks in that same order, and the isolation level each path
+   depends on is asserted rather than assumed. Two writers acting on the same
+   record at the same time must not be able to produce a result that neither
+   of them intended.
+6. **Demonstration data never becomes part of the record.** A tip that refers
+   to fixture-marked data cannot be published, and no fixture row can reach a
+   public projection, a statistic, a feed, an export or the history. This is
+   the same criterion SC-022 and SC-024 carry (D-016) and the same one D-005
+   sets for the design preview; here it is enforced where the data lives
+   rather than where it is displayed.
+
+These rules are written as requirements, not as an implementation. Rule 1
+needs a new terminal state and rule 2 a new check, so both widen SC-023
+slightly; the owner approves or trims them before the work starts.
