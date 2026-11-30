@@ -289,16 +289,24 @@ same pattern to the rest of what the public page shows.
 6. **Every relevant public projection moves to the snapshot** and stops joining
    the live rows. A snapshot that nothing reads protects nothing, so the write
    and the projection ship together.
-7. **Additional file ownership**, beyond D-021, that this requires. Each is
-   listed so the owner approves it explicitly rather than by implication:
-   `src/lib/tips/loader.ts` and `src/lib/tips/settlement.ts`, which the status
-   file already records as shared with SC-024 and which SC-023 takes first;
-   `src/lib/tips/constants.ts` for the status transition table; and
-   `src/seed/tips.ts`, because the seed publishes with a back-dated timestamp
-   through direct SQL and would otherwise stop working the moment publication
-   integrity is enforced. Nothing beyond these four. `src/app/llms.txt/route.ts`
-   and `docs/DEPLOYMENT.md` are deliberately **not** requested: the first is a
-   handoff to SC-024, the second is the owner's deployment step.
+7. **Additional file ownership**, beyond D-021. Approved by the owner on
+   2026-11-30 as listed here and no wider: `src/lib/tips/loader.ts` and
+   `src/lib/tips/settlement.ts`, which the status file already records as
+   shared with SC-024 and which SC-023 takes first; `src/lib/tips/constants.ts`
+   for the status transition table; and `src/seed/tips.ts`, because the seed
+   publishes with a back-dated timestamp through direct SQL and would
+   otherwise stop working the moment publication integrity is enforced.
+   `src/app/llms.txt/route.ts` and `docs/DEPLOYMENT.md` are deliberately not
+   included: the first is a handoff to SC-024, the second is the owner's
+   deployment step.
+8. **Migration and script ownership, clarified before implementation.** New
+   migration files and `src/migrations/index.ts` are already D-021's. The
+   read-only diagnostic command of D-020 is one new file under `src/scripts/`,
+   owned by SC-023, touching no existing file in that directory. It is not
+   added to `package.json`: that file belongs to SC-005, which is open, so the
+   command is invoked directly and the exact invocation is written into
+   `docs/DATABASE.md`. A script entry can be added later by whoever owns
+   `package.json` then.
 
 Reason: locking froze shared rows. One published tip froze a competition's
 name for every event that will ever sit under it and a sport's name for the
@@ -380,13 +388,26 @@ can change.
   honest **because** of the deadline above: a cancellation can only happen
   before the event starts, so a cancelled analysis can never have a known
   result and cancelling can never remove a loss from the record.
-- **`VOIDED` needs the same discipline.** The review of PR #35 found that
-  `PUBLISHED → VOIDED` is today unconditioned and unrecorded, which makes it a
-  way to drop a losing analysis out of the figures without leaving a trace.
-  Adding a strict `CANCELLED` beside an unguarded `VOIDED` would change
-  nothing. So: `VOIDED` is permitted only when no leg has been decided as won
-  or lost, and it requires the same immutable audit record with actor, reason
-  and database timestamp.
+- **`VOIDED` needs the same discipline.** Approved by the owner on
+  2026-11-30. The review of PR #35 found that `PUBLISHED → VOIDED` is today
+  unconditioned and unrecorded, which makes it a way to drop a losing analysis
+  out of the figures without leaving a trace; a strict `CANCELLED` beside an
+  unguarded `VOIDED` would change nothing. So `VOIDED` is permitted only when
+  no leg has been decided as won or lost, and it requires the same immutable
+  audit record with actor, reason and database timestamp.
+- **A void needs a legitimate, auditable reason, and pending legs are not
+  one.** Undecided legs are a precondition, never a justification. The reason
+  is chosen from a defined set and is checked against observable state rather
+  than merely typed: a void because the event was postponed or called off
+  must match that event's status, and a void because the bookmaker voided the
+  market must match a leg recorded as void. A reason that nothing corroborates
+  is refused.
+- **Rescheduling never reopens cancellation.** Once the earliest event has
+  started, eligibility is closed for good. Moving a start time later cannot
+  bring it back, so the deadline is judged against the earliest of the start
+  recorded in the publication snapshot and the current start, and an event
+  that has ever been observed as started or finished closes eligibility
+  whatever its start time later says.
 
 ### 2. Publication integrity
 
@@ -400,16 +421,27 @@ can change.
   from the caller.** The single exception is a fixture database, where the seed
   legitimately publishes back-dated rows; that path is recognised by the
   fixture markers SC-022 already uses and can never apply in production.
-- The behaviour is defined for the awkward cases: a transaction that crosses
-  the kick-off while open is refused at commit-time evaluation, not waved
-  through; an event rescheduled concurrently is read under the same lock, so
-  the check cannot race it; and an event already carrying a started, finished,
-  postponed or cancelled status is refused regardless of the clock.
+- **One clock reading after locking is not enough.** A transaction can take
+  its locks before kick-off, pass the check, and then delay its commit until
+  after kick-off, so the published row becomes visible only once the result is
+  known. The defence is layered and its limits are stated rather than implied:
+  a deferred constraint trigger re-evaluates the deadline at commit; the
+  restricted runtime role carries transaction and idle-in-transaction
+  timeouts, so a session cannot simply be parked; the publication is refused
+  when the commit-time clock is further from the database-set publication time
+  than a defined tolerance; and the diagnostics list rows whose timing looks
+  implausible. What this does not cover is a role that owns the tables, which
+  can disable triggers outright. That is why the roles are separated below,
+  and it is written down rather than assumed.
+- An event rescheduled concurrently is read under the same lock, so the check
+  cannot race it; and an event already carrying a started, finished, postponed
+  or cancelled status is refused regardless of the clock.
 - Publication also requires that no leg is already decided and that
   `settled_at` is empty, so a draft cannot be settled first and published
   afterwards.
-- Regression tests cover a transaction that opens before the start and commits
-  after it, in both directions.
+- Regression tests cover a transaction that takes its locks before the start
+  and commits after it, a transaction held open past the tolerance without
+  crossing the start, and the ordinary cases either side of kick-off.
 
 ### 3. Attribution
 
@@ -443,6 +475,31 @@ can change.
 
 ### 5. Database and concurrency
 
+- **Three database roles, least privilege.** An **owner** role that owns the
+  schema and can change it; a **migration** role that runs migrations; and a
+  **restricted runtime** role that the application uses, which can read and
+  write rows but cannot create, alter or drop objects, cannot disable or
+  replace triggers, and cannot set the database-level fixture marker. Grants
+  are explicit and default privileges are set, so a table created by a later
+  migration is usable without a manual grant. The runtime role also carries
+  transaction and idle-in-transaction timeouts, which is what bounds the
+  commit-delay case in rule 2. `docs/DATABASE.md` describes the three roles
+  and what each can do; the deployment step itself is the owner's.
+- **Rollback preserves the audit trail or refuses.** Two readings, both
+  binding. A transaction that rolls back removes the change and its audit
+  record together, never the change alone. A schema rollback, a down
+  migration, refuses to run while any correction, cancellation or void record
+  exists, rather than deleting the trail and leaving the corrected results
+  behind.
+- **The fixture exception is a property of the database, not of a row.** Rule
+  6 forbids publishing fixture-marked data, while the seed legitimately
+  publishes fixture tips in a disposable database; both hold because the
+  exception is keyed on the database itself. SC-022 already marks a disposable
+  database by its name and by a database-level comment, and setting that
+  comment requires the owning role. The restricted runtime role therefore
+  cannot mint the exception, production never carries the marker, and the
+  check runs on every publication rather than once at start-up. The deployment
+  procedure asserts that the production database carries no such marker.
 - Atomicity, the append-only guarantees and one consistent lock order are
   preserved across publication, correction, cancellation, voiding and
   settlement.
@@ -467,3 +524,45 @@ can change.
 Rules 1 and 2 widen SC-023 beyond the issue as written; the owner approved
 that widening with this decision. The file ownership it needs is listed in
 D-019, point 7, and nowhere else.
+
+## D-023 · 2026-11-30 · Proposed
+
+**A temporary reviewer while Codex is unavailable.** Codex has exhausted its
+usage limit until 2026-12-04 19:53. D-017's rule, that the author of a change
+never approves it, is not up for discussion and nothing here touches it. What
+is proposed is who performs the independent review in the meantime, and what
+that review is worth.
+
+Proposed, for the owner to accept, trim or refuse:
+
+1. **The substitute is a fresh agent instance that took no part in writing the
+   change**, works from the PR and the issue rather than from the author's
+   reasoning, and records its own verdict. It is never the implementing
+   instance, and never an instance that has been given the author's working
+   notes.
+2. **A substitute review is not a weaker review.** It carries every acceptance
+   requirement of the issue and must produce **full runtime evidence**: the
+   database suite actually run with its real output, the build actually
+   completed, and the migration exercised, rather than the author's numbers
+   repeated back. A review that cannot produce the evidence reports that it
+   could not, and the verdict stays incomplete.
+3. **Security verification is not waived because Codex is away.** For the
+   security packages, SC-017, SC-018, SC-019, SC-023 and SC-026, a substitute
+   review is **preparatory**: it may find and close problems, but it does not
+   replace the Codex review, and none of those PRs merges on a substitute
+   verdict alone. They wait for Codex, or for a human reviewer the owner
+   names.
+4. For packages that are not security-relevant, a substitute review with full
+   runtime evidence may stand as the independent review, and the owner merges
+   on it.
+5. **The family limitation is recorded, not glossed over.** The implementer
+   and the substitute are both Claude-family models. That is a weaker form of
+   independence than two different vendors, which is exactly why point 3
+   exists. The private review of PR #35 raised this about itself, correctly.
+6. The arrangement **ends when Codex returns** on 2026-12-04 or when the owner
+   says so, whichever is first. It is not a precedent for ordinary weeks.
+
+Consequence if the owner refuses this: the security PRs wait until
+2026-12-04 and the queue behind them moves by roughly four days. That is a
+legitimate choice, and the honest comparison is between a slower launch and a
+thinner guarantee, not between slow and fast.
