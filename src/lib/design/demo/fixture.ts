@@ -57,7 +57,7 @@ export const DEMO_DATASET: DemoDataset = {
     {
       date: '1. 12.',
       match: 'Tým Kappa – Tým Lambda',
-      tip: 'Více než 4,5 gólu',
+      tip: 'Více než 4,5 gólu',
       odds: 1.87,
       outcome: 'PENDING',
       profit: null,
@@ -73,7 +73,7 @@ export const DEMO_DATASET: DemoDataset = {
     {
       date: '29. 11.',
       match: 'Tým Gama – Tým Delta',
-      tip: 'Méně než 2,5 gólu',
+      tip: 'Méně než 2,5 gólu',
       odds: 1.94,
       outcome: 'LOST',
       profit: -1,
@@ -89,7 +89,7 @@ export const DEMO_DATASET: DemoDataset = {
     {
       date: '26. 11.',
       match: 'Tým Éta – Tým Théta',
-      tip: 'Více než 1,5 gólu',
+      tip: 'Více než 1,5 gólu',
       odds: 1.79,
       outcome: 'WON',
       profit: 0.79,
@@ -105,7 +105,7 @@ export const DEMO_DATASET: DemoDataset = {
     {
       date: '24. 11.',
       match: 'Tým Beta – Tým Gama',
-      tip: 'Více než 2,5 gólu',
+      tip: 'Více než 2,5 gólu',
       odds: 2.02,
       outcome: 'WON',
       profit: 1.02,
@@ -127,6 +127,6 @@ export const DEMO_DATASET: DemoDataset = {
     outcome: 'WON',
     profit: 1.24,
     analysis:
-      'Ukázkový rozbor s vymyšlenými údaji. Oba týmy skórovaly v sedmi z posledních osmi zápasů a kurz 2,24 odpovídá pravděpodobnosti 45 %, ukázkový odhad je 52 %.',
+      'Ukázkový rozbor s vymyšlenými údaji. Oba týmy skórovaly v sedmi z posledních osmi zápasů a kurz 2,24 odpovídá pravděpodobnosti 45 %, ukázkový odhad je 52 %.',
   },
 }

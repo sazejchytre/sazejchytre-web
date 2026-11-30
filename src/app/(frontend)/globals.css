@@ -55,14 +55,14 @@
   --surface: #FFFFFF;
   --raised: #EEF1EC;
   --border: #DCE1DD;
-  --input: #8A938D;
+  --input: #88918B;
   --ink: #101412;
   --muted: #5B635E;
   --accent: #0F7A4D;
   --onaccent: #FFFFFF;
   --win: #14733F;
   --loss: #B42318;
-  --pend: #8A5F00;
+  --pend: #865C00;
   --void: #5B635E;
   --winbg: rgba(20,115,63,0.10);
   --lossbg: rgba(180,35,24,0.08);

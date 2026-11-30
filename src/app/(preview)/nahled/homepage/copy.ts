@@ -171,7 +171,7 @@ export const COPY = {
      * owner rather than corrected.
      */
     profit: (value: string) => `${value} j.`,
-    note: 'Zdarma zobrazeno s odstupem 24 hodin od zveřejnění. Výsledek je veřejný vždy.',
+    note: 'Zdarma zobrazeno s odstupem 24 hodin od zveřejnění. Výsledek je veřejný vždy.',
     analysis: 'Celá analýza',
   },
 

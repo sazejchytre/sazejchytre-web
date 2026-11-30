@@ -11,8 +11,9 @@
  * the design draws reaches WCAG AA in both themes.
  *
  * The values are approved. If a pair does not reach AA, the colour is NOT
- * changed here: the measurement is pinned in `CONTRAST_FINDINGS` and
- * reported to the owner.
+ * changed here on our own: the measurement is pinned in `CONTRAST_FINDINGS`
+ * and reported to the owner. The two that were pinned have been fixed with
+ * the owner's approval, see `APPROVED_TOKEN_ADJUSTMENTS`.
  *
  * ──────────────────────────────────────────────────────────────────────────
  * NAMES
@@ -50,14 +51,14 @@ export const PALETTE = {
     surface: '#FFFFFF',
     raised: '#EEF1EC',
     border: '#DCE1DD',
-    input: '#8A938D',
+    input: '#88918B',
     ink: '#101412',
     muted: '#5B635E',
     accent: '#0F7A4D',
     onaccent: '#FFFFFF',
     win: '#14733F',
     loss: '#B42318',
-    pend: '#8A5F00',
+    pend: '#865C00',
     void: '#5B635E',
     ctabg: '#0E1512',
     ctaink: '#F2F4F1',
@@ -227,25 +228,28 @@ export type ContrastFinding = {
   note: string
 }
 
-export const CONTRAST_FINDINGS: readonly ContrastFinding[] = [
-  {
-    theme: 'light',
-    level: 'non-text',
-    fg: 'input',
-    bg: 'bg',
-    measured: 2.94,
-    note: 'control outline (theme toggle, hamburger, secondary buttons, 18+ badge) on the page background; each control is also identified by its text or icon in --ink',
-  },
-  {
-    theme: 'light',
-    level: 'normal',
-    fg: 'pend',
-    bg: 'raised',
-    tint: 'pendbg',
-    measured: 4.34,
-    note: 'the pending badge while its desktop table row is hovered (row hover background --raised, handoff 6.14); 4.92 at rest',
-  },
-]
+export const CONTRAST_FINDINGS: readonly ContrastFinding[] = []
+
+/**
+ * Two light-theme values moved from the DESIGN.md table by the smallest step
+ * that reaches WCAG AA, approved by the owner on 2026-11-30 (the findings
+ * this branch first pinned). No other token moved and nothing was redrawn.
+ *
+ * - `input` `#8A938D` to `#88918B`: the control outline on `--bg` measured
+ *   2.94:1, now 3.02:1 (3.25:1 on `--surface`), against the 3:1 the
+ *   non-text rule asks for.
+ * - `pend` `#8A5F00` to `#865C00`: the pending badge on its tint over the
+ *   hovered table row (`--raised`) measured 4.34:1, now 4.56:1, against 4.5:1.
+ *   The tint `pendbg` keeps its approved value.
+ *
+ * `docs/DESIGN.md` still lists `designValue`. The documentation owner updates
+ * it; until then the table test accepts exactly this pair, and fails the
+ * moment the table carries the new value, so the entry cannot go stale.
+ */
+export const APPROVED_TOKEN_ADJUSTMENTS = [
+  { theme: 'light', token: 'input', designValue: '#8A938D', value: '#88918B' },
+  { theme: 'light', token: 'pend', designValue: '#8A5F00', value: '#865C00' },
+] as const
 
 /* -------------------------------------------------------------------------- */
 /* Older utility names, kept working                                          */

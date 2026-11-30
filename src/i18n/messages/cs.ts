@@ -66,7 +66,7 @@ export const cs = {
     serviceStatement:
       'Informační a analytická služba o sportu. Nepřijímáme sázky a neprovozujeme hazardní hru.',
     ageMarker: '18+',
-    ageMarkerLong: 'Obsah je určen osobám od 18 let.',
+    ageMarkerLong: 'Obsah je určen osobám od 18 let.',
     helpline: {
       name: 'Národní linka pro odvykání',
       phone: '800 350 000',
@@ -113,10 +113,10 @@ export const cs = {
       newsletterHeading: 'Novinky',
     },
     result: {
-      won: 'Vyhráno',
-      lost: 'Prohráno',
-      void: 'Zrušeno',
-      pending: 'Čeká na výsledek',
+      won: 'Výhra',
+      lost: 'Prohra',
+      void: 'Vráceno',
+      pending: 'Čeká',
     },
     /** Column and figure labels. Reused by the table and the cards. */
     metrics: {
@@ -132,11 +132,11 @@ export const cs = {
        * reader doing the arithmetic by hand needs to meet this sentence
        * before they conclude the ROI is wrong.
        */
-      stakedNote: 'Bez zrušených tipů — sázka se u nich vrátila.',
+      stakedNote: 'Bez vrácených tipů, sázka se u nich vrátila.',
       settled: 'Vyhodnocených tipů',
       won: 'Vyhraných',
       lost: 'Prohraných',
-      void: 'Zrušených',
+      void: 'Vrácených',
       averageOdds: 'Průměrný kurz',
       sampleSize: 'Velikost vzorku',
       units: 'jednotek',
@@ -168,7 +168,7 @@ export const cs = {
       heading: 'Včerejší tip zdarma',
       /** Honest about the delay. The tip is real, just late. */
       delayNotice:
-        'Tento tip zveřejňujeme se zpožděním 24 hodin. Předplatitelé ho měli před výkopem.',
+        'Tento tip zveřejňujeme se zpožděním 24 hodin. Předplatitelé ho měli před výkopem.',
       none: 'Včera jsme žádný tip nezveřejnili.',
       cta: 'Celá analýza',
     },
@@ -257,9 +257,9 @@ export const cs = {
       body: 'ROI = zisk ÷ vsazeno. Zisk i sázky vedeme v jednotkách, ne v korunách, aby čísla nezávisela na velikosti vašeho banku.',
       /** TASK 0: the void rule, stated in plain words. */
       voidRule:
-        'Zrušené tipy (void) do ROI nevstupují vůbec — ani do zisku, ani do vsazené částky. Sázka se u nich vrací, takže nebyla v riziku. V historii zůstávají vidět a mají vlastní počet.',
+        'Vrácené tipy (void) do ROI nevstupují vůbec, ani do zisku, ani do vsazené částky. Sázka se u nich vrací, takže nebyla v riziku. V historii zůstávají vidět a mají vlastní počet.',
       voidLegNote:
-        'Zrušená část složeného tipu je něco jiného: takový tip se vyhodnotil, peníze v riziku byly, a do ROI se počítá celý.',
+        'Vrácená část složeného tipu je něco jiného: takový tip se vyhodnotil, peníze v riziku byly, a do ROI se počítá celý.',
       rounding:
         'Zaokrouhlujeme jednou, na konci, od nuly. Mezivýsledky vedeme v celých číslech, aby se stejná historie vždy spočítala stejně.',
       cta: 'Celá metodika',
@@ -268,9 +268,9 @@ export const cs = {
 
   tip: {
     metaDescriptionDelayed:
-      'Archivní analýza zápasu, zveřejněná se zpožděním 24 hodin.',
+      'Archivní analýza zápasu, zveřejněná se zpožděním 24 hodin.',
     delayedBanner:
-      'Archivní tip. Zveřejněno se zpožděním 24 hodin po výkopu — předplatitelé ho měli včas.',
+      'Archivní tip. Zveřejněno se zpožděním 24 hodin po výkopu — předplatitelé ho měli včas.',
     lockedBanner: 'Tento tip je pro předplatitele.',
     publishedAt: 'Zveřejněno',
     kickoff: 'Výkop',

@@ -11,13 +11,13 @@
  * A value changed in one place and not the others is a failing test.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * CONTRAST IS MEASURED IN BOTH THEMES, AND FAILURES ARE PINNED, NOT FIXED
+ * CONTRAST IS MEASURED IN BOTH THEMES, AND FAILURES ARE PINNED
  *
  * Every text token on every surface, every result badge on its tint over
  * the surfaces it sits on, every filled pair, the focus outline, the control
- * outline. The colours are approved, so a pair below its threshold is not
- * recoloured: it is listed in `CONTRAST_FINDINGS` with its measurement and
- * reported to the owner. This file fails if a finding stops measuring what
+ * outline. A pair below its threshold is listed in `CONTRAST_FINDINGS` with
+ * its measurement and reported to the owner; the list is empty now that the
+ * two earlier ones were fixed (`APPROVED_TOKEN_ADJUSTMENTS`). This file fails if a finding stops measuring what
  * is written, or if a failing placement is missing from the list.
  */
 import { describe, it } from 'node:test'
@@ -40,6 +40,7 @@ import {
   BADGE_PAIRS,
   BADGE_SURFACES,
   CONSTANTS,
+  APPROVED_TOKEN_ADJUSTMENTS,
   CONTRAST_FINDINGS,
   DESIGN_TABLE_TOKENS,
   EFFECTS,
@@ -175,8 +176,32 @@ describe('tokens.ts is the DESIGN.md token table', () => {
           (PALETTE[theme] as Record<string, string>)[row.name] ??
           (EFFECTS[theme] as Record<string, string>)[row.name]
 
-        assert.equal(value, row[theme], `${theme} ${row.name}`)
+        const adjusted = APPROVED_TOKEN_ADJUSTMENTS.some(
+          (entry) =>
+            entry.theme === theme &&
+            entry.token === row.name &&
+            entry.designValue === row[theme] &&
+            entry.value === value,
+        )
+
+        assert.ok(
+          value === row[theme] || adjusted,
+          `${theme} ${row.name}: ${String(value)} vs table ${String(row[theme])}`,
+        )
       }
+    })
+  }
+
+  for (const entry of APPROVED_TOKEN_ADJUSTMENTS) {
+    it(`${entry.theme} ${entry.token}: the adjustment entry is removed once the table carries it`, () => {
+      const row = rows.find((candidate) => candidate.name === entry.token)
+
+      assert.ok(row)
+      assert.equal(
+        row[entry.theme],
+        entry.designValue,
+        'DESIGN.md now carries the new value: delete this adjustment entry',
+      )
     })
   }
 
@@ -500,10 +525,6 @@ describe('non-text: focus outline and control outline', () => {
 })
 
 describe('the pinned findings still measure what is written', () => {
-  it('has findings, or this block is vacuous', () => {
-    assert.ok(CONTRAST_FINDINGS.length > 0)
-  })
-
   for (const finding of CONTRAST_FINDINGS) {
     const where = finding.tint
       ? `${finding.tint} over ${finding.bg}`

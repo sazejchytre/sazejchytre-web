@@ -6,9 +6,8 @@
  *
  * The field is `--surface` with a 1px `--input` outline and radius 10, the
  * artifact's control outline. In the light theme `--input` measures under
- * 3:1 against `--bg` (and against `--raised` in both themes); the page
- * placement is pinned in `CONTRAST_FINDINGS` (tokens.ts) and reported to the
- * owner rather than changed, because the colours are approved. A field is
+ * 3:1 against `--raised` in both themes (the page and card placements, `--bg`
+ * and `--surface`, reach 3:1 after the approved adjustment in tokens.ts). A field is
  * never identified by its outline alone: it always has a visible label.
  *
  * ──────────────────────────────────────────────────────────────────────────

@@ -11,6 +11,7 @@
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
 import { chartGeometry, DESKTOP_CHART, MOBILE_CHART } from './chart.ts'
 import { COPY } from './copy.ts'
@@ -223,4 +224,24 @@ describe('the copy', () => {
       'Kontakt',
     ])
   })
+})
+
+describe('a number never wraps away from its unit', () => {
+  const sources = [
+    'src/app/(preview)/nahled/homepage/copy.ts',
+    'src/lib/design/demo/fixture.ts',
+    'src/i18n/messages/cs.ts',
+  ]
+  const unit = /\d (?=%|hodin|gól|kB|min|dn[ií]|měs|let\b|Kč|CZK|j\.)/
+
+  for (const file of sources) {
+    it(`${file}: a figure and its unit are joined by a non-breaking space`, () => {
+      const text = readFileSync(file, 'utf8')
+        .split('\n')
+        .filter((line) => !/^\s*(\*|\/\*|\/\/)/.test(line))
+        .join('\n')
+
+      assert.doesNotMatch(text, unit)
+    })
+  }
 })
