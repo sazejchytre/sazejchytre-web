@@ -409,6 +409,9 @@ can change.
   recorded in the publication snapshot and the current start, and an event
   that has ever been observed as started or finished closes eligibility
   whatever its start time later says.
+- **Refined by D-025:** a cancellation is now a request from the application
+  that an independent database observer accepts or rejects; the deadline is
+  proven by that observation, not by the requesting transaction.
 
 ### 2. Publication integrity
 
@@ -434,6 +437,9 @@ can change.
   implausible. What this does not cover is a role that owns the tables, which
   can disable triggers outright. That is why the roles are separated below,
   and it is written down rather than assumed.
+- **Superseded as the guarantee by D-025.** These layers stay as the first
+  line on the honest path. Whether a publication beat the deadline is decided
+  by the independent observer of D-025.
 - An event rescheduled concurrently is read under the same lock, so the check
   cannot race it; and an event already carrying a started, finished, postponed
   or cancelled status is refused regardless of the clock.
@@ -579,3 +585,271 @@ Accepted by the owner on 2026-11-30 as proposed, without trimming:
 Cost accepted with this decision: the security PRs still wait for Codex or a
 named human reviewer, so the substitute shortens preparation, not the wait for
 the merge-grade review.
+
+## D-025 · 2026-11-30 · Accepted (owner)
+
+**Publication and cancellation deadlines are proven by an independent
+database observer, not by the transaction that publishes.** Approved by the
+owner on 2026-11-30 with the owner decisions and binding clarifications below.
+It refines D-022 rules 1, 2 and 5 and keeps every other requirement of SC-022,
+SC-023 and SC-024 as it is.
+
+Reason: PostgreSQL does not expose a transaction's commit time inside that
+transaction. Any check the transaction makes runs before a commit that the
+client decides on. So a time written inside the transaction is a lower bound
+on the commit, never an upper bound. `track_commit_timestamp` is not available
+on Neon. A `SECURITY DEFINER` routine cannot control transactions and runs
+inside its caller's transaction. The proof therefore has to come from a party
+that sees the row only after it has been committed.
+
+### 1. Owner decisions
+
+1. **The primary observer is `pg_cron` on Neon.**
+2. **Scale to zero is disabled on the production compute.** On Neon this
+   needs a paid plan. Nothing is purchased or activated by this decision. Until
+   the owner does it, it is an open launch prerequisite.
+3. **A late postponement does not move the deadline.** A postponement observed
+   less than 60 minutes before the original kick-off leaves that original
+   kick-off as the deadline (section 4).
+4. **Returned tips are counted once.** A tip in state `VOIDED` and a settled
+   tip with result `VOID` both count as returned (Czech "Vráceno", D-024). No
+   tip is ever both. Each metric is defined in section 7.
+5. **Production is recovered by Neon branching, instant restore or a verified
+   backup, never by a destructive migration rollback** (section 9).
+6. **The stricter `VOIDED` rule is approved.** Every leg must be void, or must
+   belong to an event that is postponed or cancelled.
+
+### 2. Evidence
+
+The observer is a database function. It is run only by the scheduled job,
+under the observer role, in its own short transaction. It records:
+
+- **Observer runs.** One row per completed run. `scan_started_at` is the
+  statement start time of the scan, and a row that scan did not see was
+  committed later. The run rows are the heartbeat.
+- **Observations.** One per subject: a publication, a cancellation request or
+  an event schedule or status change.
+  - `observed_at` is `clock_timestamp()` evaluated in the statement that first
+    read the committed subject. It is later than the subject's commit.
+  - `not_before` is the `scan_started_at` of the latest completed run before
+    that one. It did not see the subject, so the subject committed after it.
+- **Confirmation.** For a publication, a later run records `confirmed_at`, the
+  same kind of upper bound for the commit of the observation itself.
+
+Both evidence tables are append-only. The only exception is the single
+recording of `confirmed_at` and of the verdict, which the observer function
+makes once. Their timestamps and the observer identity are set by the database
+and never accepted from a caller. They are kept with restricting foreign keys
+and survive dump, restore and branching like any other row.
+
+### 3. Observation is not availability
+
+Two different moments, and neither is claimed for the other:
+
+- **`observed_at`** is evidence about the commit of the record.
+- **Customer availability** begins when the observation commits. No surface
+  shows a tip before that. `confirmed_at` is the upper bound of that moment.
+  It is shown publicly as the publication time, and the 24-hour delay for free
+  content counts from it, so subscribers' lead is never overstated.
+- Surfaces that show tips to subscribers are not served from a cache older
+  than the observation. That requirement belongs to SC-024.
+
+### 4. Deadline
+
+The deadline of a tip is the earliest of the deadlines of its events. The
+deadline of an event, evaluated by the observer, is the earliest of:
+
+- its start in the publication snapshot;
+- its current start;
+- every start it ever had in its schedule history, except an original start
+  replaced by a postponement observed at least 60 minutes before that original
+  start;
+- the recorded time of any change of its status to started or finished.
+
+Every change of an event's start time or status is kept in an append-only
+**event history**, written by the database, attributed and observed. It is
+shown publicly with any tipped event. **Event times are supplied by the
+operator. They are not independent proof of the actual kick-off.** The system
+guarantees that they cannot change without a trace, not that they are true.
+
+A verdict, once recorded, is final. A later reschedule, a later status change
+or a later correction of a start time never re-evaluates it. A finished event
+cannot move to postponed or cancelled. A change to postponed or cancelled after
+an event's deadline is allowed only with a recorded reason, and is disclosed
+with every tip it affects.
+
+### 5. Verdicts
+
+For a publication with deadline `D`:
+
+- **`VALID`:** observed before `D`, and its observation confirmed before `D`.
+  The tip was available to customers before the deadline.
+- **`LATE`:** not shown to have been available before `D`, while the observer
+  ran without a gap larger than the tolerance around `D`. It is stored with one
+  of two findings:
+  - "commit after the deadline proven", when a completed run that began at or
+    after `D` did not see the record;
+  - "not determined", otherwise.
+
+  Only the first may be described as published after the start.
+
+- **`OBSERVER_GAP`:** not shown to have been available before `D`, and the
+  observer had a gap larger than the tolerance in the period that decides it.
+  **A gap proves nothing about when the original transaction committed** and is
+  never described as lateness.
+- **`PRE_VERIFICATION`:** published before this decision's migration. It is
+  recorded by the migration, carries no claim about time and is never
+  presented as verified.
+
+A record not yet observed is pending and invisible. A record observed at or
+after its deadline never becomes available as a tip. A record that was
+available but whose confirmation came at or after `D` stays in the history
+with its verdict.
+
+### 6. Cancellation, contention and settlement
+
+- **The application only requests a cancellation.** It writes an attributed,
+  append-only request with a reason. The tip stays published.
+- **The observer accepts the request** if it observed it before the deadline,
+  no leg is decided and the tip is not settled. Otherwise it rejects it.
+- **The decision is fixed by the observation. Applying it comes afterwards:**
+  - the observer moves the tip to `CANCELLED` when it can take the row lock,
+    skipping a locked row and retrying on the next run;
+  - lock contention delays the change of status and never the verdict;
+  - the application can never set `CANCELLED` directly.
+- **Settlement waits** while a cancellation request is unobserved, or accepted
+  and not yet applied. Once a request is rejected, the tip settles normally.
+- **A slow or delayed observer only makes the evidence later**, so it can turn
+  a record from valid to unverified but never the reverse. The observer
+  function carries its own statement and lock timeouts. It never waits on a
+  lock the application holds. It does not depend on a lock the application can
+  take.
+
+### 7. Metrics
+
+All performance figures are computed over **`VALID` tips only**. Within them:
+`W` won, `L` lost, `R` returned (status `VOIDED`, or settled with result
+`VOID`; disjoint by construction), `P` pending.
+
+| Figure             | Definition                                                                                                |
+| ------------------ | --------------------------------------------------------------------------------------------------------- |
+| Tips               | W + L + R. Pending tips are not counted.                                                                  |
+| Wins, losses       | W, L.                                                                                                     |
+| Returned           | R, counted once per tip.                                                                                  |
+| Decided            | W + L.                                                                                                    |
+| Hit rate           | W / (W + L).                                                                                              |
+| Staked             | The sum of stakes over W and L. R is excluded because its stake came back.                                |
+| Profit             | The sum over W of stake × (settlement odds − 1), minus the sum of stakes over L. R contributes 0.         |
+| ROI                | Profit / staked.                                                                                          |
+| Average odds       | The mean settlement odds over W and L.                                                                    |
+| Drawdown           | The largest fall from a running peak of cumulative profit, over W, L and R in settlement order. R adds 0. |
+| Longest losing run | The most consecutive L in that order. R neither extends nor breaks a run.                                 |
+
+An accumulator with some void legs settles as won or lost at its adjusted odds
+and counts in full.
+
+Separate counts are published next to the figures: cancelled (an accepted
+cancellation of a `VALID` tip), `LATE`, `OBSERVER_GAP`, `PRE_VERIFICATION`, and
+pending. **No unverified record enters any performance figure.**
+
+Non-valid records stay **publicly auditable**. Their history entry shows:
+
+- the event and its schedule history;
+- the verdict and its evidence times;
+- the attributed administrator's display identity;
+- once the deadline has passed, the claim (selection and odds).
+
+**They never show the analysis body or any premium-only field.**
+
+### 8. Privileges
+
+- **The runtime role cannot:**
+  - write, change or delete observations or observer runs, the heartbeat
+    included;
+  - execute the observer function;
+  - become or be granted the observer role;
+  - use the `pg_cron` schema to see, schedule, alter or remove jobs.
+- **Observation in the same transaction is refused.** The observer function
+  refuses to observe a row written by its own transaction.
+- **No observer credential is in the application's environment.**
+- **What stays outside the boundary:** the owner and migration roles can
+  bypass all of this, as today.
+- **The trust boundary is:**
+  - trusted: the database clock and engine, the owner, migration and observer
+    roles, the job definition and the deployment step;
+  - not trusted for timing: the runtime role, the application, administrator
+    sessions and any client.
+
+### 9. Monitoring and recovery
+
+- **Monitoring.** A read-only health check reports:
+  - a stale heartbeat (older than 60 seconds);
+  - failed or missing job runs;
+  - publications or cancellation requests left unobserved, confirmations left
+    unrecorded, and accepted cancellations left unapplied, beyond two observer
+    intervals.
+
+  Each condition has its own exit code and a runbook entry. The owner's
+  deployment step turns a failure into an alert, without a new paid service.
+
+- **Fail closed.** Publication and cancellation requests are refused while the
+  heartbeat is stale, and within the publication margin before the deadline.
+  - The margin is 2 minutes with the 15-second schedule, 3 minutes with a
+    one-minute schedule.
+  - It is never shorter than twice the observer interval plus its run timeout,
+    plus 30 seconds.
+  - The production values are fixed and asserted by the diagnostics.
+  - A disposable fixture database may use short values for tests.
+- **Recovery never silently removes published records.**
+  - Before a restore, the application is stopped.
+  - After it, writes stay frozen until reconciliation is complete.
+  - The pre-restore state is kept: Neon creates a backup branch on restore,
+    and it is not deleted before sign-off.
+  - A read-only comparison lists every published record and every piece of
+    evidence present before and missing after: tips, legs, audit events,
+    corrections, observations, observer runs and event history.
+  - Every missing item is re-applied verbatim by the owner, with its original
+    identifiers, times and verdicts. Each re-application is logged in an
+    append-only restoration log.
+  - The public history carries a notice of the restore and of the number of
+    records re-applied.
+  - **Accounts** are re-applied from the backup branch, and their sessions are
+    invalidated.
+  - **Subscriptions and payments** are reconciled against Stripe by replaying
+    its events from the restore point, idempotently by event id, and against
+    the backup branch.
+  - **Invoices** are reconciled against Fakturoid by external id. A number is
+    never issued twice.
+  - The billing part is its own task, outside SC-023.
+
+### 10. Verification before launch
+
+- **On a Neon staging branch, never production:**
+  - `pg_cron` enabled through `cron.database_name`;
+  - the job scheduled under the observer role and actually running every
+    15 seconds;
+  - role isolation demonstrated, including the runtime role's lack of access
+    to jobs;
+  - fail-closed behaviour shown by stopping the job and after a compute
+    suspend and resume;
+  - the alert path shown working;
+  - a restore rehearsed end to end.
+- **Always-on behaviour** is verified when the production plan allows it.
+- **On PostgreSQL 16 and 17,** the full database suite, including the hold
+  scenarios for publication and cancellation, which run with short fixture
+  settings and explicit observer runs.
+- **Authenticated HTTP REST attribution** with a real session. The variant
+  that requires multi-factor authentication is added to SC-026's acceptance
+  when that exists, and is not claimed before.
+
+### 11. Scope
+
+- The work stays in PR #35 under SC-023's existing ownership (D-019 points 7
+  and 8, D-021). The new tables are SQL-only, and no new ownership exception
+  is needed.
+- **SC-024** routes every public and subscriber read through the gated
+  projection, with a static test, renders the verdicts and the history, and
+  keeps its fixture-exclusion criterion.
+- **Outside SC-023:**
+  - the billing reconciliation after a restore is a separate task;
+  - the Neon configuration and the deployment step are the owner's.
