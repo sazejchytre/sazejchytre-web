@@ -206,5 +206,13 @@
     "agent": "Codex",
     "phase": "B",
     "deps": ["SC-010"]
+  },
+  {
+    "id": "SC-027",
+    "title": "Recovery reconciliation of accounts and billing (D-025)",
+    "prio": "P1",
+    "agent": "Claude Code",
+    "phase": "A",
+    "deps": ["SC-023", "SC-019", "SC-026", "SC-016"]
   }
 ]
