@@ -7,8 +7,8 @@ The state of each individual task lives in GitHub Issues
 primary source. Details of unfixed security findings are never written here
 (see `docs/SECURITY.md`, "Disclosure").
 
-Last updated: 2026-11-27 (evening, after PR #18) by the project-management agent (Claude).
-Integration branch: `rebuild/v2` @ `b12cbe1`. Baseline commit: `main` @ `466c542` (2026-11-06, "perf(fonts): outlined marks,
+Last updated: 2026-11-30 (morning, after the owner approved D-005) by the project-management agent (Claude).
+Integration branch: `rebuild/v2` @ `cd904b4`. Baseline commit: `main` @ `466c542` (2026-11-06, "perf(fonts): outlined marks,
 variable Inter, and a smaller preload set").
 
 Every result below was produced by running the command on 2026-11-27 in a
@@ -51,6 +51,88 @@ check: the rich-text editor in the administration panel was loaded and saved
 in a browser, with the reload, the database row and the formatting verified,
 and the database suite passed 121 of 121. Every SC-003 acceptance criterion is
 met.
+
+## Sprint 2 status, 2026-11-30 (morning)
+
+State taken from GitHub on 2026-11-30 morning. Task state itself stays in the
+issues. Every PR below is green in GitHub Actions; the Vercel status on each
+is the old preview deployment and does not belong to repository CI.
+
+| Package      | State                                                                                                                                                                                                                                                                                                                                                             |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SC-022 (#27) | **Partly complete.** PR #32 merged as `d356c72`. Issue stays open until SC-024 (#29) verifies its fixture-exclusion criterion (D-016).                                                                                                                                                                                                                            |
+| SC-017 (#22) | PR #20 head is `a4aece9`. Two reviews on 2026-11-29 ended in **changes requested**, both against `52f97db`, not against the current head. The author has pushed since, so **no reviewer has seen `a4aece9`**. Not approved. Details of the findings stay with the owner. Staging and production verification are open.                                            |
+| SC-019 (#24) | PR #33 head is `32a8298`. The review on 2026-11-29 at 19:28 UTC ended in **changes requested** against `e9638d8`, not against the current head. The author has pushed since, so **no reviewer has seen `32a8298`**. Not approved. This also settles the earlier ambiguity about the interrupted session.                                                          |
+| SC-023 (#28) | PR #35 at `50f1bdd` (Claude Code), CI green, database suite 158 of 158 reported by the author. A **private orchestrator review has already raised blocking findings**; they stay with the owner and are not written here. **No formal GitHub review has been submitted.** Not approved. Design points are proposed as D-018 to D-021 and are not approved either. |
+| SC-005 (#5)  | **D-005 approved by the owner on 2026-11-30**: the published V3 artifact is the binding visual direction and the overnight prototype is rejected as a reference. PR #21 is open with two superseded proposals and is reworked to reproduce the artifact. The detailed handoff is private and stays out of this repository.                                        |
+| SC-018 (#23) | not started. Must follow the merge of PR #20 (shared `src/lib/env.ts`).                                                                                                                                                                                                                                                                                           |
+| SC-024 (#29) | not started. Starts after PR #35 is merged. Carries the fixture-exclusion criterion.                                                                                                                                                                                                                                                                              |
+| SC-026 (#31) | not started. Waits on PR #20, SC-018 and PR #33.                                                                                                                                                                                                                                                                                                                  |
+| SC-006 (#6)  | not started. Holds every homepage change beyond the SC-005 preview route. Depends on SC-005.                                                                                                                                                                                                                                                                      |
+
+**No security PR is currently approved for merge.** PR #20, PR #33 and PR #35
+each have open findings or a head no reviewer has seen, so none of them is
+ready for the owner.
+
+The public launch target of 2026-11-30 is today and is **not met**. The site
+stays private under D-012. Open blockers: corrections and reviews on PR #20
+and PR #33, the first review of PR #35, owner decisions D-018 to D-021,
+SC-018, SC-024, SC-026, SC-015 (operator details, which also unblock the
+footer), SC-009 and SC-016.
+
+Agents:
+
+| Agent       | Now                                                        | Next                                                                                                                        |
+| ----------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | corrections on PR #20 and PR #33 after the review findings | SC-005 rework to the approved artifact; then SC-018 (after PR #20), SC-024 (after PR #35), SC-026 (after SC-018 and PR #33) |
+| Codex       | review queue below                                         | re-reviews of PR #20 and PR #33, first review of PR #35                                                                     |
+| Cowork (PM) | docs PR for D-005 and this update                          | review briefs, issue sync, status                                                                                           |
+| Owner       | merges, D-018 to D-021                                     | SC-015 operator details, SC-016                                                                                             |
+
+### Review queue and order of work
+
+Codex is the only independent reviewer, and Claude Code authored PRs #20, #33
+and #35, so every one of them waits on Codex. The queue is ordered by what
+each merge unlocks and by how little each review costs.
+
+1. **PR #20, review of the unreviewed delta** `52f97db..a4aece9`, with every
+   open finding from the two 2026-11-29 rounds checked against it. Smallest
+   review. Its merge unlocks SC-018, and through it SC-026.
+2. **PR #35 (SC-023), formal review.** The largest: migrations, triggers and
+   the concurrency tests. The private orchestrator findings go to the reviewer
+   as the starting point rather than being rediscovered. Its merge unlocks
+   SC-024, the other launch chain, and needs D-018 to D-021 decided first.
+3. **PR #33, review of the unreviewed delta** `e9638d8..32a8298`, against the
+   findings of the 2026-11-29 round. SC-026 does not start before SC-018 is
+   done, so this can wait without delaying it.
+4. **PR #21 (SC-005)**, once the rework against the approved artifact is
+   pushed. The visual comparison is the owner's call, not the reviewer's; the
+   review covers code, tests and the preview-route isolation.
+5. Later reviews: SC-018, SC-024, SC-026, in that order of arrival.
+
+Work that needs no Codex review, so nothing waits on it:
+
+- Claude Code: the SC-005 rework on PR #21 against the approved artifact,
+  which no other open branch overlaps.
+- Claude Code, read-only: the SC-026 design note (step 0 of the assignment),
+  an inventory of every public output and statistic query for SC-024, and a
+  design note for SC-018. None of them touches a file another branch owns.
+- Claude Code, after each verdict: corrections on the same branch.
+- Cowork: one review brief per PR (scope, acceptance criteria, what is already
+  verified, exact commands), so Codex spends its budget on judgement, not on
+  rediscovering context.
+- Owner: D-018 to D-021, SC-015 operator details and SC-016. D-005 is decided.
+
+Rules that keep Codex's budget from being wasted:
+
+- One review session per PR, no restarts from scratch.
+- Codex posts a short checkpoint on the PR after each group of findings, so a
+  usage limit never discards finished work.
+- New PRs wait for the queue unless they unblock something above. SC-018 and
+  SC-024 run in parallel worktrees only when Claude Code has the capacity,
+  because their file sets do not overlap.
+- If the limit lasts longer than the owner can wait, who else may review is an
+  owner decision, not an agent's.
 
 ## Check results on `main`
 
@@ -107,12 +189,12 @@ worth removing (see SC-005).
 | 7   | Stripe adapter, price sync and invoice issuing have **never run against Stripe** (README, Known gaps)                                                                                                                            | P1 (paid launch) | SC-010               |
 | 8   | No Dockerfile, no compose, no VPS deploy; `vercel.json` holds the two cron schedules                                                                                                                                             | P0               | SC-009               |
 | 9   | DB integration tests are not in CI and are documented as running "against Neon"                                                                                                                                                  | P1               | SC-011               |
-| 10  | Operational safeguards around fixture and test data (details tracked privately)                                                                                                                                                  | P1               | SC-022               |
+| 10  | Operational safeguards around fixture and test data (details tracked privately). **Partly fixed, PR #32 merged; the public-output part is SC-024's**                                                                             | P1               | SC-022, SC-024       |
 | 11  | No Content-Security-Policy (README, Known gaps)                                                                                                                                                                                  | P2               | SC-012               |
 | 12  | README describes "step 1, foundation only" and "Vercel Pro"                                                                                                                                                                      | P2               | SC-002 (done in #17) |
 | 13  | ~~`env.ts` comment contradicted `env.public.ts`~~ **fixed, merged in #18**                                                                                                                                                       | P3               | SC-003 done          |
 | 14  | `R2_DOCUMENTS_BUCKET` documented as not created yet; unverified                                                                                                                                                                  | P1 (paid launch) | SC-016               |
-| 15  | Fonts are Inter + Barlow via `next/font/google`; target design uses Geist                                                                                                                                                        | P2               | SC-005               |
+| 15  | Fonts are Inter + Barlow via `next/font/google`; the approved design uses self-hosted Archivo, Geist and Geist Mono                                                                                                              | P2               | SC-005               |
 | 16  | The customer-account surface (registration, sign-in, 2FA, account pages, `/auth/*`) has no single enforced off switch, so a launch without accounts cannot be proven account-free                                                | P0               | SC-017               |
 | 17  | Customer authentication needs hardening before registration opens (details tracked privately)                                                                                                                                    | P0               | SC-021               |
 | 18  | First-administrator setup and administration access control (details tracked privately)                                                                                                                                          | P0               | SC-019               |
@@ -149,7 +231,11 @@ was changed on the server. See `docs/DEPLOYMENT.md` and D-004.
 | `rebuild/v2`                                          | integration branch, all PRs target it                 |
 | `docs/sc-002-project-docs`                            | documentation PR #17, squash-merged into `rebuild/v2` |
 | `fix/sc-003-ci-build-audit`                           | PR #18, squash-merged into `rebuild/v2` as `b12cbe1`  |
-| `docs/sc-002-corrections`                             | this documentation PR                                 |
+| `docs/sc-002-corrections`                             | PR #19, squash-merged into `rebuild/v2` as `6c87f3e`  |
+| `fix/sc-022-fixture-isolation`                        | PR #32, squash-merged into `rebuild/v2` as `d356c72`  |
+| `docs/d-015-admin-mfa`                                | PR #34, squash-merged as `cd904b4`                    |
+| `fix/sc-023-record-immutability`                      | PR #35, open                                          |
+| `docs/sc-023-status-and-decisions`                    | this documentation PR                                 |
 | older `feat/*`, `fix/*`, `chore/*`, `legacy-supabase` | kept, not deleted                                     |
 
 ## Coordination (maintained by Cowork)
@@ -158,10 +244,13 @@ Which open branch owns which files, so parallel agents never edit the same
 file. Each agent also lists its owned files in its PR description. Task
 state itself is in the linked issue.
 
-| Issue     | Branch                               | Agent       | Owned files                                                                                         |
-| --------- | ------------------------------------ | ----------- | --------------------------------------------------------------------------------------------------- |
-| #3 SC-003 | `fix/sc-003-ci-build-audit` (PR #18) | Claude Code | `.github/workflows/ci.yml`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `src/lib/env.ts` (one comment) |
-| #2 SC-002 | `docs/sc-002-corrections`            | Cowork      | `AGENTS.md`, `CLAUDE.md`, `docs/*`, `.github/issue-seed/*`                                          |
+| Issue      | Branch                                    | Agent                       | Owned files                                                                                                                                                                                                                                                                                      |
+| ---------- | ----------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| #22 SC-017 | `feat/sc-017-launch-gate` (PR #20)        | Claude Code (review: Codex) | launch gate under `src/lib/launch-gate/`, `src/proxy.ts`, `src/lib/env.ts`, `.env.example`, framework API route handler, `docs/DEPLOYMENT.md`, `docs/LAUNCH-CHECKLIST.md`                                                                                                                        |
+| #24 SC-019 | `fix/sc-019-admin-access` (PR #33)        | Claude Code (review: Codex) | `src/collections/Users.ts`, `src/lib/admin-presence/`, `src/instrumentation.ts`, `src/scripts/admin-init.ts`, `docs/DEPLOYMENT.md`, `docs/LAUNCH-CHECKLIST.md`                                                                                                                                   |
+| #28 SC-023 | `fix/sc-023-record-immutability` (PR #35) | Claude Code (review: Codex) | new migrations and `src/migrations/index.ts`, `src/collections/tips/*`, `src/lib/tips/immutability.ts`, `src/lib/testing/trigger-state.ts`, `src/payload.config.ts` (one line), `src/payload-types.ts` (generated), `src/lib/billing/schema.ts` (two columns), `docs/DATABASE.md`                |
+| #5 SC-005  | `feat/sc-005-design-system` (PR #21)      | Claude Code                 | design system, `src/components/ui/*`, `src/lib/design/*`, `src/app/(frontend)/globals.css`, the preview route under `src/app/(preview)/**`, `package.json`, `pnpm-lock.yaml`. Not `src/components/layout/*`, not the public homepage, not `src/lib/env.ts`: those are SC-006, SC-017 and SC-018. |
+| docs       | `docs/sc-023-status-and-decisions`        | Cowork                      | `docs/DECISIONS.md`, `docs/STATUS.md`                                                                                                                                                                                                                                                            |
 
 Sprint 2 branches are listed in `docs/TASKS.md` with their owned files. They
 are not started yet.
@@ -171,13 +260,15 @@ are not started yet.
 These files are touched by several planned packages, so only one branch may
 own each at a time:
 
-| File                                                                                                      | Wanted by                                |
-| --------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| `src/lib/auth/config.ts`                                                                                  | SC-018, SC-021                           |
-| `src/lib/forms/contact.ts`, `src/lib/forms/newsletter.ts`                                                 | SC-018, SC-020                           |
-| `src/lib/tips/loader.ts`, `src/lib/tips/settlement.ts`                                                    | SC-023, SC-024                           |
-| `src/lib/tips/archive.ts`, `src/components/history/TipsTable.tsx`, `src/app/(frontend)/historie/page.tsx` | SC-024, SC-007                           |
-| `src/seed/tips.ts`                                                                                        | SC-022, SC-024                           |
-| `src/lib/billing/stripe/webhook.ts`, `src/app/webhooks/stripe/route.ts`                                   | SC-025 only (whole package is one chain) |
-| `src/components/ui/*`, `src/app/(frontend)/globals.css`                                                   | SC-005 only                              |
-| `package.json`, `pnpm-lock.yaml`                                                                          | SC-003 (open), then SC-005               |
+| File                                                                                                      | Wanted by                                                                                   |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `src/lib/auth/config.ts`                                                                                  | SC-018, SC-021                                                                              |
+| `src/lib/forms/contact.ts`, `src/lib/forms/newsletter.ts`                                                 | SC-018, SC-020                                                                              |
+| `src/lib/tips/loader.ts`, `src/lib/tips/settlement.ts`                                                    | SC-023, SC-024                                                                              |
+| `src/payload.config.ts`, `src/payload-types.ts`                                                           | SC-023 (PR #35, open), then SC-026                                                          |
+| `src/lib/billing/schema.ts`                                                                               | SC-025 only, except two columns added by SC-023 (D-021)                                     |
+| `src/lib/tips/archive.ts`, `src/components/history/TipsTable.tsx`, `src/app/(frontend)/historie/page.tsx` | SC-024, SC-007                                                                              |
+| `src/seed/tips.ts`                                                                                        | SC-024 (SC-022 merged)                                                                      |
+| `src/lib/billing/stripe/webhook.ts`, `src/app/webhooks/stripe/route.ts`                                   | SC-025 only (whole package is one chain)                                                    |
+| `src/components/ui/*`, `src/app/(frontend)/globals.css`                                                   | SC-005 only                                                                                 |
+| `package.json`, `pnpm-lock.yaml`                                                                          | SC-005 (open), then SC-026 (new dependency). SC-022's one-time exception is used up (D-016) |
