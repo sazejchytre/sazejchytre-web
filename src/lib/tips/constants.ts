@@ -85,6 +85,21 @@ export type EventStatus = (typeof EVENT_STATUSES)[number]
 /* Tips                                                                       */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * The production observer run bound B, in seconds (D-025, assignment 14.2).
+ * The projection exposes observed_at + B as the base of the free delay.
+ * Observer health (diagnostics) exits 13 whenever the database setting
+ * differs from this value outside a disposable database, so the projection
+ * never counts from an earlier time than the database does. A disposable
+ * database runs a smaller B, so there the base is later than it needs to
+ * be, which is the safe side.
+ */
+export const OBSERVER_RUN_BOUND_SECONDS = 10
+
+/** The postponement notice of D-025 section 4, fixed at one hour. */
+export const POSTPONEMENT_NOTICE_SECONDS = 3600
+
+
 export const TIP_STATUSES = [
   /** Being written. Everything is editable; nothing is public. */
   'DRAFT',

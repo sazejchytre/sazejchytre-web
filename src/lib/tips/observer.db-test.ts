@@ -21,6 +21,14 @@ import { env } from '@/lib/env'
 import { openDisposableDatabase } from '@/lib/testing/disposable-database'
 import { requestCancellation } from '@/lib/tips/immutability'
 import {
+  RecordMaintenanceError,
+  loadAllSettledTips,
+  loadPublicArchive,
+  loadRecordAudit,
+  loadRecordCounts,
+  loadTipBySlug,
+} from '@/lib/tips/loader'
+import {
   connectAs,
   holdRecordTestLock,
   observe,
@@ -332,6 +340,21 @@ const waitUntil = async (at: Date, plusMs: number) => {
   }
 }
 
+const slugOf = async (tipId: number) =>
+  String((await one(sql, `SELECT slug FROM "tips" WHERE id = $1`, [tipId])).slug)
+
+/** Is the tip returned by any tip surface of the projection? */
+const servedAnywhere = async (tipId: number) => {
+  const bySlug = await loadTipBySlug({ payload }, await slugOf(tipId))
+  const archive = await loadPublicArchive({ payload })
+  const record = await loadAllSettledTips({ payload })
+  return (
+    bySlug !== null ||
+    archive.some((tip) => Number(tip.id) === tipId) ||
+    record.some((tip) => Number(tip.id) === tipId)
+  )
+}
+
 const deadlineOf = async (eventId: number): Promise<Date> =>
   (
     await one(sql, `SELECT starts_at FROM "sporting_events" WHERE id = $1`, [
@@ -423,6 +446,8 @@ describe('the observer function and publication verdicts', () => {
     const eventId = await makeEvent(`${FIXTURE.marginS + 3} seconds`)
     const tipId = await makeDraft(eventId)
     const deadline = await deadlineOf(eventId)
+    const body = unique('premium-body-of-a-late-tip')
+    await sql.query(`UPDATE "tips" SET rationale = jsonb_build_object('premium', $2::text) WHERE id = $1`, [tipId, body])
     await observe(observer)
     const held = await holdPublication(tipId)
 
@@ -435,6 +460,24 @@ describe('the observer function and publication verdicts', () => {
     assert.equal(o.verdict, 'LATE')
     assert.equal(o.finding, 'PROVEN_AFTER_DEADLINE')
     assert.ok((o.not_before as Date).getTime() >= deadline.getTime())
+
+    // T6 (d), T16: never a tip; an audit entry with metadata, the claim after
+    // D, and no analysis body or premium field anywhere in the projection.
+    assert.equal(await servedAnywhere(tipId), false)
+    const audit = (await loadRecordAudit({ payload })).find((entry) => entry.id === tipId)
+    assert.ok(audit, 'present as an audit entry')
+    assert.equal(audit.verdict, 'LATE')
+    assert.equal(audit.finding, 'PROVEN_AFTER_DEADLINE')
+    assert.deepEqual(audit.claim, [{ market: '1X2', selection: 'HOME', line: null, oddsThousandths: 1900 }])
+    assert.ok(audit.events[0]!.history.length >= 1, 'with the event and its history')
+    const projection = JSON.stringify([
+      await loadRecordAudit({ payload }),
+      await loadPublicArchive({ payload }),
+      await loadAllSettledTips({ payload }),
+    ])
+    assert.ok(!projection.includes(body), 'no analysis body')
+    assert.ok(!projection.includes(await slugOf(tipId)), 'no slug of a non-valid record')
+    assert.ok((await loadRecordCounts({ payload })).late >= 1)
   })
 
   it('records LATE NOT_DETERMINED when the last run before the commit started before the deadline (T2)', async () => {
@@ -469,6 +512,49 @@ describe('the observer function and publication verdicts', () => {
     const o = await observationOf(tipId)
     assert.equal(o.verdict, 'OBSERVER_GAP')
     assert.equal(o.finding, null, 'a gap makes no claim about lateness')
+  })
+
+  it('serves a tip only once its VALID verdict is committed (T5, T6 a)', async () => {
+    const eventId = await makeEvent('1 day')
+    const tipId = await makeDraft(eventId)
+    await loadTipBySlug({ payload }, 'warm-up') // keep the held run short below
+    await observe(observer)
+    await sql.query(PUBLISH, [tipId])
+    const slug = await slugOf(tipId)
+
+    assert.equal(await loadTipBySlug({ payload }, slug), null, 'T6 (a): nothing before a run')
+
+    // Held open: under 1 s, the observer role's own transaction_timeout on 17.
+    await observer.query('BEGIN')
+    try {
+      await observe(observer)
+      assert.equal(await loadTipBySlug({ payload }, slug), null, 'T5: nothing while the run is open')
+      assert.equal(
+        (await one(sql, `SELECT count(*)::int AS n FROM "record_observations" WHERE tip_id = $1`, [tipId])).n,
+        0,
+        'no observation visible to another session',
+      )
+    } finally {
+      await observer.query('COMMIT')
+    }
+
+    const tip = await loadTipBySlug({ payload }, slug)
+    assert.ok(tip, 'served after the commit')
+    assert.equal(tip.verdict, 'VALID')
+    const o = await observationOf(tipId)
+    assert.equal(o.bound_before_deadline, true, 'observed_at + B < D')
+    assert.equal(tip.observedAt, (o.observed_at as Date).toISOString())
+    assert.equal(
+      Date.parse(tip.freeDelayBase) - Date.parse(tip.observedAt),
+      10_000,
+      'the free delay counts from observed_at + B (production B)',
+    )
+    const row = await one(sql, `SELECT public_at FROM "tips" WHERE id = $1`, [tipId])
+    assert.ok(Date.parse(String(tip.publicAt)) >= (row.public_at as Date).getTime(), 'never earlier')
+    assert.ok(
+      (await one(sql, `SELECT count(*)::int AS n FROM "record_observations" WHERE verdict IS NULL`)).n === 0,
+      'no observation without its verdict',
+    )
   })
 
   it('writes a FIXTURE observation for a back-dated fixture publication (F2)', async () => {
@@ -739,6 +825,8 @@ describe('a recovery freezes the record until it is reconciled (T25)', () => {
         '55000',
         /Záznam je zmrazen/,
       )
+      await assert.rejects(loadPublicArchive({ payload }), RecordMaintenanceError)
+      await assert.rejects(loadAllSettledTips({ payload }), RecordMaintenanceError)
       const runsBefore = await one(owner, `SELECT count(*)::int AS n FROM "observer_runs"`)
       assert.equal(await observe(observer), null, 'the observer writes nothing')
       assert.equal((await one(owner, `SELECT count(*)::int AS n FROM "observer_runs"`)).n, runsBefore.n)
@@ -768,6 +856,7 @@ describe('a recovery freezes the record until it is reconciled (T25)', () => {
       await observe(observer)
       await sql.query(PUBLISH, [tipId])
       assert.equal(await statusOf(tipId), 'PUBLISHED', 'writes resume')
+      await loadPublicArchive({ payload }) // and the projection serves again
     } finally {
       // Never leave the shared database frozen for the files that follow.
       if (await frozen(owner)) {

@@ -395,6 +395,13 @@ export const isFullySettled = (
 /* Track record                                                               */
 /* -------------------------------------------------------------------------- */
 
+/** The publication verdict the observer recorded (D-025). */
+export type PublicationVerdict =
+  | 'VALID'
+  | 'LATE'
+  | 'OBSERVER_GAP'
+  | 'PRE_VERIFICATION'
+
 /** A tip as the track record sees it. */
 export type TrackRecordTip = {
   id: string | number
@@ -405,6 +412,13 @@ export type TrackRecordTip = {
   settledAt?: Date | string | null
   stakeUnits: number
   selections: readonly SelectionResult[]
+  /**
+   * The committed publication verdict. When present, only `VALID` tips enter
+   * any figure; every other verdict is counted on its own (D-025 section 7).
+   * The loader always sets it; it is optional so the arithmetic can be tested
+   * without a database.
+   */
+  verdict?: PublicationVerdict
 }
 
 export type TrackRecordFilter = {
@@ -418,46 +432,54 @@ export type TrackRecordFilter = {
   statuses?: readonly TipStatus[]
 }
 
+/**
+ * The published figures, as the D-025 table defines them, over VALID tips
+ * only. W won, L lost, R returned (a VOIDED tip, or a SETTLED tip whose result
+ * is VOID; never both), P pending.
+ */
 export type TrackRecord = {
-  /** Tips counted — those that are SETTLED and pass the filter. */
+  /** Tips: W + L + R. Pending tips are not counted. */
   settled: number
   won: number
   lost: number
-  /**
-   * Tips that were void overall. Counted, never hidden.
-   *
-   * These are excluded from `stakedUnits` and therefore from the ROI; this
-   * count is how a reader still sees they happened.
-   */
+  /** Returned (R, "Vráceno"): VOIDED tips plus SETTLED tips with result VOID, once each. */
   void: number
-  /**
-   * Staked on the tips that COUNT FOR ROI, in whole units.
-   *
-   * Not the sum of every stake: void tips are excluded, because their stake
-   * came back and was never at risk. So this is the ROI denominator, and on a
-   * record containing voids it is deliberately smaller than the total of the
-   * stake column. See the header.
-   */
+  /** Decided: W + L. */
+  decided: number
+  /** Hit rate W / (W + L), in basis points. Null when nothing is decided. */
+  hitRateBasisPoints: number | null
+  /** Staked: the sum of stakes over W and L, in whole units. R is excluded. */
   stakedUnits: number
-  /** Net profit, in HUNDREDTHS of a unit. 150 = 1.5 units. */
+  /** Profit over W and L, in HUNDREDTHS of a unit. R contributes 0. */
   profitHundredths: number
-  /** Return on investment, in basis points. 425 = +4.25%. Null if nothing staked. */
+  /** Return on investment, in basis points. Null if nothing staked. */
   roiBasisPoints: number | null
-  /** Mean combined odds, in thousandths. Null if nothing counted. */
+  /** Mean settlement odds over W and L, in thousandths. Null if none. */
   averageOddsThousandths: number | null
   /**
-   * Closing line value, in basis points, over the tips that have closing odds
-   * on every leg. Positive means we took a better price than the close.
+   * The largest fall from a running peak of cumulative profit, in hundredths,
+   * over W, L and R in settlement order. R adds 0. Zero on a record that
+   * never fell.
+   */
+  drawdownHundredths: number
+  /** The most consecutive L in settlement order. R neither extends nor breaks a run. */
+  longestLosingRun: number
+  /**
+   * Closing line value, in basis points, over the SETTLED tips that have
+   * closing odds on every leg. Positive means we took a better price than the
+   * close.
    */
   closingLineValueBasisPoints: number | null
   /** How many tips contributed to the CLV figure. */
   closingLineSampleSize: number
-  /**
-   * CANCELLED tips that pass the filter, counted on their own and folded
-   * into nothing above (D-022). A cancellation happens only before the
-   * earliest event starts, so a cancelled tip never had a known result.
-   */
+  /** VALID tips with an applied cancellation, on their own; in no figure above. */
   cancelled: number
+  /** VALID tips published and not yet closed (P). In no figure above. */
+  pending: number
+  /** Separate counts of records that are not VALID; in no figure above. */
+  late: number
+  observerGap: number
+  preVerification: number
 }
 
 const asTime = (value: Date | string | null | undefined): number | null => {
@@ -505,97 +527,155 @@ const matchesFilter = (
 }
 
 /**
- * Aggregate a set of tips into a track record.
+ * The settlement odds of a tip: the price taken on every leg, with a VOID leg
+ * at 1.000 (an accumulator with void legs settles at its adjusted odds).
+ */
+export const settlementOddsThousandths = (
+  selections: readonly SelectionResult[],
+): number =>
+  combinedOddsThousandths(
+    selections.map((s) => ({
+      oddsAtPublication: s.outcome === 'VOID' ? ODDS_SCALE : s.oddsAtPublication,
+    })),
+  )
+
+type Classified = { tip: TrackRecordTip; result: 'WON' | 'LOST' | 'VOID' }
+
+/** Settlement order: settled_at, then publication, then id. */
+const bySettlement = (a: Classified, b: Classified): number => {
+  const at = (tip: TrackRecordTip) =>
+    asTime(tip.settledAt) ?? asTime(tip.publishedAt) ?? 0
+  const diff = at(a.tip) - at(b.tip)
+  if (diff !== 0) return diff
+  return String(a.tip.id).localeCompare(String(b.tip.id), 'en', {
+    numeric: true,
+  })
+}
+
+const isValid = (tip: TrackRecordTip): boolean =>
+  tip.verdict === undefined || tip.verdict === 'VALID'
+
+/**
+ * Aggregate a set of tips into a track record (D-025 section 7).
  *
- * Only SETTLED tips contribute to the money figures: a pending tip has no
- * result. Statuses can still be filtered, so a caller can ask "how many
- * drafts are there" — but the arithmetic always ignores anything unsettled,
- * because including it would mean publishing a return on bets that have not
- * finished.
+ * Only VALID tips enter a figure, and of those only closed ones: SETTLED
+ * (won, lost or returned by its legs) and VOIDED (returned). A pending tip
+ * has no result. Records with another verdict, cancelled tips and pending
+ * tips are counted on their own and change no figure.
  *
- * Tips that are VOID OVERALL are counted in `settled` and in `void`, and in
- * the average-price and closing-line figures — the price we took is a fact
- * about our selection whatever happened to the fixture — but they are left
- * out of `stakedUnits` and so out of the ROI. See the module header.
+ * A returned tip (R) is counted in `settled` and `void`, adds 0 to the
+ * profit and the drawdown, and is left out of the stake, the ROI, the hit
+ * rate and the average odds: its stake came back.
  */
 export const trackRecord = (
   tips: readonly TrackRecordTip[],
   filter: TrackRecordFilter = {},
 ): TrackRecord => {
-  const counted = tips.filter(
-    (tip) => tip.status === 'SETTLED' && matchesFilter(tip, filter),
+  const valid = tips.filter(isValid)
+  const counted = valid.filter(
+    (tip) =>
+      (tip.status === 'SETTLED' || tip.status === 'VOIDED') &&
+      matchesFilter(tip, filter),
   )
+
+  const classified: Classified[] = counted.map((tip) => ({
+    tip,
+    // A VOIDED tip is returned whatever its legs say; a SETTLED tip by its result.
+    result:
+      tip.status === 'VOIDED'
+        ? 'VOID'
+        : (tipResult(tip.selections) as Classified['result']),
+  }))
 
   let won = 0
   let lost = 0
-  let voided = 0
+  let returned = 0
   let stakedUnits = 0
   let profitTotal = 0n
+  let decidedOddsSum = 0n
 
-  // Exact running sums, rounded once at the end. Combined odds are already
-  // integers (thousandths) so they sum as a plain BigInt; CLV is a sum of
-  // fractions and needs the exact form.
-  let oddsSumThousandths = 0n
+  // Exact running sums, rounded once at the end. CLV is a sum of fractions
+  // and needs the exact form.
   let clvSum: Fraction = ZERO
   let clvSample = 0
 
-  for (const tip of counted) {
-    const result = tipResult(tip.selections)
-
-    if (result === 'WON') {
-      won += 1
-    } else if (result === 'LOST') {
-      lost += 1
-    } else if (result === 'VOID') {
-      voided += 1
-    }
-
-    // THE VOID RULE. A tip that is void overall had its stake returned, so it
-    // contributes to neither side of the ROI fraction.
-    //
-    // Its profit is exactly zero anyway, so skipping the numerator is a
-    // no-op; it is written this way so that the two exclusions sit together
-    // and nobody later "optimises" the denominator out of step with it.
-    if (result !== 'VOID') {
+  for (const { tip, result } of classified) {
+    if (result === 'VOID') {
+      returned += 1
+    } else {
+      if (result === 'WON') won += 1
+      else lost += 1
       stakedUnits += tip.stakeUnits
       profitTotal += BigInt(profitHundredths(tip.selections, tip.stakeUnits))
+      decidedOddsSum += BigInt(settlementOddsThousandths(tip.selections))
     }
 
-    const taken = combinedOddsThousandths(tip.selections)
-    oddsSumThousandths += BigInt(taken)
+    // CLV stays a SETTLED-tip figure, as before: a voided tip may have no
+    // closing price, and its legs never ran.
+    if (tip.status === 'SETTLED') {
+      const taken = combinedOddsThousandths(tip.selections)
+      const closing = combinedClosingOddsThousandths(tip.selections)
 
-    const closing = combinedClosingOddsThousandths(tip.selections)
+      if (closing !== null && closing > 0) {
+        // CLV = taken/closing − 1, in basis points. Accumulated exactly:
+        // Σ (taken − closing) / closing.
+        const term: Fraction = {
+          num: BigInt(taken - closing),
+          den: BigInt(closing),
+        }
 
-    if (closing !== null && closing > 0) {
-      // CLV = taken/closing − 1, in basis points. Accumulated exactly:
-      // Σ (taken − closing) / closing.
-      const term: Fraction = {
-        num: BigInt(taken - closing),
-        den: BigInt(closing),
+        clvSum = {
+          num: clvSum.num * term.den + term.num * clvSum.den,
+          den: clvSum.den * term.den,
+        }
+        clvSample += 1
       }
-
-      clvSum = {
-        num: clvSum.num * term.den + term.num * clvSum.den,
-        den: clvSum.den * term.den,
-      }
-      clvSample += 1
     }
   }
 
-  const settled = counted.length
+  // Drawdown and the losing run, in settlement order. R adds 0 and neither
+  // extends nor breaks a run.
+  let cumulative = 0n
+  let peak = 0n
+  let drawdown = 0n
+  let run = 0
+  let longestRun = 0
 
-  // Its own count. The status filter is about the figures above; a
-  // cancellation count is always the count of cancellations.
+  for (const { tip, result } of [...classified].sort(bySettlement)) {
+    if (result === 'VOID') continue
+    cumulative += BigInt(profitHundredths(tip.selections, tip.stakeUnits))
+    if (cumulative > peak) peak = cumulative
+    if (peak - cumulative > drawdown) drawdown = peak - cumulative
+    if (result === 'LOST') {
+      run += 1
+      if (run > longestRun) longestRun = run
+    } else {
+      run = 0
+    }
+  }
+
+  const decided = won + lost
+
+  // Separate counts. The status filter is about the figures above; these are
+  // always the counts of what they name, within the other filters.
   const { statuses: _statuses, ...withoutStatuses } = filter
-  const cancelled = tips.filter(
-    (tip) => tip.status === 'CANCELLED' && matchesFilter(tip, withoutStatuses),
-  ).length
+  const inWindow = tips.filter((tip) => matchesFilter(tip, withoutStatuses))
+  const countVerdict = (verdict: PublicationVerdict) =>
+    inWindow.filter((tip) => tip.verdict === verdict).length
 
   return {
-    settled,
+    settled: won + lost + returned,
     won,
     lost,
-    void: voided,
+    void: returned,
+    decided,
+    hitRateBasisPoints:
+      decided > 0
+        ? round({
+            num: BigInt(won) * BigInt(BASIS_POINTS_SCALE),
+            den: BigInt(decided),
+          })
+        : null,
     stakedUnits,
     profitHundredths: toNumber(profitTotal),
     // ROI = profit / staked. Profit is in hundredths, so ×100 converts the
@@ -608,9 +688,11 @@ export const trackRecord = (
           })
         : null,
     averageOddsThousandths:
-      settled > 0
-        ? round({ num: oddsSumThousandths, den: BigInt(settled) })
+      decided > 0
+        ? round({ num: decidedOddsSum, den: BigInt(decided) })
         : null,
+    drawdownHundredths: toNumber(drawdown),
+    longestLosingRun: longestRun,
     closingLineValueBasisPoints:
       clvSample > 0
         ? round({
@@ -619,6 +701,14 @@ export const trackRecord = (
           })
         : null,
     closingLineSampleSize: clvSample,
-    cancelled,
+    cancelled: inWindow.filter(
+      (tip) => isValid(tip) && tip.status === 'CANCELLED',
+    ).length,
+    pending: inWindow.filter(
+      (tip) => isValid(tip) && tip.status === 'PUBLISHED',
+    ).length,
+    late: countVerdict('LATE'),
+    observerGap: countVerdict('OBSERVER_GAP'),
+    preVerification: countVerdict('PRE_VERIFICATION'),
   }
 }

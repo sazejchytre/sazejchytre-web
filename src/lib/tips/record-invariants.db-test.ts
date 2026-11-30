@@ -845,6 +845,7 @@ describe('a published tip keeps its snapshot while live data stays editable', ()
     const slug = String(
       (await one(sql, `SELECT slug FROM "tips" WHERE id = $1`, [tipId])).slug,
     )
+    await observe(observer) // the projection serves VALID tips only
     const before = await loadTipBySlug({ payload }, slug)
     assert.ok(before)
 
@@ -1090,6 +1091,7 @@ describe('a published tip keeps its snapshot while live data stays editable', ()
       depth: 0,
     })
 
+    await observe(observer) // the projection serves VALID tips only
     const slugs = await sql.query(
       `SELECT id, slug FROM "tips" WHERE id = ANY($1)`,
       [[corrected.tipId, voided.tipId]],
@@ -2347,7 +2349,7 @@ describe('a void needs a corroborated reason and a record', () => {
     assert.equal(await tipStatus(single.tipId), 'PUBLISHED')
   })
 
-  it('accepts a corroborated void with a record, leaves the figures unchanged and keeps the tip public', async () => {
+  it('accepts a corroborated void with a record, counts it only as returned and keeps the tip public', async () => {
     const world = await makeWorld(2)
     const [postponedEvent, voidLegEvent] = world.eventIds as [number, number]
     const viaSql = await makeDraft(world, [postponedEvent])
@@ -2360,6 +2362,7 @@ describe('a void needs a corroborated reason and a record', () => {
       [viaPayload.selectionIds[1]],
     )
 
+    await observe(observer) // both VALID before they close
     const figuresBefore = trackRecord(await loadAllSettledTips({ payload }))
 
     const { rows } = await voidTip(sql, viaSql.tipId)
@@ -2390,11 +2393,14 @@ describe('a void needs a corroborated reason and a record', () => {
     assert.equal(await tipStatus(viaSql.tipId), 'VOIDED')
     assert.equal(await tipStatus(viaPayload.tipId), 'VOIDED')
 
-    assert.deepEqual(
-      trackRecord(await loadAllSettledTips({ payload })),
-      figuresBefore,
-      'a void of an undecided tip changes no performance figure',
-    )
+    // D-025: a voided tip is returned (R). It is one more tip and one more
+    // return, and moves no other figure.
+    const figuresAfter = trackRecord(await loadAllSettledTips({ payload }))
+    const { settled: settledAfter, void: returnedAfter, ...restAfter } = figuresAfter
+    const { settled: settledBefore, void: returnedBefore, ...restBefore } = figuresBefore
+    assert.deepEqual(restAfter, restBefore, 'a void of an undecided tip changes no performance figure')
+    assert.equal(settledAfter, settledBefore + 2)
+    assert.equal(returnedAfter, returnedBefore + 2)
 
     const archive = await loadPublicArchive({ payload })
     for (const tipId of [viaSql.tipId, viaPayload.tipId]) {
@@ -2479,10 +2485,7 @@ describe('a cancellation is an observed request with its own count', () => {
     const { tipId } = await makeDraft(world)
     await publish(sql, tipId)
 
-    const before = trackRecord([
-      ...(await loadAllSettledTips({ payload })),
-      ...(await loadCancelledTips({ payload })),
-    ])
+    const before = trackRecord(await loadAllSettledTips({ payload }))
 
     await observe(observer)
     const { rows } = await requestCancellation(sql, tipId)
@@ -2502,10 +2505,11 @@ describe('a cancellation is an observed request with its own count', () => {
     assert.equal(decision.applied, true)
     assert.equal(await tipStatus(tipId), 'CANCELLED')
 
-    const after = trackRecord([
-      ...(await loadAllSettledTips({ payload })),
-      ...(await loadCancelledTips({ payload })),
-    ])
+    const after = trackRecord(await loadAllSettledTips({ payload }))
+    assert.ok(
+      (await loadCancelledTips({ payload })).some((tip) => Number(tip.id) === tipId),
+      'listed among the cancelled tips',
+    )
     const { cancelled: cancelledAfter, ...figuresAfter } = after
     const { cancelled: cancelledBefore, ...figuresBefore } = before
     assert.deepEqual(figuresAfter, figuresBefore, 'every performance figure unchanged')
