@@ -3,8 +3,8 @@ import type { CollectionConfig } from 'payload'
 import { canAccessAdminPanel, denyAll, isAdmin } from '@/lib/access'
 import { blockDeletes, lockFieldsAfterCreate } from '@/lib/billing/append-only'
 import {
+  CLOSURE_REASONS,
   TIP_AUDIT_EVENT_TYPES,
-  VOID_REASONS,
   toOptions,
 } from '@/lib/tips/constants'
 import {
@@ -133,10 +133,10 @@ export const TipAuditEvents: CollectionConfig = {
     {
       name: 'reason',
       type: 'select',
-      options: toOptions(VOID_REASONS),
+      options: toOptions(CLOSURE_REASONS),
       admin: {
         description:
-          'Required for VOIDED: the fact that justifies the void. The database checks it against the event status or the leg outcomes.',
+          'Required for VOIDED and CANCELLED. A void reason is checked against the event status or the leg outcomes; a cancellation is allowed only before the earliest event starts.',
       },
     },
     {

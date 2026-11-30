@@ -18,6 +18,7 @@ import * as migration_20261130_095557_sc_023_void_requires_record from './202611
 import * as migration_20261130_100210_sc_023_publication_integrity from './20261130_100210_sc_023_publication_integrity';
 import * as migration_20261130_100923_sc_023_attribution from './20261130_100923_sc_023_attribution';
 import * as migration_20261130_102113_sc_023_publication_snapshots from './20261130_102113_sc_023_publication_snapshots';
+import * as migration_20261130_110249_sc_023_cancellation from './20261130_110249_sc_023_cancellation';
 
 export const migrations = [
   {
@@ -118,6 +119,11 @@ export const migrations = [
   {
     up: migration_20261130_102113_sc_023_publication_snapshots.up,
     down: migration_20261130_102113_sc_023_publication_snapshots.down,
-    name: '20261130_102113_sc_023_publication_snapshots'
+    name: '20261130_102113_sc_023_publication_snapshots',
+  },
+  {
+    up: migration_20261130_110249_sc_023_cancellation.up,
+    down: migration_20261130_110249_sc_023_cancellation.down,
+    name: '20261130_110249_sc_023_cancellation'
   },
 ];

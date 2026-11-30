@@ -452,6 +452,12 @@ export type TrackRecord = {
   closingLineValueBasisPoints: number | null
   /** How many tips contributed to the CLV figure. */
   closingLineSampleSize: number
+  /**
+   * CANCELLED tips that pass the filter, counted on their own and folded
+   * into nothing above (D-022). A cancellation happens only before the
+   * earliest event starts, so a cancelled tip never had a known result.
+   */
+  cancelled: number
 }
 
 const asTime = (value: Date | string | null | undefined): number | null => {
@@ -578,6 +584,13 @@ export const trackRecord = (
 
   const settled = counted.length
 
+  // Its own count. The status filter is about the figures above; a
+  // cancellation count is always the count of cancellations.
+  const { statuses: _statuses, ...withoutStatuses } = filter
+  const cancelled = tips.filter(
+    (tip) => tip.status === 'CANCELLED' && matchesFilter(tip, withoutStatuses),
+  ).length
+
   return {
     settled,
     won,
@@ -606,5 +619,6 @@ export const trackRecord = (
           })
         : null,
     closingLineSampleSize: clvSample,
+    cancelled,
   }
 }

@@ -1004,6 +1004,10 @@ export interface SportingEvent {
   startsAt: string;
   status: 'SCHEDULED' | 'LIVE' | 'FINISHED' | 'POSTPONED' | 'CANCELLED';
   /**
+   * Set by the database the first time this event is recorded as LIVE or FINISHED, and never cleared. Once set, no tip on this event can be cancelled, whatever its start time later says.
+   */
+  startObservedAt?: string | null;
+  /**
    * Shape depends on the sport, e.g. { "home": 2, "away": 1 } or { "sets": [[6,4],[7,5]] }. Null until FINISHED.
    */
   finalScore?:
@@ -1054,7 +1058,7 @@ export interface Tip {
   /**
    * DRAFT → PUBLISHED → SETTLED or VOIDED. SETTLED and VOIDED are final.
    */
-  status: 'DRAFT' | 'PUBLISHED' | 'SETTLED' | 'VOIDED';
+  status: 'DRAFT' | 'PUBLISHED' | 'SETTLED' | 'VOIDED' | 'CANCELLED';
   /**
    * Stamped by the database at publication with its own clock, read after the tip and its events are locked. A value sent by the caller is refused.
    */
@@ -1209,7 +1213,14 @@ export interface TipAuditEvent {
   id: number;
   tip: number | Tip;
   type:
-    'CREATED' | 'PUBLISHED' | 'SELECTION_SETTLED' | 'SETTLED' | 'VOIDED' | 'CLOSING_ODDS_RECORDED' | 'EDIT_REJECTED';
+    | 'CREATED'
+    | 'PUBLISHED'
+    | 'SELECTION_SETTLED'
+    | 'SETTLED'
+    | 'VOIDED'
+    | 'CANCELLED'
+    | 'CLOSING_ODDS_RECORDED'
+    | 'EDIT_REJECTED';
   /**
    * When it happened, as reported by whatever caused it. `createdAt` is when we stored it.
    */
@@ -1247,9 +1258,11 @@ export interface TipAuditEvent {
     | boolean
     | null;
   /**
-   * Required for VOIDED: the fact that justifies the void. The database checks it against the event status or the leg outcomes.
+   * Required for VOIDED and CANCELLED. A void reason is checked against the event status or the leg outcomes; a cancellation is allowed only before the earliest event starts.
    */
-  reason?: ('EVENT_POSTPONED' | 'EVENT_CANCELLED' | 'MARKET_VOIDED') | null;
+  reason?:
+    | ('EVENT_POSTPONED' | 'EVENT_CANCELLED' | 'MARKET_VOIDED' | 'PUBLISHED_IN_ERROR' | 'MATERIAL_INFORMATION_CHANGED')
+    | null;
   /**
    * Human explanation. Required for VOIDED, at least 10 characters, and shown publicly with the record.
    */
@@ -1941,6 +1954,7 @@ export interface SportingEventsSelect<T extends boolean = true> {
   awayName?: T;
   startsAt?: T;
   status?: T;
+  startObservedAt?: T;
   finalScore?: T;
   externalRefs?: T;
   seedMarker?: T;

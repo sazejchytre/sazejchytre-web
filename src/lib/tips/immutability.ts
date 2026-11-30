@@ -46,6 +46,7 @@ import { APIError } from 'payload'
 import { USERS_SLUG } from '../access.ts'
 import { isSameValue } from '../billing/append-only.ts'
 import {
+  CANCEL_REASONS,
   CLOSURE_AUDIT_EVENT_TYPES,
   type TipAuditEventType,
   type TipStatus,
@@ -265,12 +266,13 @@ export const enforceTipStatusTransition: CollectionBeforeValidateHook = ({
     )
   }
 
-  // A void is a recorded act with a corroborated reason, never a status edit.
-  if (to === 'VOIDED') {
+  // A void or a cancellation is a recorded act with a reason, never a
+  // status edit.
+  if (to === 'VOIDED' || to === 'CANCELLED') {
     throw new APIError(
-      'Tip se neruší změnou stavu. Zrušení (VOIDED) se zapisuje jako nový záznam ' +
-        'v kolekci Záznamy o tipech s typem VOIDED, důvodem a poznámkou; databáze ' +
-        'důvod ověří a stav změní ve stejné transakci.',
+      `Tip se neukončuje změnou stavu. ${to} se zapisuje jako nový záznam ` +
+        `v kolekci Záznamy o tipech s typem ${to}, důvodem a poznámkou; databáze ` +
+        'podmínky ověří a stav změní ve stejné transakci.',
       403,
     )
   }
@@ -343,9 +345,13 @@ export const prepareClosureEvent: CollectionBeforeValidateHook = ({
     return data
   }
 
-  if (!VOID_REASONS.includes(incoming.reason as VoidReason)) {
+  const allowed: readonly string[] =
+    incoming.type === 'CANCELLED' ? CANCEL_REASONS : VOID_REASONS
+
+  if (!allowed.includes(incoming.reason as VoidReason)) {
     throw new APIError(
-      `Zrušení tipu potřebuje důvod z tohoto výčtu: ${VOID_REASONS.join(', ')}.`,
+      `Ukončení tipu (${String(incoming.type)}) potřebuje důvod z tohoto výčtu: ` +
+        `${allowed.join(', ')}.`,
       400,
     )
   }
@@ -783,7 +789,9 @@ const isDependedOn = async (
 
   const { totalDocs } = await req.payload.count({
     collection: 'tips',
-    where: { and: [{ sport: { equals: id } }, { status: { not_equals: 'DRAFT' } }] },
+    where: {
+      and: [{ sport: { equals: id } }, { status: { not_equals: 'DRAFT' } }],
+    },
     overrideAccess: true,
     req,
   })
@@ -791,7 +799,12 @@ const isDependedOn = async (
   if (totalDocs > 0) return true
 
   const competitions = await idsOf(req, 'competitions', 'sport', [id])
-  const events = await idsOf(req, 'sporting-events', 'competition', competitions)
+  const events = await idsOf(
+    req,
+    'sporting-events',
+    'competition',
+    competitions,
+  )
   return (await dependedEventCount(req, events)) > 0
 }
 

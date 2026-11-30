@@ -122,6 +122,16 @@ export const SportingEvents: CollectionConfig = {
       index: true,
     },
     {
+      name: 'startObservedAt',
+      type: 'date',
+      admin: {
+        readOnly: true,
+        position: 'sidebar',
+        description:
+          'Set by the database the first time this event is recorded as LIVE or FINISHED, and never cleared. Once set, no tip on this event can be cancelled, whatever its start time later says.',
+      },
+    },
+    {
       name: 'finalScore',
       type: 'json',
       admin: {

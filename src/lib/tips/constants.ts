@@ -94,6 +94,12 @@ export const TIP_STATUSES = [
   'SETTLED',
   /** Withdrawn before it could settle — e.g. every event cancelled. */
   'VOIDED',
+  /**
+   * Withdrawn as a claim that should not have been published, before its
+   * earliest event started. Not a result: excluded from every performance
+   * figure and counted on its own. Never becomes VOIDED, nor the reverse.
+   */
+  'CANCELLED',
 ] as const
 export type TipStatus = (typeof TIP_STATUSES)[number]
 
@@ -110,9 +116,10 @@ export const TIP_STATUS_TRANSITIONS: Readonly<
   Record<TipStatus, readonly TipStatus[]>
 > = Object.freeze({
   DRAFT: ['PUBLISHED'],
-  PUBLISHED: ['SETTLED', 'VOIDED'],
+  PUBLISHED: ['SETTLED', 'VOIDED', 'CANCELLED'],
   SETTLED: [],
   VOIDED: [],
+  CANCELLED: [],
 })
 
 /** Is this status move allowed? Pure. */
@@ -134,6 +141,7 @@ export const FROZEN_TIP_STATUSES: readonly TipStatus[] = [
   'PUBLISHED',
   'SETTLED',
   'VOIDED',
+  'CANCELLED',
 ] as const
 
 /** Is the tip's published claim frozen in this status? */
@@ -212,6 +220,7 @@ export const TIP_AUDIT_EVENT_TYPES = [
   'SELECTION_SETTLED',
   'SETTLED',
   'VOIDED',
+  'CANCELLED',
   'CLOSING_ODDS_RECORDED',
   'EDIT_REJECTED',
 ] as const
@@ -238,9 +247,26 @@ export const VOID_REASONS = [
 ] as const
 export type VoidReason = (typeof VOID_REASONS)[number]
 
+/**
+ * Why a published tip may be CANCELLED: the claim should not have been made.
+ * Allowed only before the earliest event starts (judged against the earlier
+ * of the snapshot start and the current start, and never once an event has
+ * been observed as started), so a cancelled tip can never have a known
+ * result. A note explains it publicly.
+ */
+export const CANCEL_REASONS = [
+  'PUBLISHED_IN_ERROR',
+  'MATERIAL_INFORMATION_CHANGED',
+] as const
+export type CancelReason = (typeof CANCEL_REASONS)[number]
+
+/** Every closure reason, the options of the audit event's `reason`. */
+export const CLOSURE_REASONS = [...VOID_REASONS, ...CANCEL_REASONS] as const
+
 /** Audit event types that ARE the status change they record. */
 export const CLOSURE_AUDIT_EVENT_TYPES: readonly TipAuditEventType[] = [
   'VOIDED',
+  'CANCELLED',
 ] as const
 
 /* -------------------------------------------------------------------------- */

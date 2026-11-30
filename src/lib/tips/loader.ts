@@ -122,7 +122,7 @@ export type PublicCorrection = {
 }
 
 export type PublicClosure = {
-  kind: 'VOIDED'
+  kind: 'VOIDED' | 'CANCELLED'
   reason: string | null
   note: string | null
   recordedAt: Date | string | null
@@ -314,7 +314,10 @@ const loadDisclosureFor = async (
     ...(req ? { req } : {}),
     sort: 'id',
     where: {
-      and: [{ tip: { in: [...tipIds] } }, { type: { in: ['VOIDED'] } }],
+      and: [
+        { tip: { in: [...tipIds] } },
+        { type: { in: ['VOIDED', 'CANCELLED'] } },
+      ],
     },
   })
 
@@ -367,15 +370,10 @@ const loadSelectionsFor = async (
   return grouped
 }
 
-/**
- * EVERY settled tip. No filter, no limit, no caller-supplied narrowing.
- *
- * The signature takes no filter on purpose — see the module header. If you
- * are reaching for one, filter the returned array instead, and show the
- * sample size next to whatever you computed.
- */
-export const loadAllSettledTips = async (
+/** Every tip in one terminal status, paged, with no caller-supplied filter. */
+const loadAllWithStatus = async (
   args: LoadArgs,
+  status: 'SETTLED' | 'CANCELLED',
 ): Promise<PublicTip[]> => {
   const { payload, req } = args
   const rows: Record<string, unknown>[] = []
@@ -383,7 +381,7 @@ export const loadAllSettledTips = async (
   for (let page = 1; page <= MAX_PAGES; page += 1) {
     const found = await payload.find({
       collection: 'tips',
-      depth: 1,
+      depth: 0,
       limit: PAGE_SIZE,
       page,
       overrideAccess: true,
@@ -391,7 +389,7 @@ export const loadAllSettledTips = async (
       // Newest first for display; the arithmetic is order-independent, which
       // `publicTrackRecord`'s own test asserts.
       sort: '-publishedAt',
-      where: { status: { equals: 'SETTLED' } },
+      where: { status: { equals: status } },
     })
 
     rows.push(...(found.docs as unknown as Record<string, unknown>[]))
@@ -405,10 +403,11 @@ export const loadAllSettledTips = async (
         {
           scope: 'tips',
           event: 'track_record.truncated',
+          status,
           pages: MAX_PAGES,
           pageSize: PAGE_SIZE,
         },
-        'Stopped paging settled tips at the page guard. The published record ' +
+        `Stopped paging ${status} tips at the page guard. The published record ` +
           'would be incomplete — raise MAX_PAGES.',
       )
     }
@@ -430,6 +429,25 @@ export const loadAllSettledTips = async (
 }
 
 /**
+ * EVERY settled tip. No filter, no limit, no caller-supplied narrowing.
+ *
+ * The signature takes no filter on purpose — see the module header. If you
+ * are reaching for one, filter the returned array instead, and show the
+ * sample size next to whatever you computed.
+ */
+export const loadAllSettledTips = (args: LoadArgs): Promise<PublicTip[]> =>
+  loadAllWithStatus(args, 'SETTLED')
+
+/**
+ * EVERY cancelled tip, for their own published count and the history.
+ *
+ * Passed to `trackRecord` together with the settled tips, a cancelled tip
+ * changes no performance figure and raises `cancelled` by one (D-022).
+ */
+export const loadCancelledTips = (args: LoadArgs): Promise<PublicTip[]> =>
+  loadAllWithStatus(args, 'CANCELLED')
+
+/**
  * The tips whose result is public and which are published, for the archive.
  *
  * Includes VOIDED alongside SETTLED, because a voided tip resolved to "no
@@ -449,7 +467,7 @@ export const loadPublicArchive = async (
     ...(req ? { req } : {}),
     sort: '-publishedAt',
     where: {
-      status: { in: ['PUBLISHED', 'SETTLED', 'VOIDED'] },
+      status: { in: ['PUBLISHED', 'SETTLED', 'VOIDED', 'CANCELLED'] },
     },
   })
 
@@ -489,7 +507,7 @@ export const loadTipBySlug = async (
       // A DRAFT is not reachable by URL. Not because the slug is secret, but
       // because an unpublished tip has no publication date and the visibility
       // rules have nothing to reason about.
-      status: { in: ['PUBLISHED', 'SETTLED', 'VOIDED'] },
+      status: { in: ['PUBLISHED', 'SETTLED', 'VOIDED', 'CANCELLED'] },
     },
   })
 
@@ -525,7 +543,7 @@ export const loadLatestPublicTip = async (
     ...(req ? { req } : {}),
     sort: '-publishedAt',
     where: {
-      status: { in: ['PUBLISHED', 'SETTLED', 'VOIDED'] },
+      status: { in: ['PUBLISHED', 'SETTLED', 'VOIDED', 'CANCELLED'] },
       // The delay has passed, so the free tier may see it.
       publicAt: { less_than_equal: now.toISOString() },
     },
