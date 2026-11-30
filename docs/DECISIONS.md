@@ -238,10 +238,12 @@ Consequences:
   SC-024 in sequence. This is a launch-date risk and is tracked in
   `docs/STATUS.md`.
 
-## D-018 · 2026-11-28 · Proposed
+## D-018 · 2026-11-30 · Accepted (owner), conditional
 
 **Corrections of a published result are append-only records made through the
-administration panel.** Proposed by SC-023 (PR #35). A correction is a record
+administration panel.** Approved by the owner on 2026-11-30, conditional on the
+blocking findings of the PR #35 review being resolved before the PR is merged.
+The model stands; the implementation does not yet. A correction is a record
 in a new collection (`tip-corrections`, "Opravy výsledků" in the panel). The
 database writes the true previous value, the author, the reason, the database
 role, the transaction and the time, and applies the change in the same
@@ -250,26 +252,79 @@ a rollback removes both the record and the change. Any other change to a
 settled result is refused.
 Reason: the public promise is a record that does not change silently. A
 legitimate correction must stay visible and attributable instead of being an
-edit. Needs owner approval; the review of PR #35 is the evidence.
+edit.
 
-## D-019 · 2026-11-28 · Proposed
+The condition is not a formality. Attribution has to be worth the name: the
+author recorded with a correction must come from the authenticated session and
+from nothing else, and the rules in D-022 below are part of what "approved"
+means here. Until those are satisfied in the implementation, the decision
+stands but the PR does not merge.
 
-**The historically meaningful source fields are locked, not copied into
-snapshots.** Proposed by SC-023 (PR #35). At publication the event,
-competition and sport a tip refers to are stamped, and their identifying
-fields are frozen and the rows cannot be deleted. Lifecycle fields (event
-status and score, provider references, a sport's active flag and order) stay
-writable.
-Reason: the public pages read these rows directly, so a snapshot would create
-a second source of truth. Known limitation: for rows that existing published
-tips already depend on, the stamp records the time of the migration, not the
-time of publication, because the values at publication were never recorded.
-They are not reconstructed. Needs owner approval.
+## D-019 · 2026-11-30 · Accepted (owner)
 
-## D-020 · 2026-11-28 · Proposed
+**A published record keeps its meaning through an immutable snapshot taken at
+publication, not by locking shared reference data for good.** Approved by the
+owner on 2026-11-30, replacing the blanket locking that PR #35 implements
+today. The project already works this way for the number that matters most:
+`oddsAtPublication` is captured at publication and frozen. This extends the
+same pattern to the rest of what the public page shows.
+
+1. **The snapshot is written in the same transaction as the publication**,
+   under the row locks that publication already takes, and is frozen from that
+   moment exactly as the odds are.
+2. **What it preserves**: the odds as published, the identity of the event,
+   the two team names, the competition, the sport and the scheduled start.
+3. **Live reference data stays editable** within narrow integrity guards: a row
+   a published record depends on cannot be deleted and its parent reference
+   cannot be re-pointed. Everything else, a renamed league, a corrected typo, a
+   postponed kick-off, is ordinary work again. The blanket freeze on sports,
+   competitions and events goes away with this decision.
+4. **Reconstructed history is marked as reconstructed.** Values at publication
+   were never recorded for rows published before this exists, so a snapshot
+   built during the migration is today's value wearing yesterday's label. Each
+   such row carries an explicit marker.
+5. **A reconstructed value is never presented as a verified original.** The
+   public page either labels it or omits it; it never passes as the value at
+   publication.
+6. **Every relevant public projection moves to the snapshot** and stops joining
+   the live rows. A snapshot that nothing reads protects nothing, so the write
+   and the projection ship together.
+7. **Additional file ownership**, beyond D-021. Approved by the owner on
+   2026-11-30 as listed here and no wider: `src/lib/tips/loader.ts` and
+   `src/lib/tips/settlement.ts`, which the status file already records as
+   shared with SC-024 and which SC-023 takes first; `src/lib/tips/constants.ts`
+   for the status transition table; and `src/seed/tips.ts`, because the seed
+   publishes with a back-dated timestamp through direct SQL and would
+   otherwise stop working the moment publication integrity is enforced.
+   `src/app/llms.txt/route.ts` and `docs/DEPLOYMENT.md` are deliberately not
+   included: the first is a handoff to SC-024, the second is the owner's
+   deployment step.
+8. **Migration and script ownership, clarified before implementation.** New
+   migration files and `src/migrations/index.ts` are already D-021's. The
+   read-only diagnostic command of D-020 is one new file under `src/scripts/`,
+   owned by SC-023, touching no existing file in that directory. It is not
+   added to `package.json`: that file belongs to SC-005, which is open, so the
+   command is invoked directly and the exact invocation is written into
+   `docs/DATABASE.md`. A script entry can be added later by whoever owns
+   `package.json` then. The owner approved this diagnostic-script ownership
+   exception on 2026-11-30.
+
+Reason: locking froze shared rows. One published tip froze a competition's
+name for every event that will ever sit under it and a sport's name for the
+whole site, and a postponed match could not record its new kick-off because
+the start was frozen while only the status stayed writable. The snapshot is
+also the stronger guarantee: a locked row is only as immutable as the triggers
+guarding it, while a snapshot carries its own meaning and cannot be rewritten
+by an edit somewhere else.
+
+Cost, recorded honestly: this discards part of PR #35, adds a migration, a
+trigger and a projection change to a PR that already has blocking findings,
+and makes the backfill the delicate step. Point 4 is what keeps that honest.
+
+## D-020 · 2026-11-30 · Accepted (owner)
 
 **The diagnostic counts must be evaluated before the SC-023 migration runs on
-production.** Proposed. The migration logs three counts of existing rows the
+production.** Approved by the owner on 2026-11-30. The migration logs three counts of existing rows the
 new rules cannot vouch for: published tips without a leg, settled tips with a
 pending leg, and events edited after a dependent tip was published. On an
 empty database all three were 0, but production data has not been measured.
@@ -277,13 +332,18 @@ Before the production migration the three counts are obtained from the
 production data (or a restored copy) without writing to it, and any non-zero
 count is decided by the owner and recorded here. The migration itself never
 runs on production without the owner's approval (`AGENTS.md`, rule 7).
-Open question for PR #35: whether the counts can also be produced by a
-read-only command before the migration, instead of only inside it.
+The open question is settled with the approval: a **read-only command is
+required**, not optional. It produces the three counts against production or a
+restored copy without writing anything, it is runnable before the migration and
+independently of it, it opens no transaction that writes, and its output is
+what the owner decides from. Logging the counts only from inside the migration
+would mean learning them at the moment it is too late to act on them.
 
-## D-021 · 2026-11-28 · Proposed
+## D-021 · 2026-11-30 · Accepted (owner)
 
-**SC-023's scope is extended to the files its design requires.** Proposed. The
-issue named migrations, the tip collections, the immutability module, the
+**SC-023's scope is extended to the files its design requires.** Approved by
+the owner on 2026-11-30 as a narrowly scoped, one-time exception. The issue
+named migrations, the tip collections, the immutability module, the
 tests and `docs/DATABASE.md`. PR #35 also changes:
 
 - `src/payload.config.ts`: one line registering the new collection (the PR
@@ -299,3 +359,223 @@ tests and `docs/DATABASE.md`. PR #35 also changes:
 Like D-016, this is a one-time exception for PR #35 and does not lift the
 file-ownership rule. `src/payload.config.ts` and `src/payload-types.ts` stay
 shared hotspots: SC-026 will also change them and rebases after SC-023.
+
+## D-022 · 2026-11-30 · Accepted (owner) with amendments
+
+**The rules the published record has to satisfy, beyond the correction
+model.** Approved by the owner on 2026-11-30 with the amendments below folded
+in. They are requirements on SC-023, not a new package, and each is enforced
+in the database, because the administration panel is one of several ways a row
+can change.
+
+### 1. Cancellation integrity
+
+- `CANCELLED` stays distinct from `VOIDED`. `VOIDED` is a result, a returned
+  stake. `CANCELLED` is withdrawing a claim that should not have been
+  published. Neither ever silently becomes the other.
+- Cancellation is allowed **only before the earliest event of the analysis
+  starts**, judged by the authoritative database clock. After that moment it is
+  refused, even while the analysis is still technically `PUBLISHED`.
+- Every cancellation requires an immutable audit record in the same
+  transaction: the authenticated administrator's identity, the reason and a
+  database-generated timestamp. Append-only, like a correction.
+- Cancelled analyses stay publicly visible, labelled, with their reason.
+- **A separate cancellation count is published next to the performance
+  figures.** It is not folded into any other number.
+- **Statistical treatment, exactly.** A cancelled analysis is excluded from
+  every performance figure: tips counted, wins, losses, voids, staked units,
+  profit, ROI, hit rate, average odds, drawdown and longest losing run. It
+  appears only in the public history and in its own count. This exclusion is
+  honest **because** of the deadline above: a cancellation can only happen
+  before the event starts, so a cancelled analysis can never have a known
+  result and cancelling can never remove a loss from the record.
+- **`VOIDED` needs the same discipline.** Approved by the owner on
+  2026-11-30. The review of PR #35 found that `PUBLISHED → VOIDED` is today
+  unconditioned and unrecorded, which makes it a way to drop a losing analysis
+  out of the figures without leaving a trace; a strict `CANCELLED` beside an
+  unguarded `VOIDED` would change nothing. So `VOIDED` is permitted only when
+  no leg has been decided as won or lost, and it requires the same immutable
+  audit record with actor, reason and database timestamp.
+- **A void needs a legitimate, auditable reason, and pending legs are not
+  one.** Undecided legs are a precondition, never a justification. The reason
+  is chosen from a defined set and is checked against observable state rather
+  than merely typed: a void because the event was postponed or called off
+  must match that event's status, and a void because the bookmaker voided the
+  market must match a leg recorded as void. A reason that nothing corroborates
+  is refused.
+- **Rescheduling never reopens cancellation.** Once the earliest event has
+  started, eligibility is closed for good. Moving a start time later cannot
+  bring it back, so the deadline is judged against the earliest of the start
+  recorded in the publication snapshot and the current start, and an event
+  that has ever been observed as started or finished closes eligibility
+  whatever its start time later says.
+
+### 2. Publication integrity
+
+- A tip cannot be published once its earliest event has started.
+- The deadline is judged by the **actual database wall clock, read after the
+  row locks are taken**. PostgreSQL's `now()` is the transaction start time and
+  must not be the sole authority for a deadline: a transaction that opened
+  before kick-off and commits after it would otherwise pass. `clock_timestamp()`
+  after locking is what decides.
+- **The publication timestamp is generated by the database, never accepted
+  from the caller.** The single exception is a fixture database, where the seed
+  legitimately publishes back-dated rows; that path is recognised by the
+  fixture markers SC-022 already uses and can never apply in production.
+- **One clock reading after locking is not enough.** A transaction can take
+  its locks before kick-off, pass the check, and then delay its commit until
+  after kick-off, so the published row becomes visible only once the result is
+  known. The defence is layered and its limits are stated rather than implied:
+  a deferred constraint trigger re-evaluates the deadline at commit; the
+  restricted runtime role carries transaction and idle-in-transaction
+  timeouts, so a session cannot simply be parked; the publication is refused
+  when the commit-time clock is further from the database-set publication time
+  than a defined tolerance; and the diagnostics list rows whose timing looks
+  implausible. What this does not cover is a role that owns the tables, which
+  can disable triggers outright. That is why the roles are separated below,
+  and it is written down rather than assumed.
+- An event rescheduled concurrently is read under the same lock, so the check
+  cannot race it; and an event already carrying a started, finished, postponed
+  or cancelled status is refused regardless of the clock.
+- Publication also requires that no leg is already decided and that
+  `settled_at` is empty, so a draft cannot be settled first and published
+  afterwards.
+- Regression tests cover a transaction that takes its locks before the start
+  and commits after it, a transaction held open past the tolerance without
+  crossing the start, and the ordinary cases either side of kick-off.
+
+### 3. Attribution
+
+- The author comes from a **verified, authorised administrator session** and
+  from nothing else. A caller-supplied `actor` is ignored, never used as a
+  default; a write without such a session is refused rather than attributed.
+- Two identities are recorded and they are not the same thing: a **stable
+  administrator identifier** that does not change when a display name does, and
+  a **display identity for the audit trail**. **Private administrator email
+  addresses are never used as the public display identity** and never reach a
+  public projection.
+- The PostgreSQL `session_user` is recorded separately as the database's own
+  witness. It is not the application identity and is never shown as the author.
+- The **trust boundary is written down and tested**: which writes can be
+  attributed at all, what happens on a direct SQL write, how an automated
+  process identifies itself through its own named role, and the fact that a
+  role owning the tables can disable the triggers. `docs/DATABASE.md` states
+  this plainly rather than implying it.
+
+### 4. Public history
+
+- Every published analysis stays publicly reachable for its whole life.
+- Corrections and cancellations are **disclosed on the record they belong to**.
+  A corrected result that changes with no visible trace is the failure this
+  whole package exists to prevent.
+- Ordinary pagination and filters the reader chooses are fine. What is not
+  fine is a **default view that drops records for having an unfavourable
+  outcome**.
+- The existing restrictions on unpublished drafts and on delayed premium
+  content are unchanged by any of this.
+
+### 5. Database and concurrency
+
+- **Three database roles, least privilege.** An **owner** role that owns the
+  schema and can change it; a **migration** role that runs migrations; and a
+  **restricted runtime** role that the application uses, which can read and
+  write rows but cannot create, alter or drop objects, cannot disable or
+  replace triggers, and cannot set the database-level fixture marker. Grants
+  are explicit and default privileges are set, so a table created by a later
+  migration is usable without a manual grant. The runtime role also carries
+  transaction and idle-in-transaction timeouts, which is what bounds the
+  commit-delay case in rule 2. `docs/DATABASE.md` describes the three roles
+  and what each can do; the deployment step itself is the owner's. The owner
+  approved this three-role model on 2026-11-30.
+- **Additional acceptance tests, added by the owner.** The implementation is
+  not accepted without tests for: the transaction and idle-in-transaction
+  timeouts being **configurable** and actually applied to the runtime role;
+  **deadline enforcement** at publication and at commit, including the
+  commit-delay case; and the **complete migration rollback chain**, every down
+  migration in order, with the audit records preserved or the rollback
+  refused at each step.
+- **Rollback preserves the audit trail or refuses.** Two readings, both
+  binding. A transaction that rolls back removes the change and its audit
+  record together, never the change alone. A schema rollback, a down
+  migration, refuses to run while any correction, cancellation or void record
+  exists, rather than deleting the trail and leaving the corrected results
+  behind.
+- **The fixture exception is a property of the database, not of a row.** Rule
+  6 forbids publishing fixture-marked data, while the seed legitimately
+  publishes fixture tips in a disposable database; both hold because the
+  exception is keyed on the database itself. SC-022 already marks a disposable
+  database by its name and by a database-level comment, and setting that
+  comment requires the owning role. The restricted runtime role therefore
+  cannot mint the exception, production never carries the marker, and the
+  check runs on every publication rather than once at start-up. The deployment
+  procedure asserts that the production database carries no such marker.
+- Atomicity, the append-only guarantees and one consistent lock order are
+  preserved across publication, correction, cancellation, voiding and
+  settlement.
+- Tested: concurrent writers, rollback, migration up and down and up again,
+  database privileges in an environment whose grants predate the new table,
+  and the direct SQL path.
+- **SC-022's fixture isolation is not weakened**, and its legitimate
+  disposable-database tests keep working. Fixture recognition is the mechanism
+  that lets the seed publish back-dated rows without opening that door in
+  production.
+- **SC-024's public projection and fixture-exclusion requirements are
+  preserved** in full.
+- The read-only diagnostics of D-020 run before the production migration.
+
+### 6. Demonstration data
+
+- A tip whose selections refer to fixture-marked data cannot be published, and
+  no fixture row reaches a public projection, statistic, feed, export or the
+  history. Enforced where the data lives, not only where it is displayed. This
+  is the criterion D-016 already set and D-005 repeats for the design preview.
+
+Rules 1 and 2 widen SC-023 beyond the issue as written; the owner approved
+that widening with this decision. The file ownership it needs is listed in
+D-019, point 7, and nowhere else.
+
+## D-023 · 2026-11-30 · Accepted (owner)
+
+**A temporary reviewer while Codex is unavailable.** Codex has exhausted its
+usage limit until 2026-12-04 19:53. D-017's rule, that the author of a change
+never approves it, is not up for discussion and nothing here touches it. What
+is proposed is who performs the independent review in the meantime, and what
+that review is worth.
+
+Accepted by the owner on 2026-11-30 as proposed, without trimming:
+
+1. **The substitute is a fresh agent instance that took no part in writing the
+   change**, works from the PR and the issue rather than from the author's
+   reasoning, and records its own verdict. It is never the implementing
+   instance, and never an instance that has been given the author's working
+   notes.
+2. **A substitute review is not a weaker review.** It carries every acceptance
+   requirement of the issue and must produce **full runtime evidence**: the
+   database suite actually run with its real output, the build actually
+   completed, and the migration exercised, rather than the author's numbers
+   repeated back. A review that cannot produce the evidence reports that it
+   could not, and the verdict stays incomplete.
+3. **Security verification is not waived because Codex is away.** For the
+   security packages, SC-017, SC-018, SC-019, SC-023 and SC-026, a substitute
+   review is **preparatory**: it may find and close problems, but it does not
+   replace the Codex review, and none of those PRs merges on a substitute
+   verdict alone. They wait for Codex, or for a human reviewer the owner
+   names.
+4. For packages that are not security-relevant, a substitute review with full
+   runtime evidence may stand as the independent review, and the owner merges
+   on it.
+5. **The family limitation is recorded, not glossed over.** The implementer
+   and the substitute are both Claude-family models. That is a weaker form of
+   independence than two different vendors, which is exactly why point 3
+   exists. The private review of PR #35 raised this about itself, correctly.
+6. **A preparatory review never authorizes a security-sensitive merge on
+   its own.** The owner confirmed this requirement explicitly. A substitute
+   verdict on SC-017, SC-018, SC-019, SC-023 or SC-026 is input to the
+   decision, not the decision, and is never cited as the independent review
+   that D-017 requires.
+7. The arrangement **ends when Codex returns** on 2026-12-04 or when the owner
+   says so, whichever is first. It is not a precedent for ordinary weeks.
+
+Cost accepted with this decision: the security PRs still wait for Codex or a
+named human reviewer, so the substitute shortens preparation, not the wait for
+the merge-grade review.
