@@ -943,10 +943,6 @@ export interface Sport {
   active: boolean;
   sortOrder: number;
   /**
-   * Set by the database when the first tip that depends on this row is published. From then on the fields that give that tip its meaning are frozen.
-   */
-  recordLockedAt?: string | null;
-  /**
    * Set by the development seed so seeded rows can be purged. Null for real data.
    */
   seedMarker?: string | null;
@@ -980,10 +976,6 @@ export interface Competition {
     | number
     | boolean
     | null;
-  /**
-   * Set by the database when the first tip that depends on this row is published. From then on the fields that give that tip its meaning are frozen.
-   */
-  recordLockedAt?: string | null;
   /**
    * Set by the development seed. Null for real data.
    */
@@ -1035,10 +1027,6 @@ export interface SportingEvent {
     | number
     | boolean
     | null;
-  /**
-   * Set by the database when the first tip that depends on this row is published. From then on the fields that give that tip its meaning are frozen.
-   */
-  recordLockedAt?: string | null;
   /**
    * Set by the development seed. Null for real data.
    */
@@ -1133,6 +1121,16 @@ export interface Tip {
    * The partner application's own id, when the tip arrived that way. The idempotency key — see docs/tip-ingestion-contract.md.
    */
   ingestionExternalId?: string | null;
+  snapshotSportCode?: string | null;
+  snapshotSportName?: string | null;
+  /**
+   * Captured by the database at publication and frozen with the tip. If "reconstructed" is set, the value was copied from live data when this snapshot was introduced and is not a verified value at publication.
+   */
+  snapshotTakenAt?: string | null;
+  /**
+   * Captured by the database at publication and frozen with the tip. If "reconstructed" is set, the value was copied from live data when this snapshot was introduced and is not a verified value at publication.
+   */
+  snapshotReconstructed?: boolean | null;
   /**
    * Set by the development seed. Null for real data.
    */
@@ -1182,6 +1180,18 @@ export interface TipSelection {
    * When this leg got its outcome.
    */
   settledAt?: string | null;
+  snapshotHomeName?: string | null;
+  snapshotAwayName?: string | null;
+  snapshotStartsAt?: string | null;
+  snapshotCompetitionName?: string | null;
+  /**
+   * Captured by the database at publication and frozen with the tip. If "reconstructed" is set, the value was copied from live data when this snapshot was introduced and is not a verified value at publication.
+   */
+  snapshotTakenAt?: string | null;
+  /**
+   * Captured by the database at publication and frozen with the tip. If "reconstructed" is set, the value was copied from live data when this snapshot was introduced and is not a verified value at publication.
+   */
+  snapshotReconstructed?: boolean | null;
   /**
    * Set by the development seed. Null for real data.
    */
@@ -1904,7 +1914,6 @@ export interface SportsSelect<T extends boolean = true> {
   name?: T;
   active?: T;
   sortOrder?: T;
-  recordLockedAt?: T;
   seedMarker?: T;
   updatedAt?: T;
   createdAt?: T;
@@ -1918,7 +1927,6 @@ export interface CompetitionsSelect<T extends boolean = true> {
   name?: T;
   country?: T;
   externalRefs?: T;
-  recordLockedAt?: T;
   seedMarker?: T;
   updatedAt?: T;
   createdAt?: T;
@@ -1935,7 +1943,6 @@ export interface SportingEventsSelect<T extends boolean = true> {
   status?: T;
   finalScore?: T;
   externalRefs?: T;
-  recordLockedAt?: T;
   seedMarker?: T;
   updatedAt?: T;
   createdAt?: T;
@@ -1958,6 +1965,10 @@ export interface TipsSelect<T extends boolean = true> {
   sourcesSummary?: T;
   settledAt?: T;
   ingestionExternalId?: T;
+  snapshotSportCode?: T;
+  snapshotSportName?: T;
+  snapshotTakenAt?: T;
+  snapshotReconstructed?: T;
   seedMarker?: T;
   updatedAt?: T;
   createdAt?: T;
@@ -1977,6 +1988,12 @@ export interface TipSelectionsSelect<T extends boolean = true> {
   closingOdds?: T;
   outcome?: T;
   settledAt?: T;
+  snapshotHomeName?: T;
+  snapshotAwayName?: T;
+  snapshotStartsAt?: T;
+  snapshotCompetitionName?: T;
+  snapshotTakenAt?: T;
+  snapshotReconstructed?: T;
   seedMarker?: T;
   updatedAt?: T;
   createdAt?: T;

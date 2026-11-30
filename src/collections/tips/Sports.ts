@@ -2,9 +2,8 @@ import type { CollectionConfig } from 'payload'
 
 import { canAccessAdminPanel, isAdmin } from '@/lib/access'
 import {
-  blockRecordedReferenceDeletion,
-  lockRecordedReference,
-  recordLockedAtField,
+  blockDependedReferenceDeletion,
+  guardParentReference,
 } from '@/lib/tips/immutability'
 
 /**
@@ -66,7 +65,6 @@ export const Sports: CollectionConfig = {
       validate: (value: unknown) =>
         Number.isInteger(value) ? true : 'sortOrder must be an integer.',
     },
-    recordLockedAtField,
     {
       name: 'seedMarker',
       type: 'text',
@@ -78,9 +76,9 @@ export const Sports: CollectionConfig = {
     },
   ],
   hooks: {
-    // Frozen fields first, for the same reason as on the tip.
-    beforeValidate: [lockRecordedReference('sports')],
-    beforeDelete: [blockRecordedReferenceDeletion('sports')],
+    // A sport a published tip depends on cannot be deleted.
+    beforeValidate: [guardParentReference('sports')],
+    beforeDelete: [blockDependedReferenceDeletion('sports')],
   },
   labels: { singular: 'Sport', plural: 'Sporty' },
   timestamps: true,

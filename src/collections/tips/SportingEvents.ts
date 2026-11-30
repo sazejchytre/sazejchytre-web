@@ -3,9 +3,8 @@ import { APIError } from 'payload'
 
 import { canAccessAdminPanel, isAdmin } from '@/lib/access'
 import {
-  blockRecordedReferenceDeletion,
-  lockRecordedReference,
-  recordLockedAtField,
+  blockDependedReferenceDeletion,
+  guardParentReference,
 } from '@/lib/tips/immutability'
 import { EVENT_STATUSES, toOptions } from '@/lib/tips/constants'
 
@@ -138,7 +137,6 @@ export const SportingEvents: CollectionConfig = {
           'Provider id map. The partner application resolves tips against this — see docs/tip-ingestion-contract.md.',
       },
     },
-    recordLockedAtField,
     {
       name: 'seedMarker',
       type: 'text',
@@ -149,13 +147,13 @@ export const SportingEvents: CollectionConfig = {
     },
   ],
   hooks: {
-    // Frozen fields first: a locked fixture reports immutability rather than
-    // whichever score rule the new value happened to break.
+    // A published tip keeps its own snapshot of this fixture, so names and
+    // kick-off stay editable; only re-pointing and deletion are guarded.
     beforeValidate: [
-      lockRecordedReference('sporting-events'),
+      guardParentReference('sporting-events'),
       enforceScoreMatchesStatus,
     ],
-    beforeDelete: [blockRecordedReferenceDeletion('sporting-events')],
+    beforeDelete: [blockDependedReferenceDeletion('sporting-events')],
   },
   labels: { singular: 'Událost', plural: 'Události' },
   timestamps: true,

@@ -38,12 +38,9 @@ export async function readProtectedTriggers(client: pg.Client) {
     'tip_corrections_no_update',
     'tip_corrections_no_delete',
     'tip_corrections_no_truncate',
-    'sporting_events_locked_after_publication',
-    'sporting_events_no_delete_after_publication',
-    'competitions_locked_after_publication',
-    'competitions_no_delete_after_publication',
-    'sports_locked_after_publication',
-    'sports_no_delete_after_publication',
+    'sporting_events_guard_published_dependency',
+    'competitions_guard_published_dependency',
+    'sports_guard_published_dependency',
     'credit_notes_total_within_invoice',
   ]) {
     assert.ok(names.has(required), `Missing database protection: ${required}`)

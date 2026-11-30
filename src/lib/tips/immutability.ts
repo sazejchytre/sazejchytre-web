@@ -89,20 +89,18 @@ export const MUTABLE_SELECTION_FIELDS_AFTER_PUBLICATION: readonly string[] = [
 ] as const
 
 /**
- * Fields of a reference row (event, competition, sport) that may still change
- * once a published tip depends on it. Everything else is the published
- * meaning of that tip: which fixture, when it started, which competition and
- * which sport.
+ * The parent references of a reference row: what it hangs under, and the
+ * provider ids that say which real-world fixture or league it is. Once a
+ * published tip depends on a row, these cannot be re-pointed and the row
+ * cannot be deleted. Everything else stays editable: the published record
+ * reads its own snapshot, not these rows.
  */
-export const MUTABLE_REFERENCE_FIELDS_AFTER_PUBLICATION: Readonly<
+export const PARENT_REFERENCE_FIELDS: Readonly<
   Record<'sporting-events' | 'competitions' | 'sports', readonly string[]>
 > = Object.freeze({
-  // The fixture still has to be played and scored after the tip is out.
-  'sporting-events': ['status', 'finalScore', 'externalRefs'],
-  // Provider mapping only.
-  competitions: ['externalRefs'],
-  // Whether NEW tips may be published for it, and its place in a list.
-  sports: ['active', 'sortOrder'],
+  'sporting-events': ['competition', 'externalRefs'],
+  competitions: ['sport', 'externalRefs'],
+  sports: [],
 })
 
 const offendingFields = (
@@ -708,16 +706,16 @@ export const blockSelectionRemovedFromPublishedTip: CollectionBeforeDeleteHook =
 /* -------------------------------------------------------------------------- */
 
 /**
- * The public record reads the fixture, its kick-off, its competition and the
- * sport from these rows, not from a copy. So once a published tip depends on
- * a row, the fields that give the tip its meaning are frozen as well.
- *
- * The database decides when that is: publication stamps `recordLockedAt` on
- * every event, competition and sport the tip refers to, inside the same
- * transaction and under the same locks as the status change. These hooks only
- * read that stamp and turn the trigger's refusal into a readable sentence.
+ * A published tip keeps its meaning through the snapshot written onto it and
+ * its selections at publication (D-019), so these rows are ordinary editable
+ * data again: a renamed league, a corrected typo, a new kick-off time. Two
+ * narrow guards remain on a row a published tip depends on, enforced by the
+ * database (`record_reference_guard`) and mirrored here for a readable
+ * error: it cannot be deleted, and its parent reference cannot be re-pointed
+ * (an existing provider id in `externalRefs` cannot be changed or removed;
+ * a new one may be added).
  */
-type ReferenceSlug = keyof typeof MUTABLE_REFERENCE_FIELDS_AFTER_PUBLICATION
+type ReferenceSlug = keyof typeof PARENT_REFERENCE_FIELDS
 
 const REFERENCE_LABELS: Readonly<Record<ReferenceSlug, string>> = {
   'sporting-events': 'Událost',
@@ -725,28 +723,121 @@ const REFERENCE_LABELS: Readonly<Record<ReferenceSlug, string>> = {
   sports: 'Sport',
 }
 
-const isRecordLocked = (doc: Record<string, unknown> | undefined): boolean =>
-  doc?.recordLockedAt !== null && doc?.recordLockedAt !== undefined
+/** Ids of the events a published (non-draft) tip refers to, among `eventIds`. */
+const dependedEventCount = async (
+  req: Parameters<CollectionBeforeValidateHook>[0]['req'],
+  eventIds: readonly (number | string)[],
+): Promise<number> => {
+  if (eventIds.length === 0) return 0
 
-/** Refuse an edit to a frozen field of a row a published tip depends on. */
-export const lockRecordedReference =
+  const { totalDocs } = await req.payload.count({
+    collection: 'tip-selections',
+    where: {
+      and: [
+        { sportingEvent: { in: [...eventIds] } },
+        { 'tip.status': { not_equals: 'DRAFT' } },
+      ],
+    },
+    overrideAccess: true,
+    req,
+  })
+
+  return totalDocs
+}
+
+const idsOf = async (
+  req: Parameters<CollectionBeforeValidateHook>[0]['req'],
+  collection: 'sporting-events' | 'competitions',
+  field: 'competition' | 'sport',
+  parentIds: readonly (number | string)[],
+): Promise<(number | string)[]> => {
+  if (parentIds.length === 0) return []
+
+  const found = await req.payload.find({
+    collection,
+    where: { [field]: { in: [...parentIds] } },
+    depth: 0,
+    limit: 0,
+    pagination: false,
+    overrideAccess: true,
+    req,
+  })
+
+  return found.docs.map((doc) => doc.id)
+}
+
+/** Does a published tip depend on this row? */
+const isDependedOn = async (
+  req: Parameters<CollectionBeforeValidateHook>[0]['req'],
+  slug: ReferenceSlug,
+  id: number | string,
+): Promise<boolean> => {
+  if (slug === 'sporting-events') {
+    return (await dependedEventCount(req, [id])) > 0
+  }
+
+  if (slug === 'competitions') {
+    const events = await idsOf(req, 'sporting-events', 'competition', [id])
+    return (await dependedEventCount(req, events)) > 0
+  }
+
+  const { totalDocs } = await req.payload.count({
+    collection: 'tips',
+    where: { and: [{ sport: { equals: id } }, { status: { not_equals: 'DRAFT' } }] },
+    overrideAccess: true,
+    req,
+  })
+
+  if (totalDocs > 0) return true
+
+  const competitions = await idsOf(req, 'competitions', 'sport', [id])
+  const events = await idsOf(req, 'sporting-events', 'competition', competitions)
+  return (await dependedEventCount(req, events)) > 0
+}
+
+/** True when an existing provider id is changed or removed. */
+const repointsExternalRefs = (before: unknown, after: unknown): boolean => {
+  if (before === null || before === undefined) return false
+
+  if (typeof before !== 'object' || Array.isArray(before)) {
+    return !isSameValue(after, before)
+  }
+
+  const next = (after ?? {}) as Record<string, unknown>
+
+  return Object.entries(before as Record<string, unknown>).some(
+    ([key, value]) => !isSameValue(next[key], value),
+  )
+}
+
+/** Refuse re-pointing the parent reference of a row a published tip needs. */
+export const guardParentReference =
   (slug: ReferenceSlug): CollectionBeforeValidateHook =>
-  ({ data, operation, originalDoc }) => {
-    if (operation !== 'update' || !isRecordLocked(originalDoc)) {
+  async ({ data, operation, originalDoc, req }) => {
+    if (operation !== 'update' || !originalDoc) {
       return data
     }
 
-    const offending = offendingFields(
-      data as Record<string, unknown> | undefined,
-      originalDoc as Record<string, unknown>,
-      MUTABLE_REFERENCE_FIELDS_AFTER_PUBLICATION[slug],
-    )
+    const incoming = (data ?? {}) as Record<string, unknown>
+    const original = originalDoc as Record<string, unknown>
 
-    if (offending.length > 0) {
+    const repointed = PARENT_REFERENCE_FIELDS[slug].filter((field) => {
+      if (!(field in incoming)) return false
+
+      return field === 'externalRefs'
+        ? repointsExternalRefs(original[field], incoming[field])
+        : !isSameValue(incoming[field], original[field])
+    })
+
+    if (repointed.length === 0) {
+      return data
+    }
+
+    if (await isDependedOn(req, slug, original.id as number)) {
       throw new APIError(
-        `${REFERENCE_LABELS[slug]} je součástí publikovaného tipu a tato pole jsou neměnná: ` +
-          `${offending.join(', ')}. Lze měnit jen: ` +
-          `${MUTABLE_REFERENCE_FIELDS_AFTER_PUBLICATION[slug].join(', ')}.`,
+        `${REFERENCE_LABELS[slug]} je součástí publikovaného tipu a její nadřazenou vazbu nelze ` +
+          `přesměrovat (${repointed.join(', ')}). Názvy a čas lze upravit; publikovaný ` +
+          'záznam si drží svůj snímek.',
         403,
       )
     }
@@ -755,18 +846,10 @@ export const lockRecordedReference =
   }
 
 /** A row a published tip depends on cannot be deleted. */
-export const blockRecordedReferenceDeletion =
+export const blockDependedReferenceDeletion =
   (slug: ReferenceSlug): CollectionBeforeDeleteHook =>
   async ({ id, req }) => {
-    const doc = await req.payload.findByID({
-      collection: slug,
-      id: String(id),
-      depth: 0,
-      overrideAccess: true,
-      req,
-    })
-
-    if (isRecordLocked(doc as unknown as Record<string, unknown>)) {
+    if (await isDependedOn(req, slug, id)) {
       throw new APIError(
         `${REFERENCE_LABELS[slug]} je součástí publikovaného tipu a nelze ji smazat.`,
         403,
@@ -775,22 +858,25 @@ export const blockRecordedReferenceDeletion =
   }
 
 /**
- * The stamp itself, as a read-only field. Field access refuses every write
- * through Payload; the trigger refuses every write that changes it once set.
+ * Snapshot fields, written by the database at publication and frozen with the
+ * tip. Read-only in the panel; the hooks and triggers refuse any change once
+ * the tip is published.
  */
-export const recordLockedAtField: Field = {
-  name: 'recordLockedAt',
-  type: 'date',
-  index: true,
-  access: {
-    create: () => false,
-    update: () => false,
+const snapshotNote =
+  'Captured by the database at publication and frozen with the tip. ' +
+  'If "reconstructed" is set, the value was copied from live data when this ' +
+  'snapshot was introduced and is not a verified value at publication.'
+
+export const snapshotStateFields: Field[] = [
+  {
+    name: 'snapshotTakenAt',
+    type: 'date',
+    admin: { readOnly: true, position: 'sidebar', description: snapshotNote },
   },
-  admin: {
-    readOnly: true,
-    position: 'sidebar',
-    description:
-      'Set by the database when the first tip that depends on this row is published. ' +
-      'From then on the fields that give that tip its meaning are frozen.',
+  {
+    name: 'snapshotReconstructed',
+    type: 'checkbox',
+    defaultValue: false,
+    admin: { readOnly: true, position: 'sidebar', description: snapshotNote },
   },
-}
+]

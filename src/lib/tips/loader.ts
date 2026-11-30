@@ -31,6 +31,19 @@
  * memory and the statement time bounded, and — more importantly — makes a
  * truncated read impossible to miss: a page that came back short ends the
  * loop, and a page that came back full is followed by another request.
+ *
+ * ──────────────────────────────────────────────────────────────────────────
+ * IT READS THE SNAPSHOT, NOT THE LIVE ROWS (D-019)
+ *
+ * The fixture names, the kick-off, the competition and the sport come from
+ * the snapshot the database wrote onto the tip and its selections at
+ * publication, never from the live event, competition or sport, which stay
+ * editable. A snapshot reconstructed when snapshots were introduced is not a
+ * verified value at publication, so it is left out (empty name, no start,
+ * `snapshotReconstructed: true`) rather than passed off as one.
+ *
+ * Corrections and closures are disclosed on the record they belong to
+ * (D-022 rule 4): every `tip-corrections` row and the closing audit event.
  */
 import type { Payload, PayloadRequest } from 'payload'
 
@@ -73,15 +86,46 @@ export type PublicTip = Omit<TrackRecordTip, 'selections'> &
     /** Only ever rendered when `tipDisclosure` says so. */
     rationale: unknown
     selections: readonly PublicSelection[]
+    /** The sport snapshot was reconstructed, not recorded at publication. */
+    snapshotReconstructed: boolean
+    /** Every recorded correction of a result of this tip, oldest first. */
+    corrections: readonly PublicCorrection[]
+    /** How the tip was closed when that was a recorded act (a void). */
+    closure: PublicClosure | null
   }
 
 export type PublicSelection = SelectionResult & {
+  id: number | string
   market: string
   selection: string
   line: string | null
+  /** From the publication snapshot; empty when it was reconstructed. */
   eventName: string
   eventStartsAt: Date | string | null
   minimumOddsThousandths: number | null
+  snapshotReconstructed: boolean
+}
+
+/**
+ * A correction, as the public record discloses it. No author: the record says
+ * that and when a result was corrected and why, not who in the team did it.
+ * Closing prices are disclosed only once the tip is closed, like the price.
+ */
+export type PublicCorrection = {
+  selectionId: number | string
+  recordedAt: Date | string | null
+  previousOutcome: SelectionOutcome
+  newOutcome: SelectionOutcome
+  previousClosingOdds: number | null
+  newClosingOdds: number | null
+  reason: string
+}
+
+export type PublicClosure = {
+  kind: 'VOIDED'
+  reason: string | null
+  note: string | null
+  recordedAt: Date | string | null
 }
 
 /* -------------------------------------------------------------------------- */
@@ -90,18 +134,8 @@ export type PublicSelection = SelectionResult & {
 
 type Related = { id: number | string } & Record<string, unknown>
 
-const relatedName = (value: unknown, field = 'name'): string => {
-  if (typeof value === 'object' && value !== null) {
-    const name = (value as Related)[field]
-
-    if (typeof name === 'string') return name
-  }
-
-  return ''
-}
-
 /**
- * A fixture's display name: `Pardubice – Sparta`.
+ * A fixture's display name: `Pardubice – Sparta`, from the snapshot.
  *
  * `sporting-events` has NO `name` field — it has `homeName` and `awayName`,
  * because a fixture is two sides and storing a joined string would mean
@@ -117,9 +151,11 @@ const relatedName = (value: unknown, field = 'name'): string => {
  * An en dash with spaces, which is the Czech convention for a fixture, not a
  * hyphen and not an em dash.
  */
-const eventDisplayName = (value: unknown): string => {
-  const home = relatedName(value, 'homeName')
-  const away = relatedName(value, 'awayName')
+const eventDisplayName = (row: Record<string, unknown>): string => {
+  const home =
+    typeof row.snapshotHomeName === 'string' ? row.snapshotHomeName : ''
+  const away =
+    typeof row.snapshotAwayName === 'string' ? row.snapshotAwayName : ''
 
   if (home !== '' && away !== '') {
     return `${home} – ${away}`
@@ -138,9 +174,12 @@ const eventDisplayName = (value: unknown): string => {
  * every leg has one.
  */
 const toSelection = (row: Record<string, unknown>): PublicSelection => {
-  const event = row.sportingEvent
+  // A reconstructed snapshot is today's value under yesterday's label, so
+  // it is left out rather than presented as the value at publication.
+  const reconstructed = row.snapshotReconstructed === true
 
   return {
+    id: row.id as number,
     outcome: row.outcome as SelectionOutcome,
     // The field names match `SelectionResult` in settlement.ts exactly, so a
     // loaded row can be handed to the arithmetic without a second mapping
@@ -153,27 +192,35 @@ const toSelection = (row: Record<string, unknown>): PublicSelection => {
     market: typeof row.market === 'string' ? row.market : '',
     selection: typeof row.selection === 'string' ? row.selection : '',
     line: typeof row.line === 'string' && row.line !== '' ? row.line : null,
-    eventName: eventDisplayName(event),
-    eventStartsAt:
-      typeof event === 'object' && event !== null
-        ? (((event as Related).startsAt as string | null) ?? null)
-        : null,
+    eventName: reconstructed ? '' : eventDisplayName(row),
+    eventStartsAt: reconstructed
+      ? null
+      : ((row.snapshotStartsAt as string | null | undefined) ?? null),
     minimumOddsThousandths:
       row.minimumOdds === null || row.minimumOdds === undefined
         ? null
         : Number(row.minimumOdds),
+    snapshotReconstructed: reconstructed,
   }
 }
 
 const toPublicTip = (
   row: Record<string, unknown>,
   selections: readonly PublicSelection[],
+  disclosure: Disclosure = EMPTY_DISCLOSURE,
 ): PublicTip => ({
   id: row.id as number,
   slug: typeof row.slug === 'string' ? row.slug : '',
   title: typeof row.title === 'string' ? row.title : '',
-  sportCode: relatedName(row.sport, 'code') || relatedName(row.sport),
-  sportName: relatedName(row.sport),
+  // The code is the sport's stable identifier and is kept even for a
+  // reconstructed snapshot; its display name is not.
+  sportCode:
+    typeof row.snapshotSportCode === 'string' ? row.snapshotSportCode : '',
+  sportName:
+    row.snapshotReconstructed === true ||
+    typeof row.snapshotSportName !== 'string'
+      ? ''
+      : row.snapshotSportName,
   status: row.status as TipStatus,
   publishedAt: (row.publishedAt as string | null) ?? null,
   publicAt: (row.publicAt as string | null) ?? null,
@@ -182,6 +229,14 @@ const toPublicTip = (
   settledAt: (row.settledAt as string | null) ?? null,
   rationale: row.rationale ?? null,
   selections,
+  snapshotReconstructed: row.snapshotReconstructed === true,
+  corrections: (disclosure.corrections.get(row.id as number) ?? []).map(
+    (correction) =>
+      row.status === 'SETTLED' || row.status === 'VOIDED'
+        ? correction
+        : { ...correction, previousClosingOdds: null, newClosingOdds: null },
+  ),
+  closure: disclosure.closures.get(row.id as number) ?? null,
 })
 
 /* -------------------------------------------------------------------------- */
@@ -191,6 +246,88 @@ const toPublicTip = (
 type LoadArgs = {
   payload: Payload
   req?: PayloadRequest
+}
+
+type Disclosure = {
+  corrections: Map<number | string, PublicCorrection[]>
+  closures: Map<number | string, PublicClosure>
+}
+
+const EMPTY_DISCLOSURE: Disclosure = {
+  corrections: new Map(),
+  closures: new Map(),
+}
+
+const idOf = (value: unknown): number | string =>
+  typeof value === 'object' && value !== null
+    ? (value as Related).id
+    : (value as number | string)
+
+/** Corrections and recorded closures of the given tips, grouped by tip id. */
+const loadDisclosureFor = async (
+  { payload, req }: LoadArgs,
+  tipIds: readonly (number | string)[],
+): Promise<Disclosure> => {
+  const disclosure: Disclosure = { corrections: new Map(), closures: new Map() }
+
+  if (tipIds.length === 0) return disclosure
+
+  const corrections = await payload.find({
+    collection: 'tip-corrections',
+    depth: 0,
+    limit: 0,
+    pagination: false,
+    overrideAccess: true,
+    ...(req ? { req } : {}),
+    sort: 'id',
+    where: { tip: { in: [...tipIds] } },
+  })
+
+  for (const row of corrections.docs as unknown as Record<string, unknown>[]) {
+    const tipId = idOf(row.tip)
+    const list = disclosure.corrections.get(tipId) ?? []
+    list.push({
+      selectionId: idOf(row.selection),
+      recordedAt: (row.recordedAt as string | null) ?? null,
+      previousOutcome: row.previousOutcome as SelectionOutcome,
+      newOutcome: row.newOutcome as SelectionOutcome,
+      previousClosingOdds:
+        row.previousClosingOdds === null ||
+        row.previousClosingOdds === undefined
+          ? null
+          : Number(row.previousClosingOdds),
+      newClosingOdds:
+        row.newClosingOdds === null || row.newClosingOdds === undefined
+          ? null
+          : Number(row.newClosingOdds),
+      reason: typeof row.reason === 'string' ? row.reason : '',
+    })
+    disclosure.corrections.set(tipId, list)
+  }
+
+  const closures = await payload.find({
+    collection: 'tip-audit-events',
+    depth: 0,
+    limit: 0,
+    pagination: false,
+    overrideAccess: true,
+    ...(req ? { req } : {}),
+    sort: 'id',
+    where: {
+      and: [{ tip: { in: [...tipIds] } }, { type: { in: ['VOIDED'] } }],
+    },
+  })
+
+  for (const row of closures.docs as unknown as Record<string, unknown>[]) {
+    disclosure.closures.set(idOf(row.tip), {
+      kind: row.type as PublicClosure['kind'],
+      reason: (row.reason as string | null) ?? null,
+      note: (row.note as string | null) ?? null,
+      recordedAt: (row.recordedAt as string | null) ?? null,
+    })
+  }
+
+  return disclosure
 }
 
 /** Every selection belonging to the given tips, grouped by tip id. */
@@ -207,7 +344,7 @@ const loadSelectionsFor = async (
   // becomes slow without anything looking wrong in the code.
   const found = await payload.find({
     collection: 'tip-selections',
-    depth: 1,
+    depth: 0,
     limit: 0,
     pagination: false,
     overrideAccess: true,
@@ -282,8 +419,13 @@ export const loadAllSettledTips = async (
     rows.map((row) => row.id as number),
   )
 
+  const disclosure = await loadDisclosureFor(
+    args,
+    rows.map((row) => row.id as number),
+  )
+
   return rows.map((row) =>
-    toPublicTip(row, selections.get(row.id as number) ?? []),
+    toPublicTip(row, selections.get(row.id as number) ?? [], disclosure),
   )
 }
 
@@ -301,7 +443,7 @@ export const loadPublicArchive = async (
 
   const found = await payload.find({
     collection: 'tips',
-    depth: 1,
+    depth: 0,
     limit: PAGE_SIZE,
     overrideAccess: true,
     ...(req ? { req } : {}),
@@ -318,8 +460,13 @@ export const loadPublicArchive = async (
     rows.map((row) => row.id as number),
   )
 
+  const disclosure = await loadDisclosureFor(
+    args,
+    rows.map((row) => row.id as number),
+  )
+
   return rows.map((row) =>
-    toPublicTip(row, selections.get(row.id as number) ?? []),
+    toPublicTip(row, selections.get(row.id as number) ?? [], disclosure),
   )
 }
 
@@ -332,7 +479,7 @@ export const loadTipBySlug = async (
 
   const found = await payload.find({
     collection: 'tips',
-    depth: 1,
+    depth: 0,
     limit: 1,
     pagination: false,
     overrideAccess: true,
@@ -351,8 +498,9 @@ export const loadTipBySlug = async (
   if (!row) return null
 
   const selections = await loadSelectionsFor(args, [row.id as number])
+  const disclosure = await loadDisclosureFor(args, [row.id as number])
 
-  return toPublicTip(row, selections.get(row.id as number) ?? [])
+  return toPublicTip(row, selections.get(row.id as number) ?? [], disclosure)
 }
 
 /**
@@ -370,7 +518,7 @@ export const loadLatestPublicTip = async (
 
   const found = await payload.find({
     collection: 'tips',
-    depth: 1,
+    depth: 0,
     limit: 1,
     pagination: false,
     overrideAccess: true,
@@ -388,8 +536,9 @@ export const loadLatestPublicTip = async (
   if (!row) return null
 
   const selections = await loadSelectionsFor(args, [row.id as number])
+  const disclosure = await loadDisclosureFor(args, [row.id as number])
 
-  return toPublicTip(row, selections.get(row.id as number) ?? [])
+  return toPublicTip(row, selections.get(row.id as number) ?? [], disclosure)
 }
 
 /** Distinct sports that actually have a public tip, for the filter. */

@@ -21,6 +21,7 @@ import {
   requireDraftOnCreate,
   requireOpenClaimToPublish,
   requireSelectionToPublish,
+  snapshotStateFields,
   stampPublication,
 } from '@/lib/tips/immutability'
 
@@ -205,6 +206,20 @@ export const Tips: CollectionConfig = {
         description:
           "The partner application's own id, when the tip arrived that way. The idempotency key — see docs/tip-ingestion-contract.md.",
       },
+    },
+    {
+      type: 'collapsible',
+      label: 'Snímek v okamžiku publikace',
+      admin: {
+        initCollapsed: true,
+        description:
+          'The sport as it read at publication, written by the database and frozen with the tip.',
+      },
+      fields: [
+        { name: 'snapshotSportCode', type: 'text', admin: { readOnly: true } },
+        { name: 'snapshotSportName', type: 'text', admin: { readOnly: true } },
+        ...snapshotStateFields,
+      ],
     },
     {
       name: 'seedMarker',

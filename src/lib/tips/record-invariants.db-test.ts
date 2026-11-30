@@ -28,7 +28,11 @@ import config from '@/payload.config'
 import { env } from '@/lib/env'
 import { openDisposableDatabase } from '@/lib/testing/disposable-database'
 import { readProtectedTriggers } from '@/lib/testing/trigger-state'
-import { loadAllSettledTips, loadPublicArchive } from '@/lib/tips/loader'
+import {
+  loadAllSettledTips,
+  loadPublicArchive,
+  loadTipBySlug,
+} from '@/lib/tips/loader'
 import { trackRecord } from '@/lib/tips/settlement'
 
 const RUN = `rec${Date.now().toString(36)}`
@@ -270,13 +274,6 @@ const makeSettled = async (world: World) => {
   return { tipId, selectionId: selectionIds[0]! }
 }
 
-const lockStamp = async (table: string, id: number) =>
-  (
-    await one(sql, `SELECT record_locked_at FROM "${table}" WHERE id = $1`, [
-      id,
-    ])
-  ).record_locked_at
-
 const selectionRow = (id: number) =>
   one(
     sql,
@@ -484,7 +481,7 @@ describe('both parents are checked when a selection moves', () => {
 /* ========================================================================== */
 
 describe('publication and composition changes never interleave', () => {
-  it('a publication waits for an in-flight new leg, then publishes it and locks its event', async () => {
+  it('a publication waits for an in-flight new leg, then publishes and snapshots it', async () => {
     const world = await makeWorld()
     const { tipId } = await makeDraft(world)
     const writer = await connect()
@@ -514,10 +511,13 @@ describe('publication and composition changes never interleave', () => {
       2,
       'the leg committed before publication is part of it',
     )
-    assert.ok(
-      await lockStamp('sporting_events', world.eventIds[1]!),
-      "the late leg's event is locked by the publication",
+    const late = await one(
+      sql,
+      `SELECT count(*)::int AS n FROM "tip_selections"
+        WHERE tip_id = $1 AND snapshot_taken_at IS NOT NULL`,
+      [tipId],
     )
+    assert.equal(late.n, 2, 'the late leg is part of the publication snapshot')
   })
 
   it('a new leg waits for an in-flight publication, then is refused', async () => {
@@ -587,9 +587,9 @@ describe('publication and composition changes never interleave', () => {
     )
   })
 
-  it('a publication waits for an in-flight event edit and locks the edited values', async () => {
+  it('a publication waits for an in-flight event edit and snapshots the edited values', async () => {
     const world = await makeWorld()
-    const { tipId } = await makeDraft(world)
+    const { tipId, selectionIds } = await makeDraft(world)
     const editor = await connect()
     const publisher = await connect()
     const eventId = world.eventIds[0]!
@@ -605,67 +605,90 @@ describe('publication and composition changes never interleave', () => {
     await editor.query('COMMIT')
     await publishing
 
-    const event = await one(
+    const leg = await one(
       sql,
-      `SELECT home_name, record_locked_at FROM "sporting_events" WHERE id = $1`,
+      `SELECT snapshot_home_name, snapshot_taken_at FROM "tip_selections" WHERE id = $1`,
+      [selectionIds[0]],
+    )
+    assert.equal(leg.snapshot_home_name, 'Opravený název')
+    assert.ok(leg.snapshot_taken_at, 'snapshotted by the publication')
+
+    // The live row stays editable; the snapshot does not follow it.
+    await sql.query(
+      `UPDATE "sporting_events" SET home_name = 'Až po publikaci' WHERE id = $1`,
       [eventId],
     )
-    assert.equal(event.home_name, 'Opravený název')
-    assert.ok(event.record_locked_at, 'locked by the publication')
-
-    await expectRefusal(
-      sql.query(
-        `UPDATE "sporting_events" SET home_name = 'Až po publikaci' WHERE id = $1`,
-        [eventId],
-      ),
-      /part of the published record and immutable/,
+    assert.equal(
+      (
+        await one(
+          sql,
+          `SELECT snapshot_home_name FROM "tip_selections" WHERE id = $1`,
+          [selectionIds[0]],
+        )
+      ).snapshot_home_name,
+      'Opravený název',
     )
   })
 
-  it('an event edit waits for an in-flight publication, then is refused', async () => {
+  it('a re-pointing waits for an in-flight publication, then is refused', async () => {
     const world = await makeWorld()
     const { tipId } = await makeDraft(world)
+    const other = await one(
+      sql,
+      `INSERT INTO "competitions" (sport_id, name) VALUES ($1, $2) RETURNING id`,
+      [world.sportId, nextName('jina-liga')],
+    )
     const editor = await connect()
     const publisher = await connect()
-    const eventId = world.eventIds[0]!
 
     await publisher.query('BEGIN')
     await publish(publisher, tipId)
 
-    const editing = editor.query(
-      `UPDATE "sporting_events" SET starts_at = starts_at - interval '1 day' WHERE id = $1`,
-      [eventId],
+    const repointing = editor.query(
+      `UPDATE "sporting_events" SET competition_id = $1 WHERE id = $2`,
+      [other.id, world.eventIds[0]],
     )
-    editing.catch(() => undefined)
+    repointing.catch(() => undefined)
     await waitUntilBlocked(await pidOf(editor))
     await publisher.query('COMMIT')
 
     await expectRefusal(
-      editing,
-      /part of the published record and immutable \(attempted: starts_at\)/,
+      repointing,
+      /its parent reference cannot be re-pointed \(attempted: competition_id\)/,
     )
   })
 
-  it('a REPEATABLE READ editor whose snapshot predates the publication fails to serialise', async () => {
+  it('refuses a re-pointing or a delete outside READ COMMITTED', async () => {
     const world = await makeWorld()
     const { tipId } = await makeDraft(world)
+    await publish(sql, tipId)
     const editor = await connect()
 
-    await editor.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
-    // Take the snapshot while the tip is still a draft.
-    await editor.query(`SELECT status FROM "tips" WHERE id = $1`, [tipId])
-
-    await publish(sql, tipId)
-
-    await expectRefusal(
-      editor.query(
-        `UPDATE "sporting_events" SET away_name = 'Jiný soupeř' WHERE id = $1`,
-        [world.eventIds[0]],
-      ),
-      /could not serialize/,
-      '40001',
+    const other = await one(
+      sql,
+      `INSERT INTO "competitions" (sport_id, name) VALUES ($1, $2) RETURNING id`,
+      [world.sportId, nextName('jina-liga')],
     )
-    await editor.query('ROLLBACK')
+
+    for (const statement of [
+      `DELETE FROM "sporting_events" WHERE id = ${world.eventIds[0]}`,
+      `UPDATE "sporting_events" SET competition_id = ${Number(other.id)} WHERE id = ${world.eventIds[0]}`,
+    ]) {
+      await editor.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+      await expectRefusal(
+        editor.query(statement),
+        /may be deleted or re-pointed only at READ COMMITTED/,
+      )
+      await editor.query('ROLLBACK')
+    }
+
+    // A plain rename needs no isolation guarantee and goes through.
+    await editor.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+    await editor.query(
+      `UPDATE "sporting_events" SET away_name = 'Jiný zápis' WHERE id = $1`,
+      [world.eventIds[0]],
+    )
+    await editor.query('COMMIT')
   })
 
   it('refuses to publish outside READ COMMITTED', async () => {
@@ -753,108 +776,134 @@ describe('publication and composition changes never interleave', () => {
 
 /* ========================================================================== */
 
-describe('what a published tip refers to is frozen with it', () => {
-  it('publication stamps the event, competition and sport; a draft does not', async () => {
+describe('a published tip keeps its snapshot while live data stays editable', () => {
+  it('writes the snapshot at publication, onto the tip and every leg', async () => {
     const world = await makeWorld()
-    const { tipId } = await makeDraft(world)
+    const { tipId, selectionIds } = await makeDraft(world)
 
-    assert.equal(await lockStamp('sporting_events', world.eventIds[0]!), null)
+    const draft = await one(
+      sql,
+      `SELECT snapshot_taken_at FROM "tip_selections" WHERE id = $1`,
+      [selectionIds[0]],
+    )
+    assert.equal(draft.snapshot_taken_at, null, 'a draft has no snapshot')
+
     await publish(sql, tipId)
 
-    assert.ok(await lockStamp('sporting_events', world.eventIds[0]!))
-    assert.ok(await lockStamp('competitions', world.competitionId))
-    assert.ok(await lockStamp('sports', world.sportId))
-    assert.equal(
-      await lockStamp('sporting_events', world.eventIds[1]!),
-      null,
-      'an event no published tip refers to stays editable',
+    const tip = await one(
+      sql,
+      `SELECT t.snapshot_sport_code, t.snapshot_sport_name, t.snapshot_reconstructed,
+              t.snapshot_taken_at = t.published_at AS at_publication, sp.code, sp.name
+         FROM "tips" t JOIN "sports" sp ON sp.id = t.sport_id WHERE t.id = $1`,
+      [tipId],
     )
+    assert.equal(tip.snapshot_sport_code, tip.code)
+    assert.equal(tip.snapshot_sport_name, tip.name)
+    assert.equal(tip.snapshot_reconstructed, false)
+    assert.equal(tip.at_publication, true)
 
-    await sql.query(
-      `UPDATE "sporting_events" SET home_name = 'Volně upravitelné' WHERE id = $1`,
-      [world.eventIds[1]],
+    const leg = await one(
+      sql,
+      `SELECT s.snapshot_home_name = e.home_name AND s.snapshot_away_name = e.away_name
+              AND s.snapshot_starts_at = e.starts_at AND s.snapshot_competition_name = c.name
+              AS matches, s.snapshot_reconstructed
+         FROM "tip_selections" s
+         JOIN "sporting_events" e ON e.id = s.sporting_event_id
+         JOIN "competitions" c ON c.id = e.competition_id
+        WHERE s.id = $1`,
+      [selectionIds[0]],
     )
+    assert.equal(leg.matches, true)
+    assert.equal(leg.snapshot_reconstructed, false)
   })
 
-  it('refuses every identifying change through direct SQL and allows the lifecycle fields', async () => {
+  it('lets live names and kick-off change while the public record keeps the snapshot', async () => {
     const world = await makeWorld()
     const { tipId } = await makeDraft(world)
     await publish(sql, tipId)
-    const eventId = world.eventIds[0]!
-    const otherCompetition = await one(
-      sql,
-      `INSERT INTO "competitions" (sport_id, name) VALUES ($1, $2) RETURNING id`,
-      [world.sportId, nextName('jina-liga')],
+    const slug = String(
+      (await one(sql, `SELECT slug FROM "tips" WHERE id = $1`, [tipId])).slug,
+    )
+    const before = await loadTipBySlug({ payload }, slug)
+    assert.ok(before)
+
+    // A renamed league, a corrected team-name typo, a rescheduled match and a
+    // renamed sport: ordinary edits again, through SQL and through Payload.
+    await sql.query(
+      `UPDATE "competitions" SET name = 'Přejmenovaná liga' WHERE id = $1`,
+      [world.competitionId],
+    )
+    await payload.update({
+      collection: 'sporting-events',
+      id: String(world.eventIds[0]),
+      data: {
+        homeName: 'Opravený překlep',
+        startsAt: new Date(Date.now() + 9 * 24 * 60 * 60 * 1000).toISOString(),
+      },
+      overrideAccess: true,
+      depth: 0,
+    })
+    await sql.query(
+      `UPDATE "sports" SET name = 'Přejmenovaný sport' WHERE id = $1`,
+      [world.sportId],
     )
 
-    for (const [table, id, assignment, column] of [
-      ['sporting_events', eventId, `home_name = 'X'`, 'home_name'],
-      ['sporting_events', eventId, `away_name = 'Y'`, 'away_name'],
-      [
-        'sporting_events',
-        eventId,
-        `starts_at = starts_at + interval '1 hour'`,
-        'starts_at',
-      ],
-      [
-        'sporting_events',
-        eventId,
-        `competition_id = ${Number(otherCompetition.id)}`,
-        'competition_id',
-      ],
-      ['sporting_events', eventId, `seed_marker = NULL`, 'seed_marker'],
-      [
-        'sporting_events',
-        eventId,
-        `record_locked_at = NULL`,
-        'record_locked_at',
-      ],
-      ['competitions', world.competitionId, `name = 'Jiná'`, 'name'],
-      ['competitions', world.competitionId, `country = 'SK'`, 'country'],
-      ['competitions', world.competitionId, `sport_id = sport_id`, null],
-      ['sports', world.sportId, `name = 'Jiný sport'`, 'name'],
-      ['sports', world.sportId, `code = code || '_X'`, 'code'],
-      [
-        'sports',
-        world.sportId,
-        `record_locked_at = now() - interval '1 year'`,
-        'record_locked_at',
-      ],
-    ] as const) {
-      const statement = `UPDATE "${table}" SET ${assignment} WHERE id = ${id}`
+    const after = await loadTipBySlug({ payload }, slug)
+    assert.ok(after)
+    assert.equal(
+      after.selections[0]!.eventName,
+      before.selections[0]!.eventName,
+    )
+    assert.equal(after.selections[0]!.eventName, 'Domácí 0 – Hosté 0')
+    assert.equal(
+      new Date(String(after.selections[0]!.eventStartsAt)).getTime(),
+      new Date(String(before.selections[0]!.eventStartsAt)).getTime(),
+    )
+    assert.equal(after.sportName, 'Testovací sport')
+    assert.equal(after.selections[0]!.snapshotReconstructed, false)
+  })
 
-      if (column === null) {
-        // Writing a value it already holds is not a change.
-        await sql.query(statement)
-        continue
-      }
+  it('freezes the snapshot like the odds, on every path', async () => {
+    const world = await makeWorld()
+    const { tipId, selectionIds } = await makeDraft(world)
+    await publish(sql, tipId)
 
+    for (const assignment of [
+      `snapshot_home_name = 'Jiný'`,
+      `snapshot_starts_at = snapshot_starts_at + interval '1 day'`,
+      `snapshot_reconstructed = true`,
+      // A fake "reconstruction" is not one: the snapshot already exists.
+      `snapshot_taken_at = now(), snapshot_reconstructed = true`,
+    ]) {
       await expectRefusal(
-        sql.query(statement),
-        new RegExp(
-          `${table} ${id} is part of the published record and immutable \\(attempted: ${column}\\)`,
-        ),
+        sql.query(`UPDATE "tip_selections" SET ${assignment} WHERE id = $1`, [
+          selectionIds[0],
+        ]),
+        /published tip .* is immutable/,
       )
     }
 
-    await sql.query(
-      `UPDATE "sporting_events"
-          SET status = 'FINISHED', final_score = '{"home":1,"away":0}',
-              external_refs = '{"feed":"1"}'
-        WHERE id = $1`,
-      [eventId],
+    await expectRefusal(
+      sql.query(
+        `UPDATE "tips" SET snapshot_sport_name = 'Jiný' WHERE id = $1`,
+        [tipId],
+      ),
+      /published and immutable.*attempted: snapshot_sport_name/,
     )
-    await sql.query(
-      `UPDATE "competitions" SET external_refs = '{"feed":"2"}' WHERE id = $1`,
-      [world.competitionId],
-    )
-    await sql.query(
-      `UPDATE "sports" SET active = false, sort_order = 5 WHERE id = $1`,
-      [world.sportId],
+
+    await expectApiRefusal(
+      payload.update({
+        collection: 'tip-selections',
+        id: String(selectionIds[0]),
+        data: { snapshotHomeName: 'Přes rozhraní' },
+        overrideAccess: true,
+        depth: 0,
+      }),
+      /neměnná.*snapshotHomeName/,
     )
   })
 
-  it('refuses deleting a locked event, competition or sport through direct SQL', async () => {
+  it('refuses deleting a depended-on event, competition or sport, on every path', async () => {
     const world = await makeWorld()
     const { tipId } = await makeDraft(world)
     await publish(sql, tipId)
@@ -871,35 +920,14 @@ describe('what a published tip refers to is frozen with it', () => {
         ),
       )
     }
-  })
-
-  it('refuses the change through Payload and keeps the stamp out of its reach', async () => {
-    const world = await makeWorld()
-    const { tipId } = await makeDraft(world)
-    await publish(sql, tipId)
-    const eventId = world.eventIds[0]!
 
     await assert.rejects(
-      payload.update({
+      payload.delete({
         collection: 'sporting-events',
-        id: String(eventId),
-        data: { homeName: 'Přes rozhraní' },
+        id: String(world.eventIds[0]),
         overrideAccess: false,
-        depth: 0,
       }),
     )
-
-    await expectApiRefusal(
-      payload.update({
-        collection: 'sporting-events',
-        id: String(eventId),
-        data: { homeName: 'Přes rozhraní' },
-        overrideAccess: true,
-        depth: 0,
-      }),
-      /součástí publikovaného tipu.*homeName/,
-    )
-
     await expectApiRefusal(
       payload.delete({
         collection: 'sports',
@@ -908,32 +936,169 @@ describe('what a published tip refers to is frozen with it', () => {
       }),
       /nelze ji smazat/,
     )
+  })
 
-    const stamp = await lockStamp('sporting_events', eventId)
-    const updated = await payload.update({
-      collection: 'sporting-events',
-      id: String(eventId),
-      data: { status: 'LIVE' },
+  it('refuses re-pointing a parent reference, and allows adding a provider id', async () => {
+    const world = await makeWorld()
+    const { tipId } = await makeDraft(world)
+    await sql.query(
+      `UPDATE "sporting_events" SET external_refs = '{"feed":"100"}' WHERE id = $1`,
+      [world.eventIds[0]],
+    )
+    await sql.query(
+      `UPDATE "competitions" SET external_refs = '{"feed":"liga"}' WHERE id = $1`,
+      [world.competitionId],
+    )
+    await publish(sql, tipId)
+    const otherSport = await one(
+      sql,
+      `INSERT INTO "sports" (code, name, active, sort_order) VALUES ($1, 'Jiný', true, 1) RETURNING id`,
+      [nextName('OTHER').toUpperCase()],
+    )
+    const otherCompetition = await one(
+      sql,
+      `INSERT INTO "competitions" (sport_id, name) VALUES ($1, $2) RETURNING id`,
+      [world.sportId, nextName('jina')],
+    )
+
+    for (const [statement, attempted] of [
+      [
+        `UPDATE "sporting_events" SET competition_id = ${Number(otherCompetition.id)} WHERE id = ${world.eventIds[0]}`,
+        'competition_id',
+      ],
+      [
+        `UPDATE "sporting_events" SET external_refs = '{"feed":"200"}' WHERE id = ${world.eventIds[0]}`,
+        'external_refs',
+      ],
+      [
+        `UPDATE "sporting_events" SET external_refs = NULL WHERE id = ${world.eventIds[0]}`,
+        'external_refs',
+      ],
+      [
+        `UPDATE "competitions" SET sport_id = ${Number(otherSport.id)} WHERE id = ${world.competitionId}`,
+        'sport_id',
+      ],
+      [
+        `UPDATE "competitions" SET external_refs = '{}' WHERE id = ${world.competitionId}`,
+        'external_refs',
+      ],
+    ] as const) {
+      await expectRefusal(
+        sql.query(statement),
+        new RegExp(
+          `parent reference cannot be re-pointed \\(attempted: ${attempted}\\)`,
+        ),
+      )
+    }
+
+    // A new provider id beside the existing one is not a re-pointing.
+    await sql.query(
+      `UPDATE "sporting_events" SET external_refs = '{"feed":"100","other":"x"}' WHERE id = $1`,
+      [world.eventIds[0]],
+    )
+
+    await expectApiRefusal(
+      payload.update({
+        collection: 'sporting-events',
+        id: String(world.eventIds[0]),
+        data: { competition: Number(otherCompetition.id) },
+        overrideAccess: true,
+        depth: 0,
+      }),
+      /nadřazenou vazbu nelze přesměrovat \(competition\)/,
+    )
+
+    // A row only drafts refer to can be re-pointed and deleted freely.
+    const draftOnly = await makeDraft(world, [world.eventIds[1]!])
+    await sql.query(
+      `UPDATE "sporting_events" SET competition_id = $1 WHERE id = $2`,
+      [otherCompetition.id, world.eventIds[1]],
+    )
+    await sql.query(`DELETE FROM "tip_selections" WHERE id = $1`, [
+      draftOnly.selectionIds[0],
+    ])
+    await sql.query(`DELETE FROM "sporting_events" WHERE id = $1`, [
+      world.eventIds[1],
+    ])
+  })
+
+  it('discloses corrections and voids on the record, without any administrator email', async () => {
+    const world = await makeWorld(2)
+    const corrected = await makeDraft(world, [world.eventIds[0]!])
+    await publish(sql, corrected.tipId)
+    await sql.query(
+      `UPDATE "tip_selections" SET outcome = 'WON', closing_odds = 1850, settled_at = now() WHERE id = $1`,
+      [corrected.selectionIds[0]],
+    )
+    await sql.query(
+      `UPDATE "tips" SET status = 'SETTLED', settled_at = now() WHERE id = $1`,
+      [corrected.tipId],
+    )
+    await payload.create({
+      collection: 'tip-corrections',
+      data: {
+        selection: corrected.selectionIds[0],
+        newOutcome: 'LOST',
+        reason: 'Oficiální zápis utkání uvádí jiný výsledek.',
+      } as never,
+      user: ADMIN,
       overrideAccess: true,
       depth: 0,
     })
-    assert.equal(updated.status, 'LIVE', 'the lifecycle still moves')
 
-    // Refused or silently dropped by field access; either way it stays.
-    await payload
-      .update({
-        collection: 'sporting-events',
-        id: String(eventId),
-        data: { recordLockedAt: null } as never,
-        overrideAccess: true,
-        depth: 0,
-      })
-      .catch(() => undefined)
-    assert.deepEqual(
-      await lockStamp('sporting_events', eventId),
-      stamp,
-      'Payload cannot clear the stamp',
+    const voided = await makeDraft(world, [world.eventIds[1]!])
+    await publish(sql, voided.tipId)
+    await postpone(world.eventIds[1]!)
+    await payload.create({
+      collection: 'tip-audit-events',
+      data: {
+        tip: voided.tipId,
+        type: 'VOIDED',
+        reason: 'EVENT_POSTPONED',
+        note: 'Zápas byl odložen podle oficiálního oznámení.',
+        actor: 'ignored',
+        occurredAt: new Date().toISOString(),
+      },
+      user: ADMIN,
+      overrideAccess: true,
+      depth: 0,
+    })
+
+    const slugs = await sql.query(
+      `SELECT id, slug FROM "tips" WHERE id = ANY($1)`,
+      [[corrected.tipId, voided.tipId]],
     )
+    const slugOf = (id: number) =>
+      String(slugs.rows.find((row) => Number(row.id) === id)?.slug)
+
+    const correctedTip = await loadTipBySlug(
+      { payload },
+      slugOf(corrected.tipId),
+    )
+    assert.equal(correctedTip?.corrections.length, 1)
+    assert.deepEqual(
+      [
+        correctedTip?.corrections[0]?.previousOutcome,
+        correctedTip?.corrections[0]?.newOutcome,
+      ],
+      ['WON', 'LOST'],
+    )
+    assert.match(
+      String(correctedTip?.corrections[0]?.reason),
+      /Oficiální zápis/,
+    )
+
+    const voidedTip = await loadTipBySlug({ payload }, slugOf(voided.tipId))
+    assert.equal(voidedTip?.closure?.kind, 'VOIDED')
+    assert.equal(voidedTip?.closure?.reason, 'EVENT_POSTPONED')
+
+    const archive = await loadPublicArchive({ payload })
+    const projection = JSON.stringify([correctedTip, voidedTip, archive])
+    assert.ok(
+      !projection.includes(ADMIN_EMAIL),
+      'no administrator email in a projection',
+    )
+    assert.ok(!projection.includes(ADMIN_NAME), 'no administrator name either')
   })
 })
 
@@ -2271,12 +2436,9 @@ describe('every protection is installed and active', () => {
       'tip_corrections_no_update',
       'tip_corrections_no_delete',
       'tip_corrections_no_truncate',
-      'sporting_events_locked_after_publication',
-      'sporting_events_no_delete_after_publication',
-      'competitions_locked_after_publication',
-      'competitions_no_delete_after_publication',
-      'sports_locked_after_publication',
-      'sports_no_delete_after_publication',
+      'sporting_events_guard_published_dependency',
+      'competitions_guard_published_dependency',
+      'sports_guard_published_dependency',
       'credit_notes_total_within_invoice',
     ]) {
       assert.ok(names.has(name), `missing trigger ${name}`)

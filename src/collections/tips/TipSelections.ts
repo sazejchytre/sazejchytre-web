@@ -19,7 +19,10 @@ import {
   blockSelectionRemovedFromPublishedTip,
   lockPublishedSelection,
 } from '@/lib/tips/immutability'
-import { sessionAdministrator } from '@/lib/tips/immutability'
+import {
+  sessionAdministrator,
+  snapshotStateFields,
+} from '@/lib/tips/immutability'
 import { isFullySettled } from '@/lib/tips/settlement'
 
 /**
@@ -386,6 +389,26 @@ export const TipSelections: CollectionConfig = {
       name: 'settledAt',
       type: 'date',
       admin: { description: 'When this leg got its outcome.' },
+    },
+    {
+      type: 'collapsible',
+      label: 'Snímek v okamžiku publikace',
+      admin: {
+        initCollapsed: true,
+        description:
+          'Written by the database when the tip is published, under the same locks, and frozen with it like the odds. The public record reads these, not the live event.',
+      },
+      fields: [
+        { name: 'snapshotHomeName', type: 'text', admin: { readOnly: true } },
+        { name: 'snapshotAwayName', type: 'text', admin: { readOnly: true } },
+        { name: 'snapshotStartsAt', type: 'date', admin: { readOnly: true } },
+        {
+          name: 'snapshotCompetitionName',
+          type: 'text',
+          admin: { readOnly: true },
+        },
+        ...snapshotStateFields,
+      ],
     },
     {
       name: 'seedMarker',
