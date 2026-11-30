@@ -26,36 +26,49 @@ ownership".
 - **Accounting:** `invoices`, `credit_notes`.
 - **Tips:** `sports`, `competitions`, `sporting_events`, `tips`,
   `tip_selections`, `tip_audit_events`, `tip_corrections`.
+- **Observer evidence (D-025), SQL only, not Payload collections:**
+  `record_settings`, `observer_run_lock`, `observer_runs`,
+  `record_observations`, `cancellation_applications`, `event_history`,
+  `restoration_log`.
 
 ## Invariants enforced by the database
 
 These are the guarantees. Code mirrors them; the database is what holds.
 
-| Kind                   | Name                                                                                                                         | Guarantees                                                                                                                                                                                                                                                                                                       |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| trigger                | `tips_immutable_after_publication`                                                                                           | a published tip is compared as a whole row: only `status` and `settled_at` (once, with the final status) may change. DRAFT → PUBLISHED → SETTLED, VOIDED or CANCELLED; the last three are terminal. Publication is checked (see "The published record") and writes the snapshot. SETTLED needs every leg decided |
-| trigger                | `tips_publication_deadline_at_commit`, `tips_cancellation_deadline_at_commit`                                                | deferred constraint triggers: the publication and cancellation deadlines are checked again at commit, with the limits under "Deadline integrity"                                                                                                                                                                 |
-| trigger                | `tips_insert_as_draft`                                                                                                       | a tip is inserted as DRAFT; publication is always the checked transition                                                                                                                                                                                                                                         |
-| trigger                | `tips_closure_requires_record`                                                                                               | PUBLISHED → VOIDED or CANCELLED only with the matching audit event written in the same transaction                                                                                                                                                                                                               |
-| trigger                | `tips_no_delete_after_publication`                                                                                           | published tips cannot be deleted                                                                                                                                                                                                                                                                                 |
-| trigger                | `tip_selections_immutable_after_publication`, `..._no_insert_...`, `..._no_delete_...`                                       | the legs of a published tip cannot be added, removed, moved in or out (both parents are checked) or changed, snapshot included. The result moves one way while the tip is PUBLISHED; any other result change must match a correction recorded in the same transaction                                            |
-| trigger                | `sporting_events_guard_published_dependency`, `competitions_guard_published_dependency`, `sports_guard_published_dependency` | a row a published tip depends on cannot be deleted and its parent reference cannot be re-pointed (an event's competition, a competition's sport, an existing provider id in `external_refs`). Everything else on these rows is editable                                                                          |
-| trigger                | `sporting_events_observe_start`                                                                                              | the first time an event is recorded as LIVE or FINISHED, `start_observed_at` is set, and it never changes again                                                                                                                                                                                                  |
-| trigger                | `tip_audit_events_prepare`, `tip_audit_events_apply_closure`                                                                 | every audit event is stamped by the database (`recorded_at`, `database_role`, `transaction_id`, derived `actor`); a VOIDED or CANCELLED event is checked and applies the status change in the same statement                                                                                                     |
-| trigger                | `tip_corrections_prepare`, `tip_corrections_apply`, `tip_corrections_refuse_cancelled`                                       | inserting a correction records the true previous value, author, reason, database role, transaction and time, and applies the change in the same statement; a cancelled tip takes none                                                                                                                            |
-| trigger                | `tip_audit_events_no_update`, `tip_audit_events_no_delete`, `tip_corrections_no_update`, `tip_corrections_no_delete`         | the audit trail and the corrections are append-only                                                                                                                                                                                                                                                              |
-| trigger                | `tips_no_truncate`, `tip_selections_no_truncate`, `tip_audit_events_no_truncate`, `tip_corrections_no_truncate`              | the record cannot be truncated, also through `TRUNCATE ... CASCADE`                                                                                                                                                                                                                                              |
-| foreign key            | `tip_corrections_*_fk`, `tip_audit_events_author_id_users_id_fk`                                                             | `ON DELETE RESTRICT`: a leg, tip or administrator the audit trail names cannot be deleted                                                                                                                                                                                                                        |
-| trigger                | `credit_notes_total_within_invoice`                                                                                          | credits never exceed the invoice                                                                                                                                                                                                                                                                                 |
-| check                  | `invoices_totals_add_up`                                                                                                     | total = parts                                                                                                                                                                                                                                                                                                    |
-| check                  | `invoices_no_vat_when_not_registered`                                                                                        | no VAT while operator is not a VAT payer                                                                                                                                                                                                                                                                         |
-| check                  | `entitlement_grants_exactly_one_target`, `entitlement_grants_window_ordered`                                                 | grant shape and time window                                                                                                                                                                                                                                                                                      |
-| check                  | `subscriptions_period_ordered`                                                                                               | period start before end                                                                                                                                                                                                                                                                                          |
-| check                  | `consent_records_withdrawal_ordered`                                                                                         | withdrawal after consent                                                                                                                                                                                                                                                                                         |
-| unique/partial indexes | see migrations                                                                                                               | one active price per plan + currency + interval; one webhook claim per event; one invoice per confirmed payment; refund idempotency on provider refund id                                                                                                                                                        |
+| Kind                   | Name                                                                                                                                    | Guarantees                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| trigger                | `tips_immutable_after_publication`                                                                                                      | a published tip is compared as a whole row: only `status` and `settled_at` (once, with the final status) may change. DRAFT → PUBLISHED → SETTLED, VOIDED or CANCELLED; the last three are terminal. Publication is checked (see "The published record") and writes the snapshot. SETTLED needs every leg decided                                                                |
+| trigger                | `tips_publication_deadline_at_commit`                                                                                                   | deferred constraint trigger: the publication deadline is checked again at commit, an honest-path layer with the limits under "Deadline integrity"                                                                                                                                                                                                                               |
+| trigger                | `tips_publication_honest_path`, `tip_audit_events_request_honest_path`                                                                  | a publication or a cancellation request is refused within the margin of its deadline, or while the observer heartbeat is stale (Czech messages); see "The independent observer"                                                                                                                                                                                                 |
+| trigger                | `tips_settlement_awaits_cancellation`, `tip_selections_settlement_awaits_cancellation`                                                  | no settlement, void or leg outcome while the tip's single cancellation request is unobserved, or accepted and not yet applied                                                                                                                                                                                                                                                   |
+| trigger                | `<table>_writes_frozen` on `tips`, `tip_selections`, `tip_audit_events`, `tip_corrections`, `sporting_events`, `competitions`, `sports` | while `record_settings.writes_frozen` is set, every write to the record is refused                                                                                                                                                                                                                                                                                              |
+| trigger                | `record_settings_validate`, `record_settings_validate_freeze`                                                                           | the settings are owner-only, checked against the production or (both markers only) fixture constraints; setting and clearing the freeze is logged, and clearing needs a reconciled, signed-off restore                                                                                                                                                                          |
+| trigger                | `<evidence>_prepare`, `<evidence>_append_only`, `<evidence>_no_truncate`                                                                | every evidence table is append-only without exception; times, roles, verdicts and decisions are set by the database, and inserts come only from the owner's own functions                                                                                                                                                                                                       |
+| trigger                | `sporting_events_record_history`, `sporting_events_attribution_scope`, `sporting_events_status_rules`                                   | every insert of an event and change of its start or status is in `event_history`, attributed; FINISHED is terminal; POSTPONED or CANCELLED after the deadline needs a recorded reason                                                                                                                                                                                           |
+| trigger                | `tips_insert_as_draft`                                                                                                                  | a tip is inserted as DRAFT; publication is always the checked transition                                                                                                                                                                                                                                                                                                        |
+| trigger                | `tips_closure_requires_record`                                                                                                          | PUBLISHED → VOIDED only with a VOIDED audit event written in the same transaction; PUBLISHED → CANCELLED only by the observer applying an accepted request (application row of the current run and a CANCELLED event)                                                                                                                                                           |
+| trigger                | `tips_no_delete_after_publication`                                                                                                      | published tips cannot be deleted                                                                                                                                                                                                                                                                                                                                                |
+| trigger                | `tip_selections_immutable_after_publication`, `..._no_insert_...`, `..._no_delete_...`                                                  | the legs of a published tip cannot be added, removed, moved in or out (both parents are checked) or changed, snapshot included. The result moves one way while the tip is PUBLISHED; any other result change must match a correction recorded in the same transaction                                                                                                           |
+| trigger                | `sporting_events_guard_published_dependency`, `competitions_guard_published_dependency`, `sports_guard_published_dependency`            | a row a published tip depends on cannot be deleted and its parent reference cannot be re-pointed (an event's competition, a competition's sport, an existing provider id in `external_refs`). Everything else on these rows is editable                                                                                                                                         |
+| trigger                | `sporting_events_observe_start`                                                                                                         | the first time an event is recorded as LIVE or FINISHED, `start_observed_at` is set, and it never changes again                                                                                                                                                                                                                                                                 |
+| trigger                | `tip_audit_events_prepare`, `tip_audit_events_apply_closure`                                                                            | every audit event is stamped by the database (`recorded_at`, `database_role`, `transaction_id`, derived `actor`); a VOIDED event is checked and applies the status change in the same statement; a CANCELLATION_REQUESTED event is checked (one per tip, published and unsettled, a cancellation reason) and changes nothing; a CANCELLED event is written only by the observer |
+| unique index           | `tip_audit_events_one_cancellation_request`                                                                                             | one cancellation request per tip, ever                                                                                                                                                                                                                                                                                                                                          |
+| trigger                | `tip_corrections_prepare`, `tip_corrections_apply`, `tip_corrections_refuse_cancelled`                                                  | inserting a correction records the true previous value, author, reason, database role, transaction and time, and applies the change in the same statement; a cancelled tip takes none                                                                                                                                                                                           |
+| trigger                | `tip_audit_events_no_update`, `tip_audit_events_no_delete`, `tip_corrections_no_update`, `tip_corrections_no_delete`                    | the audit trail and the corrections are append-only                                                                                                                                                                                                                                                                                                                             |
+| trigger                | `tips_no_truncate`, `tip_selections_no_truncate`, `tip_audit_events_no_truncate`, `tip_corrections_no_truncate`                         | the record cannot be truncated, also through `TRUNCATE ... CASCADE`                                                                                                                                                                                                                                                                                                             |
+| foreign key            | `tip_corrections_*_fk`, `tip_audit_events_author_id_users_id_fk`                                                                        | `ON DELETE RESTRICT`: a leg, tip or administrator the audit trail names cannot be deleted                                                                                                                                                                                                                                                                                       |
+| trigger                | `credit_notes_total_within_invoice`                                                                                                     | credits never exceed the invoice                                                                                                                                                                                                                                                                                                                                                |
+| check                  | `invoices_totals_add_up`                                                                                                                | total = parts                                                                                                                                                                                                                                                                                                                                                                   |
+| check                  | `invoices_no_vat_when_not_registered`                                                                                                   | no VAT while operator is not a VAT payer                                                                                                                                                                                                                                                                                                                                        |
+| check                  | `entitlement_grants_exactly_one_target`, `entitlement_grants_window_ordered`                                                            | grant shape and time window                                                                                                                                                                                                                                                                                                                                                     |
+| check                  | `subscriptions_period_ordered`                                                                                                          | period start before end                                                                                                                                                                                                                                                                                                                                                         |
+| check                  | `consent_records_withdrawal_ordered`                                                                                                    | withdrawal after consent                                                                                                                                                                                                                                                                                                                                                        |
+| unique/partial indexes | see migrations                                                                                                                          | one active price per plan + currency + interval; one webhook claim per event; one invoice per confirmed payment; refund idempotency on provider refund id                                                                                                                                                                                                                       |
 
-All of the above are exercised by `pnpm test:db` (197 tests in 52 suites, all passing on 2026-11-30 against a
-fresh local PostgreSQL 16.14 fixture database with the three roles below).
+All of the above are exercised by `pnpm test:db` (230 tests in 67 suites, all
+passing on 2026-12-01 against fresh local PostgreSQL 16.14 and 17.10 fixture
+databases with the roles below, one test file at a time; 336 active triggers
+verified).
 
 ## The published record
 
@@ -111,15 +124,31 @@ it when a leg is decided won or lost, when a leg can still produce a result,
 and when the reason is not corroborated by the recorded state (an event
 status, or a leg recorded as VOID). Pending legs are never a reason.
 
-**Cancellations (D-022).** A published tip becomes CANCELLED only through a
-`tip_audit_events` row of type CANCELLED (`PUBLISHED_IN_ERROR` or
-`MATERIAL_INFORMATION_CHANGED`, a public note), and only before its earliest
-event can have started: judged by `clock_timestamp()` against the earlier of
-the snapshot start and the current start, so a later kick-off never reopens
-it, and refused once any event has been observed as started. A cancelled tip
-is excluded from every performance figure, has its own count
-(`trackRecord(...).cancelled`, `loadCancelledTips`) and stays public with its
-reason.
+**Cancellations (D-022, D-025).** A cancellation is a request, not a status
+change: one `tip_audit_events` row of type CANCELLATION_REQUESTED per tip,
+ever (`PUBLISHED_IN_ERROR` or `MATERIAL_INFORMATION_CHANGED`, a public note
+of at least 10 characters, the session attribution), on a published,
+unsettled tip. The tip stays PUBLISHED. The application path is
+`POST /api/tip-audit-events/cancellation-requests` (an administrator session
+only), which returns the existing request when it is repeated. The observer
+decides the request in the scan that observes it, terminally: ACCEPTED when
+the publication verdict is VALID, the request was observed before the
+deadline, no leg has an outcome and the tip is unsettled; REJECTED otherwise.
+An accepted request is applied by the observer after the scan (it inserts the
+`cancellation_applications` row and a CANCELLED audit event, and the status
+follows); a tip whose row is locked is applied by a later run. While the
+request is unobserved, or accepted and not applied, the tip cannot be
+settled or voided and no leg outcome can be recorded. A rejected request is
+disclosed on the record and the tip settles normally. A cancelled tip has
+its own count (applied cancellations of VALID tips only) and stays public
+with its reason.
+
+**Events.** Every insert of an event and every change of its start or status
+is in `event_history`, attributed like a correction, and shown with every
+tip on that event. FINISHED is terminal for the status (the score stays
+correctable). A change to POSTPONED or CANCELLED at or after the event's
+deadline needs a new reason in `status_change_reason`. A SETTLED tip never
+becomes VOIDED.
 
 ## Attribution and the trust boundary
 
@@ -160,6 +189,31 @@ What this means:
 | owner (`<db>_owner`)        | no      | owns the database, schemas and every object; can alter them and disable triggers; sets the disposable marker                                                      | nobody at runtime                      |
 | migration (`<db>_migrator`) | yes     | member of the owner, with `role` defaulting to it, so every object it creates is owned by the owner                                                               | `pnpm migrate`, `pnpm auth:migrate`    |
 | runtime (`<db>_app`)        | yes     | reads and writes rows; no ownership, no CREATE, no TRUNCATE, no role membership; cannot set the database comment, `session_replication_role` or replace a trigger | the application, seeds, `pnpm test:db` |
+| observer (`<db>_observer`)  | no*     | only `EXECUTE` on `observe_records()`; no table privilege at all; carries `statement_timeout` = B, `lock_timeout`, and on 17 `transaction_timeout` = B            | the scheduled job (pg_cron on Neon)    |
+
+\* Whether the observer role can stay `NOLOGIN` under pg_cron is checked on
+Neon staging (S2). Locally and in the tests it logs in. No observer
+credential is ever in the application's environment.
+
+The observer role, once per database (as the owner; B is
+`observer_run_bound_seconds`, 10 in production):
+
+```sql
+CREATE ROLE app_observer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE app_observer SET statement_timeout = '10s';
+ALTER ROLE app_observer SET lock_timeout = '2s';
+-- PostgreSQL 17 and later only:
+-- ALTER ROLE app_observer SET transaction_timeout = '10s';
+GRANT CONNECT ON DATABASE app TO app_observer;
+GRANT EXECUTE ON FUNCTION observe_records() TO app_observer;
+-- The job, as one statement, every 15 seconds (pg_cron on Neon; staging S1, S2):
+-- SELECT cron.schedule('observe-records', '15 seconds', 'SELECT observe_records()');
+```
+
+The runtime role gets, from the migrations, SELECT on exactly
+`record_observations`, `cancellation_applications`, `event_history` and
+`restoration_log`, and EXECUTE on `sc023_observer_heartbeat_fresh()`, which
+returns only a boolean. Nothing else on any evidence object.
 
 Setup, once per cluster and then per database (as a superuser or the
 database creator; names are examples):
@@ -215,41 +269,205 @@ behind another fails with a serialisation error.
 
 ## Deadline integrity
 
-What the publication and cancellation deadlines guarantee, layer by layer:
+No check inside a client's own transaction can prove when that transaction
+committed: a client can fire the deferred commit check early with
+`SET CONSTRAINTS ALL IMMEDIATE`, hold the transaction open, and change every
+timeout that is only a role default (verified on PostgreSQL 16.14 and
+17.10). The layers below therefore protect the **honest path** only:
 
 - **The statement check** reads `clock_timestamp()` after the row locks and
   refuses at or after the earliest start, or an event no longer SCHEDULED.
 - **The commit check**, a deferred constraint trigger, repeats it at commit,
   and refuses a publication committed more than 15 seconds after its stamped
   time.
-- **Session timeouts on the runtime role** bound an idle transaction and a
-  statement. On PostgreSQL 17 a transaction timeout is available too;
-  PostgreSQL 16 has none.
-- **The diagnostics** list publications whose timing looks implausible.
+- **The margin and heartbeat refusals** (below).
+- **Session timeouts on the runtime role**, operational safeguards, not a
+  security control.
 
-What it does not guarantee: a client can run `SET CONSTRAINTS ALL IMMEDIATE`
-to fire the commit check early and then keep its transaction open, and every
-timeout above is a role default that the session itself may change
-(verified on PostgreSQL 16.14 and 17.10). A publication can therefore commit
-after kick-off with a stamped time before it, through a deliberately held
-runtime session. The timeouts are operational safeguards, not a security
-control. Closing this needs a commit-time witness (for example
-`track_commit_timestamp`), which is an open decision, not part of this
-schema.
+**The guarantee is the independent observer** (D-025): a tip is shown only
+when the observer has recorded, in a committed run, that it saw the tip
+committed at least one run bound before its deadline.
 
-## Read-only diagnostics (D-020)
+## The independent observer (D-025)
+
+Migrations `…_sc_023_observer_evidence` through `…_sc_023_marker_false_not_null`.
+Tests: `src/lib/tips/observer.db-test.ts`,
+`src/lib/tips/observer-acceptance.db-test.ts`,
+`src/lib/tips/record-diagnostics.db-test.ts`, and the other tips DB files,
+which run a background observer as production does.
+
+**The function.** `observe_records()` is SECURITY DEFINER, owned by the
+owner, with a fixed `search_path`, EXECUTE revoked from PUBLIC and granted
+to the observer role. The job runs it as exactly one statement,
+`SELECT observe_records()`. It refuses, before doing anything, unless the
+prevailing `statement_timeout` equals B and is not 0, the transaction is
+READ COMMITTED and the server is not in recovery; while `writes_frozen` is
+set it returns without a run row. A run, inside the one call:
+
+1. the run lock, `FOR UPDATE NOWAIT` on `observer_run_lock` (no advisory
+   lock); busy means return;
+2. `scan_started_at := clock_timestamp()`;
+3. **one scanning statement**, with its own snapshot taken after step 2,
+   observing every committed subject without an observation: publications,
+   cancellation requests and event changes, together. No LIMIT, no SKIP
+   LOCKED, no window. Rows written by the run's own transaction are skipped.
+   Deadlines are read in the same snapshot as the history, so a postponement
+   and the tips it affects are judged together;
+4. accepted cancellations are applied, `FOR NO KEY UPDATE ... SKIP LOCKED`,
+   the only place anything is skipped;
+5. the run row in `observer_runs`.
+
+A failed, timed-out or rolled-back run leaves nothing. Proof of absence
+(`not_before`, gaps, PROVEN_AFTER_DEADLINE) uses only `observer_runs`.
+
+**The bound B** is the observer role's own `statement_timeout` (and on 17
+`transaction_timeout`), which prevails when the session receives the
+statement. A `SET` clause on the function or a `SET LOCAL` inside it bounds
+nothing (verified, T24 a). B bounds the **execution of the statement**, not
+commit latency, and nothing here proves when a page became visible to a
+customer.
+
+**Deadline D** of a tip: the earliest over its legs of the snapshot start,
+the current start, every start in the event's history except an original
+start replaced by a postponement observed at least 3600 s before it, and the
+recorded time of any change to LIVE or FINISHED (`sc023_event_deadline`,
+`sc023_tip_deadline`).
+
+**Verdicts**, written once with the observation: VALID when
+`observed_at + B < D`; LATE `PROVEN_AFTER_DEADLINE` when the previous
+completed run started its scan at or after D; OBSERVER_GAP when that run is
+missing or further back than the gap tolerance (no claim about lateness);
+LATE `NOT_DETERMINED` otherwise; PRE_VERIFICATION for tips published before
+the observer existed (basis MIGRATION). An observation never exists without
+its verdict.
+
+**The projection** (`src/lib/tips/loader.ts`) returns tip content only for a
+committed VALID verdict. Other verdicts appear only as audit entries
+(`loadRecordAudit`): no title, slug, stake, analysis body or premium field,
+and the claim only after D. The public time is `observed_at`
+("uloženo nejpozději"); the free delay counts from `observed_at + B`. While
+frozen, the projection raises `RecordMaintenanceError`.
+
+**Settings** (`record_settings`, one row, owner only):
+
+| Setting                       | Production | Fixture (both markers only) | Constraint                                              |
+| ----------------------------- | ---------- | --------------------------- | ------------------------------------------------------- |
+| `observer_interval_seconds`   | 15         | 2                           | 1 to 60                                                 |
+| `observer_run_bound_seconds`  | 10         | 1                           | below the interval                                      |
+| `publication_margin_seconds`  | 120        | 6                           | ≥ 2 × (interval + B) + 30; fixture ≥ 2 × (interval + B) |
+| `heartbeat_max_age_seconds`   | 60         | 5                           | ≥ 2 × interval + B                                      |
+| `gap_tolerance_seconds`       | 45         | 6                           | 3 × interval                                            |
+| `postponement_notice_seconds` | 3600       | 3600                        | fixed                                                   |
+| `fixture_run_delay_ms`        | 0          | any                         | 0 without both markers                                  |
+| `writes_frozen`               | false      | false                       | clearing is guarded (recovery runbook)                  |
+
+The only fixture exceptions, each needing both SC-022 markers read live:
+F1 a back-dated publication (with the seed's session flag), F2 its FIXTURE
+observation, F3 the relaxed settings above, F4 a delay injected into a run.
+With either marker missing, `sc023_is_disposable_database()` is false (never
+NULL) and the production constraints apply.
+
+**Honest-path refusals**, on the clock read after the tip and event locks:
+a publication or a cancellation request within `publication_margin_seconds`
+of D, or while the last completed run finished longer ago than
+`heartbeat_max_age_seconds`. Each message is in Czech. F1 is exempt.
+
+**What is not claimed.**
+
+- No strict one-interval settlement bound: scheduler delays, failed or
+  cancelled runs and lock contention can each delay a decision or an
+  application by more than one interval. Settlement then waits, which is
+  fail closed, and health alerts.
+- No proof of customer-visible availability.
+- The owner can disable these triggers (verified, T9). The guarantees hold
+  against the runtime role, the observer role and the application.
+- A runtime session that holds `SELECT ... FOR UPDATE` (or a DELETE) on an
+  unobserved published tip makes the scan wait on the foreign-key check of
+  its observation until B cancels the run. The result is a gap and a stale
+  heartbeat, never a false VALID; ordinary writes take `FOR NO KEY UPDATE`,
+  which does not conflict.
+
+## Read-only diagnostics (D-020, D-025)
 
 ```bash
-node --no-deprecation --import tsx --env-file-if-exists=.env src/scripts/record-diagnostics.ts
+node --no-deprecation --import tsx --env-file-if-exists=.env src/scripts/record-diagnostics.ts [--mode=record|health|recovery|compare]
 ```
 
-Prints JSON with the time, the database identity (name, server, version,
-role, whether it carries the disposable marker) and counts of rows the rules
-cannot vouch for, each with what it counts and what it does not. It runs in
-one `READ ONLY` transaction that is rolled back, needs only `DATABASE_URL`,
-and works before and after the SC-023 migrations. Run it against production
-or a restored copy before the migration; the owner decides any non-zero
-count.
+Every mode runs in `READ ONLY` transactions that are rolled back (SQLSTATE
+25006 on any write) and needs only `DATABASE_URL` (and
+`COMPARE_DATABASE_URL` for `compare`). No package script.
+
+- `--mode=record` (default): JSON with the time, the database identity
+  (name, server, version, role, whether it carries the disposable marker)
+  and counts of rows the rules cannot vouch for. Run it against production
+  or a restored copy before a migration; the owner decides any non-zero
+  count.
+- `--mode=health`, **as the owner** (it reads the settings and the runs):
+  one line naming the runbook entry, then JSON with every finding. Optional
+  `--window-seconds=<n>` (default 900) for the gap check.
+- `--mode=recovery`: exit 0 only when the latest restore has all five
+  RECONCILED areas and a clean publication-evidence comparison; 17 naming
+  what is missing.
+- `--mode=compare`: the restored database (`DATABASE_URL`) against a
+  read-only connection holding the pre-restore state
+  (`COMPARE_DATABASE_URL`). Published tips and their legs, audit events,
+  corrections, observations, cancellation applications, observer runs, event
+  history and the restoration log by key and content hash: **exit 14** when
+  any is missing or different. Accounts and billing by id and status only:
+  **exit 15**, input for the billing task. Rows only the restored database
+  has (the restore's own log) are not a difference.
+
+### Alert runbook (observer health)
+
+The owner's alert step turns exits 10 to 13 and 16 into a notification
+(staging S6). The exit is the most severe finding: 16, 13, 10, 11, 12.
+
+| Exit | Entry                      | What it means                                                                                                                                                         | What to do                                                                                                                                                          |
+| ---- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | `ok`                       | runs complete, nothing waits                                                                                                                                          | nothing                                                                                                                                                             |
+| 10   | `observer-stale-heartbeat` | no completed run within `heartbeat_max_age_seconds`; publication and cancellation requests are being refused                                                          | check the job (`cron.job`, `cron.job_run_details`), the compute (scale to zero) and the observer role's settings; publication resumes after the first completed run |
+| 11   | `observer-missed-runs`     | failed job runs, or gaps between completed runs beyond the tolerance                                                                                                  | the same; records judged across a gap get OBSERVER_GAP, which is disclosed, never presented as lateness                                                             |
+| 12   | `observer-backlog`         | unobserved publications or requests, or accepted cancellations not applied, beyond 2 × interval                                                                       | a session holding a tip row lock delays an application; find it in `pg_stat_activity` and let it finish; a runtime `FOR UPDATE` can stall the scan                  |
+| 13   | `observer-configuration`   | a setting differs from production, a fixture-only value or FIXTURE row without both markers, a forbidden runtime privilege, or a run row whose timeouts differ from B | restore the production setting or revoke the grant as the owner; a run row with wrong timeouts means the role settings were changed: fix them and record why        |
+| 16   | `recovery-in-progress`     | `writes_frozen` is set                                                                                                                                                | follow the recovery runbook below                                                                                                                                   |
+| 2    | `cannot-connect`           | nothing was read                                                                                                                                                      | check the endpoint and credentials                                                                                                                                  |
+
+### Recovery runbook (fail closed until reconciled)
+
+1. Stop the application on the server.
+2. Restore. Neon keeps a backup branch.
+3. **Immediately**, before anything else connects, as the owner:
+   `ALTER ROLE <runtime> NOLOGIN` and terminate its sessions; set
+   `writes_frozen`; insert `RESTORE_STARTED` into `restoration_log`. The
+   restored state may predate both the freeze and the `NOLOGIN`, which is
+   why this comes after the restore and why the application is stopped
+   first.
+4. Run `--mode=compare` against the pre-restore state. Re-apply every
+   missing item verbatim in one owner transaction (the named triggers
+   disabled, then re-enabled), logging each item as `REAPPLIED`. Record
+   `RECONCILED` for `PUBLICATION_EVIDENCE` with the comparison output as the
+   evidence and the comparison exit in `comparison_exit` (0 after the
+   re-apply).
+5. Billing task: accounts from the backup branch with sessions invalidated;
+   Stripe events replayed from the restore point by event id; Fakturoid by
+   external id, no number reused. Record `RECONCILED` for `ACCOUNTS`,
+   `SUBSCRIPTIONS`, `PAYMENTS` and `INVOICES`, each naming the billing
+   task's report.
+6. `--mode=recovery` exits 0. Record `SIGNED_OFF`, then clear
+   `writes_frozen`. The settings trigger refuses the clear unless a
+   RESTORE_STARTED entry follows the latest FREEZE_SET, all five areas are
+   RECONCILED after it (publication evidence with comparison exit 0) and a
+   SIGNED_OFF entry follows them.
+7. Re-enable the runtime role's `LOGIN`. Start the application. Publish the
+   restore notice.
+
+While frozen: every record write is refused, the observer writes nothing and
+the projection raises a maintenance error. **Honest limits:** `ALTER ROLE`
+cannot be guarded by a trigger, so the owner could re-enable `LOGIN` early;
+the freeze still keeps the record unwritable and the projection refusing.
+Billing tables are not covered by the freeze, which is why `NOLOGIN` is in
+the runbook. A restore cannot reach `SIGNED_OFF` before the billing
+reconciliation tool exists: that task is a launch prerequisite.
 
 ## Migrations, rollback and existing data
 
@@ -259,11 +477,16 @@ count.
   Events already LIVE or FINISHED are marked observed at migration time.
 - Each SC-023 migration logs the counts it cannot vouch for. It changes no
   row to make old data fit.
+- Tips already published when the observer migration runs are recorded as
+  PRE_VERIFICATION (basis MIGRATION), and events get a BASELINE history row.
+  Neither is ever presented as verified.
 - **A rollback refuses rather than destroys.** The newest SC-023 migration
-  refuses its `down` while any correction, void or cancellation exists; the
-  others refuse while the data they would drop exists (snapshots, attributed
-  events). On a database without that data the whole chain goes down and up
-  again (verified: 22 migrations down, newest first, and up).
+  refuses its `down`, before anything is changed, on any database holding
+  observer evidence, and on any database without both disposable markers
+  that holds accounts, published tips, audit records, corrections or
+  observations. The others refuse while the data they would drop exists. On
+  an empty disposable database without auth tables the whole chain goes
+  down and up again (verified 2026-12-01: 30 migrations).
 - Roll back with `payload migrate:down`, never `migrate:reset`: Payload
   3.90.2's `migrate:reset` runs the down functions oldest first.
 - The `create_auth_schema` down cannot drop the `auth` schema while the
@@ -315,7 +538,15 @@ owner's positive designation of this database; only the owner can set it, and
 both the test process and every publication read it from the live catalog. A
 back-dated publication (the tip seed) is accepted only in such a database,
 and only when the transaction sets `sazejchytre.fixture_publication` to
-`backdate`. See [TESTING.md](TESTING.md#running-db-tests-locally) for
+`backdate`.
+
+The observer tests need two more logins on the same disposable database,
+checked with the same SC-022 rules before anything connects:
+`DB_TEST_OBSERVER_URL` (an observer role with `statement_timeout` and, on
+17, `transaction_timeout` set to the fixture B of 1 s, and EXECUTE on
+`observe_records()`) and `DB_TEST_OWNER_URL` (the migration login). The
+tips DB test files take one advisory lock each, so they run one after
+another; the observer is global. See [TESTING.md](TESTING.md#running-db-tests-locally) for
 execution and retirement.
 
 ## Backups
