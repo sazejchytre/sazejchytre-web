@@ -670,12 +670,14 @@ either.
      task that owns it, with no ownership widened:
      - `src/app/llms.txt/route.ts` and `src/lib/tips/presentation.ts` (SC-024,
        the public outputs);
-     - `src/seed/tips.ts` (SC-023, D-019 point 7);
-     - `src/seed/content.ts`, the methodology FAQ;
-     - the methodology description in `src/lib/seo/routes.ts`.
-
-     The last two have no open task; Cowork assigns them when the owner
-     confirms.
+     - `src/seed/tips.ts`: SC-023 corrects its void wording, as a narrow
+       extension of D-019 point 7 (owner, 2026-11-30);
+     - `src/seed/content.ts`, the methodology FAQ, and the methodology
+       description in `src/lib/seo/routes.ts`: SC-024 receives **narrow
+       ownership of these two files, limited to result terminology and
+       methodology consistency** (owner, 2026-11-30). The preview-route entry
+       that PR #21 adds to `routes.ts` stays SC-005's, and whichever merges
+       second carries an ordinary merge.
 5. **Compatibility with the SC-005 branch (F2).** The token test on PR #21 at
    `a723ada` accepts `docs/DESIGN.md` both before and after this decision
    writes the two light values. It still rejects every other difference and
@@ -968,10 +970,19 @@ Non-valid records stay **publicly auditable**. Their history entry shows:
     verbatim, with its original identifiers, times and verdicts, and logs it.
   - The public history carries a notice of the restore.
   - **Accounts** are re-applied from the backup branch, and their sessions are
-    invalidated.
+    invalidated. **The newer security state is preserved** (owner,
+    2026-11-30): lockouts and rate-limit state, consumed backup codes, used
+    one-time-code steps, revoked or rotated credentials and disabled accounts
+    never move back to an older, more permissive state. **A consumed or
+    revoked MFA credential is never reactivated.**
   - **Subscriptions and payments** are reconciled against Stripe by replaying
     its events from the restore point, idempotently by event id. Stripe retries
-    the webhooks it could not deliver while the application was stopped.
+    the webhooks it could not deliver while the application was stopped. **A
+    replay must be proven unable to create a duplicate invoice, send an
+    unintended email or cause any other inappropriate external side effect**
+    (owner, 2026-11-30).
+  - **Absence of provider activity is proven, not assumed**, and an
+    unconfigured provider is reported as such, with its evidence (SC-027).
   - **Invoices** are reconciled against Fakturoid by external id. A number is
     never issued twice.
   - The billing part is its own task, and a restore cannot be completed before
