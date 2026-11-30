@@ -19,6 +19,7 @@ import * as migration_20261130_100210_sc_023_publication_integrity from './20261
 import * as migration_20261130_100923_sc_023_attribution from './20261130_100923_sc_023_attribution';
 import * as migration_20261130_102113_sc_023_publication_snapshots from './20261130_102113_sc_023_publication_snapshots';
 import * as migration_20261130_110249_sc_023_cancellation from './20261130_110249_sc_023_cancellation';
+import * as migration_20261130_112658_sc_023_constraints_and_grants from './20261130_112658_sc_023_constraints_and_grants';
 
 export const migrations = [
   {
@@ -124,6 +125,11 @@ export const migrations = [
   {
     up: migration_20261130_110249_sc_023_cancellation.up,
     down: migration_20261130_110249_sc_023_cancellation.down,
-    name: '20261130_110249_sc_023_cancellation'
+    name: '20261130_110249_sc_023_cancellation',
+  },
+  {
+    up: migration_20261130_112658_sc_023_constraints_and_grants.up,
+    down: migration_20261130_112658_sc_023_constraints_and_grants.down,
+    name: '20261130_112658_sc_023_constraints_and_grants',
   },
 ];

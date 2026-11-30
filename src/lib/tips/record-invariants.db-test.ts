@@ -2675,6 +2675,58 @@ describe('a cancellation is a recorded act before kick-off, with its own count',
 
 /* ========================================================================== */
 
+describe('the audit trail keeps what it refers to', () => {
+  it('declares RESTRICT on every foreign key of the audit trail', async () => {
+    const { rows } = await sql.query(
+      `SELECT conname, confdeltype FROM pg_constraint
+        WHERE conname IN ('tip_corrections_selection_id_tip_selections_id_fk',
+                          'tip_corrections_tip_id_tips_id_fk',
+                          'tip_corrections_author_id_users_id_fk',
+                          'tip_audit_events_author_id_users_id_fk')
+        ORDER BY conname`,
+    )
+    assert.deepEqual(
+      rows.map((row) => [row.conname, row.confdeltype]),
+      [
+        ['tip_audit_events_author_id_users_id_fk', 'r'],
+        ['tip_corrections_author_id_users_id_fk', 'r'],
+        ['tip_corrections_selection_id_tip_selections_id_fk', 'r'],
+        ['tip_corrections_tip_id_tips_id_fk', 'r'],
+      ],
+    )
+  })
+
+  it('refuses deleting an administrator the audit trail names, with the intended error', async () => {
+    const world = await makeWorld()
+    const { selectionId } = await makeSettled(world)
+    const author = await createAdministrator(
+      'Správce se záznamem',
+      `author-${RUN}@example.test`,
+    )
+    await payload.create({
+      collection: 'tip-corrections',
+      data: {
+        selection: selectionId,
+        newOutcome: 'LOST',
+        reason: 'Oficiální zápis utkání uvádí jiný výsledek.',
+      } as never,
+      user: author,
+      overrideAccess: true,
+      depth: 0,
+    })
+
+    await expectRefusal(
+      sql.query(`DELETE FROM "users" WHERE id = $1`, [
+        Number((author as { id: number }).id),
+      ]),
+      /delete on table "users" violates foreign key constraint "tip_corrections_author_id_users_id_fk"/,
+      '23503',
+    )
+  })
+})
+
+/* ========================================================================== */
+
 describe('every protection is installed and active', () => {
   it('lists the new triggers alongside the original ones, all enabled', async () => {
     assert.ok(guard)
