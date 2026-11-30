@@ -81,7 +81,12 @@ Geist. Labels and figures that must align use Geist Mono and
 number and its unit or percent sign.
 
 Three families are self-hosted: Archivo (800 only), Geist and Geist Mono (400,
-500, 600, 700). Licences ship with them. Note on the typefaces: Geist (like
+500, 600, 700). Licences ship with them. The artifact declares weight 700 once,
+for the dashboard card title, but it only ever loads the 800 face, so that
+declaration resolved to 800 in the reference render: measured, with no
+synthetic bolding and no pixel difference. The implementation declares 800
+there, which keeps the reference appearance and removes a declaration that
+would silently change the title if a 700 face were ever added. Note on the typefaces: Geist (like
 Inter, which the current build uses) appears on community lists of fonts
 associated with generic AI-built sites. It is still a sound, legible choice
 with good figures, and in the approved artifact the display voice comes from
@@ -100,7 +105,12 @@ preserved exactly; the bands between them are derived, reviewed from
 screenshots and never described as pixel-perfect.
 
 Themes: dark by default, light fully supported, a manual toggle with a
-persisted preference and no wrong-theme flash on first render.
+persisted preference and no wrong-theme flash on first render. The mechanism
+that prevents the flash must work within the security headers the project
+already sets and must not change them: there is no Content-Security-Policy
+today (`next.config.ts` says why) and a nonce-based one belongs to SC-012, so
+the theme script is written to accept a nonce later rather than to need a
+policy change now.
 
 Contrast must be measured, not assumed: `src/lib/design/contrast.ts` already
 has a checker with tests. Every token pair used for text gets a test, in both
