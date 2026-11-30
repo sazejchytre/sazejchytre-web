@@ -71,11 +71,14 @@ The owner approved these parameters with it:
    regression tests. Production empty states stay truthful.
 7. **Legal footer.** Operator details are supplied and verified separately
    under SC-015. Invented or placeholder legal information is never published.
-8. **Visual acceptance.** All four reference states are compared with the
-   supplied verification tool against its geometry and pixel-difference
-   thresholds, with screenshots and a written comparison in the PR. No claim
-   of pixel-perfect fidelity at widths the artifact does not contain.
-   The method is refined in D-024.
+8. **Visual acceptance.** Same-renderer equivalence, as D-024 states it. All
+   four states are compared with the supplied verification tool, its
+   thresholds unchanged, against the approved artifact rendered by the same
+   browser in the same environment, with screenshots and a written comparison
+   in the PR. The original reference screenshots are kept unchanged. They are
+   not reproducible on every available renderer, and a pass against them is
+   not claimed. No claim of pixel-perfect fidelity at widths the artifact does
+   not contain.
 
 Approving the artifact supersedes the taste rules in `docs/DESIGN.md` that
 contradict it: rule 23 (two font families; the artifact needs three), 40
@@ -618,40 +621,68 @@ either.
    kB) because the shared base is already 140.3 kB; they are not SC-005's and
    are measured again by the task that changes them. Anything that grows the
    shared base needs its own justification.
-3. **Visual verification method.** Accepted: an **independently reproduced
-   same-renderer comparison**. A reviewer who did not write the change (a)
-   renders the artifact's own standalone source with the supplied verification
-   tool and confirms it matches the reference screenshots on that renderer,
-   and (b) renders the implementation, with the reference dataset, in the same
-   renderer and compares it with the same screenshots, at 1440 and 390 px in
-   both themes. The verification tool is not weakened, its thresholds are
-   unchanged and the original reference PNGs are preserved. **Recorded as a
-   fact:** a comparison against the original PNGs is renderer-dependent and did
-   not all pass. On the author's Windows and Linux machines all four states
-   failed the thresholds, and the artifact's own source failed by the same
-   margin; on a Linux Chromium 158 environment the artifact reproduces the
-   references exactly and the implementation, given the reference dataset,
-   passes all four states with 0.01 to 0.05 % of pixels differing. With the
-   public synthetic fixture it does not pass, because the figures differ, not
-   the layout. The reference dataset and the tool stay private. No claim of
-   fidelity is made at widths the artifact does not contain.
-4. **Result terminology, site-wide.** D-022 separates VOIDED from CANCELLED
-   and the wording has to follow: **Vráceno** (plural "vrácené tipy") means
-   VOIDED, the stake was returned and the tip is outside every performance
-   figure; **Zrušeno** ("zrušené tipy") means CANCELLED under D-022 and nothing
-   else. "Void" is never used to mean cancelled. The rule covers every public
-   surface: badges, tables, filters, metrics, methodology, FAQ, the llms.txt
-   summary, feeds and exports. SC-005 aligned the Czech message catalogue and
-   the result badges. Still on the old wording and outside SC-005's files:
-   `src/lib/tips/presentation.ts`, `src/app/llms.txt/route.ts`,
-   `src/seed/content.ts` and `src/seed/tips.ts`. The task that owns each file
-   changes it; this decision widens nobody's ownership, and `llms.txt` stays
-   the SC-024 handoff of D-019.
-5. **Order of merge.** The token values in `docs/DESIGN.md` are checked by a
-   test on the SC-005 branch that fails the moment the table carries the new
-   values while the branch still lists them as an exception. The
-   documentation change therefore merges only after the implementation agent
-   has confirmed that the branch carries the matching test fix.
+3. **Visual verification method: same-renderer equivalence.** The
+   implementation is compared with **the approved artifact rendered by the
+   same browser, in the same environment**, not with the original reference
+   screenshots. A reviewer who did not write the change:
+   - renders the artifact's standalone source to create the baseline for that
+     renderer;
+   - renders the implementation with the artifact's demonstration dataset;
+   - compares the two with the supplied verification tool, its thresholds
+     unchanged, at 1440 and 390 px in both themes.
+
+   The tool is not weakened. The original reference screenshots are kept
+   unchanged as the record of what was approved.
+
+   **Recorded as a fact:** a comparison against those screenshots depends on
+   the renderer and did not all pass:
+   - on the author's Windows and Linux machines all four states failed the
+     thresholds, and so did the artifact's own source, by the same margin;
+   - one Linux Chromium 158 environment reproduced them;
+   - with the public synthetic fixture, the implementation never matches the
+     screenshots, because the figures differ, not the layout.
+
+   The dataset and the tool stay private. No claim of fidelity is made at
+   widths the artifact does not contain.
+
+4. **Result terminology, site-wide.** The labels are **Výhra**, **Prohra**,
+   **Vráceno** and **Čeká**, identical on badges and in the message catalogue.
+   - **"Vráceno"** ("vrácené tipy", the stem "vrácen-") means a returned
+     stake. It covers a tip in state `VOIDED` and a settled tip with result
+     `VOID`, counted once (D-025 section 7). A returned tip counts in the tip
+     count and in its own returned count. It is outside staked units, profit,
+     ROI, hit rate and average odds, adds nothing to drawdown, and neither
+     extends nor breaks a losing run.
+   - **A void leg** of an accumulator ("vrácená část složeného tipu") is not a
+     returned tip: the tip settles as won or lost at its adjusted odds and
+     counts in full.
+   - **"Zrušeno"** ("zrušené tipy", the stem "zrušen-") is reserved for
+     `CANCELLED` under D-022 and D-025 and nothing else. "Void" never means
+     cancelled.
+   - Account cancellation ("zrušení účtu", "zrušíte kdykoli") is a different
+     subject and stays as it is.
+   - **The rule covers every public surface:** badges, tables, filters,
+     metrics, methodology, FAQ, page descriptions, the `llms.txt` summary,
+     feeds and exports.
+   - **SC-005 aligned** the badges and the Czech message catalogue, and a test
+     keeps void wording on "vrácen-".
+   - **Still on the old wording, outside SC-005's files,** each changed by the
+     task that owns it, with no ownership widened:
+     - `src/app/llms.txt/route.ts` and `src/lib/tips/presentation.ts` (SC-024,
+       the public outputs);
+     - `src/seed/tips.ts` (SC-023, D-019 point 7);
+     - `src/seed/content.ts`, the methodology FAQ;
+     - the methodology description in `src/lib/seo/routes.ts`.
+
+     The last two have no open task; Cowork assigns them when the owner
+     confirms.
+5. **Compatibility with the SC-005 branch (F2).** The token test on PR #21 at
+   `a723ada` accepts `docs/DESIGN.md` both before and after this decision
+   writes the two light values. It still rejects every other difference and
+   any third adjustment. Cowork verified this against this documentation
+   before the merge, so the two PRs can merge in either order. Once both are
+   merged, the temporary adjustment list in `tokens.ts` can be removed by
+   whoever owns that file then. Until then it is harmless.
 
 ## D-025 · 2026-11-30 · Accepted (owner)
 

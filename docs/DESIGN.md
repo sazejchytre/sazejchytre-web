@@ -111,10 +111,11 @@ container, tablet 768 to 1279 px using layouts derived from the original
 components, mobile below 768 px. The appearance at 1440 and 390 px is
 preserved exactly; the bands between them are derived, reviewed from
 screenshots and never described as pixel-perfect. The accepted way to verify
-the appearance at those two widths is the independently reproduced
-same-renderer comparison of D-024. The original reference PNGs and the
-verification thresholds are kept unchanged; a comparison against the PNGs
-alone is renderer-dependent and has not always passed.
+the appearance at those two widths is same-renderer equivalence (D-024): the
+implementation against the artifact rendered by the same browser, with the
+verification tool and its thresholds unchanged, reproduced by a reviewer who
+did not write the change. The original reference PNGs are kept unchanged; a
+comparison against them is renderer-dependent and did not all pass.
 
 Themes: dark by default, light fully supported, a manual toggle with a
 persisted preference and no wrong-theme flash on first render. The mechanism
@@ -202,7 +203,7 @@ patterns widely called out as generic AI design in designer communities,
 53. Never mock data in production screenshots or OG images. [Slop] [P]
 54. Odds shown are odds at publication, labelled as such; minimum odds labelled separately. [P]
 55. Each analysis shows publication time; a delayed public view says it is delayed and by how long (already implemented). [P]
-56. Pending, won, lost, void, push each have one fixed label and colour across the site. The wording keeps VOIDED and CANCELLED apart, as D-022 does: **Vráceno** (VOIDED, the stake was returned) and **Zrušeno** (CANCELLED, withdrawn before the event began) are never used for one another, and "void" never means cancelled, in any surface, feed or export (D-024). [P]
+56. Pending, won, lost, void, push each have one fixed label and colour across the site: **Čeká**, **Výhra**, **Prohra** and **Vráceno**, identical on badges and in the message catalogue. "Vráceno" (stem "vrácen-") covers a tip in state `VOIDED` and a settled tip with result `VOID`; "Zrušeno" (stem "zrušen-") is reserved for `CANCELLED` (D-022, D-025). The two are never used for one another in any surface, feed or export (D-024). [P]
 57. The chart shows cumulative units over time from real settled tips, with the zero line visible. [P]
 58. Filters (sport, month, result) are links with URL state, so a filtered view can be shared. [NNg] [P]
 59. Tables sort by date descending by default; sorting is announced to assistive tech. [WCAG] [P]
