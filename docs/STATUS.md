@@ -78,7 +78,8 @@ reviewer either.
 
 The public launch target of 2026-11-30 is today and is **not met**. The site
 stays private under D-012. Open blockers: corrections and reviews on PR #20
-and PR #33, the first review of PR #35, owner decisions D-018 to D-021,
+and PR #33, the corrections and first review of PR #35, the reviewer question
+in D-023,
 SC-018, SC-024, SC-026, SC-015 (operator details, which also unblock the
 footer), SC-009 and SC-016.
 
