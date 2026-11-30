@@ -349,12 +349,24 @@ const tipStatus = async (tipId: number) =>
     ])
   ).s
 
-/** An administrator, as the admin panel would pass it. */
-const ADMIN = {
-  id: 1,
-  email: `admin-${RUN}@example.test`,
-  collection: 'users',
-} as never
+/**
+ * A real administrator row, as Payload's authenticated request carries it.
+ * Created in `before`, so the stable id is a real foreign key.
+ */
+let ADMIN: never
+let adminId: number
+const ADMIN_NAME = 'Testovací správce'
+const ADMIN_EMAIL = `admin-${RUN}@example.test`
+
+const createAdministrator = async (name: string, email: string) => {
+  const user = await payload.create({
+    collection: 'users',
+    data: { email, name, password: `Pw-${RUN}-${Math.random()}` },
+    overrideAccess: true,
+    depth: 0,
+  })
+  return { ...user, collection: 'users' } as never
+}
 
 /* -------------------------------------------------------------------------- */
 
@@ -362,6 +374,8 @@ before(async () => {
   guard = await openDisposableDatabase(env.DATABASE_URL)
   payload = await getPayload({ config })
   sql = await connect()
+  ADMIN = await createAdministrator(ADMIN_NAME, ADMIN_EMAIL)
+  adminId = Number((ADMIN as { id: number }).id)
 })
 
 // Rows written here live for the lifetime of this disposable database.
@@ -1289,7 +1303,16 @@ describe('a correction is an attributable record written with the change', () =>
       1850,
       'an empty price means unchanged',
     )
-    assert.equal(correction.actor, (ADMIN as { email: string }).email)
+    assert.equal(
+      correction.actor,
+      ADMIN_NAME,
+      'the display identity, not the email',
+    )
+    assert.equal(
+      Number(correction.author),
+      adminId,
+      'the stable administrator id',
+    )
 
     const row = (await correctionsFor(selectionId))[0]!
     assert.equal(row.database_role, 'sc_fixture_app')
@@ -1337,10 +1360,98 @@ describe('a correction is an attributable record written with the change', () =>
     assert.equal(row.database_role, 'sc_fixture_app')
     assert.equal(row.transaction_id, row.txid)
     assert.ok((row.recorded_at as Date).getTime() > Date.parse('2026-01-01'))
+    // No administrator session: the writing role is the actor, so this
+    // direct SQL write is distinguishable from an administrator's.
+    assert.equal(row.author_id, null)
+    assert.equal(row.actor, 'db:sc_fixture_app')
 
     const leg = await selectionRow(selectionId)
     assert.equal(leg.outcome, 'VOID')
     assert.equal(leg.closing_odds, 1900)
+  })
+
+  it('takes the author from the session only, and never displays an email', async () => {
+    const world = await makeWorld()
+    const first = await makeSettled(world)
+    const second = await makeSettled(world)
+    const emailNamed = await createAdministrator(
+      `jmeno-${RUN}@example.test`,
+      `second-${RUN}@example.test`,
+    )
+
+    // A forged author in the data is ignored; overrideAccess: false is the
+    // ordinary interface with a real administrator.
+    const forged = await payload.create({
+      collection: 'tip-corrections',
+      data: {
+        selection: first.selectionId,
+        newOutcome: 'LOST',
+        reason: 'Oficiální zápis utkání uvádí jiný výsledek.',
+        actor: 'Někdo jiný',
+        author: Number((emailNamed as { id: number }).id),
+      } as never,
+      user: ADMIN,
+      overrideAccess: false,
+      depth: 0,
+    })
+    assert.equal(Number(forged.author), adminId)
+    assert.equal(forged.actor, ADMIN_NAME)
+
+    // A display name that looks like an address is not used.
+    const masked = await payload.create({
+      collection: 'tip-corrections',
+      data: {
+        selection: second.selectionId,
+        newOutcome: 'LOST',
+        reason: 'Oficiální zápis utkání uvádí jiný výsledek.',
+      } as never,
+      user: emailNamed,
+      overrideAccess: true,
+      depth: 0,
+    })
+    const emailNamedId = Number((emailNamed as { id: number }).id)
+    assert.equal(masked.actor, `Administrátor #${emailNamedId}`)
+
+    const stored = await sql.query(
+      `SELECT actor FROM "tip_corrections" WHERE selection_id = ANY($1)
+       UNION ALL
+       SELECT actor FROM "tip_audit_events" WHERE tip_id = ANY($2)`,
+      [
+        [first.selectionId, second.selectionId],
+        [first.tipId, second.tipId],
+      ],
+    )
+    assert.ok(stored.rows.length >= 2)
+    for (const row of stored.rows) {
+      assert.ok(!String(row.actor).includes('@'), `no email in ${row.actor}`)
+    }
+  })
+
+  it('records the settlement automation under its database role', async () => {
+    const world = await makeWorld()
+    const { tipId, selectionIds } = await makeDraft(world)
+    await publish(sql, tipId)
+
+    await payload.update({
+      collection: 'tip-selections',
+      id: String(selectionIds[0]),
+      data: { outcome: 'WON' },
+      overrideAccess: true,
+      depth: 0,
+    })
+
+    const events = await sql.query(
+      `SELECT type::text AS type, actor, author_id FROM "tip_audit_events"
+        WHERE tip_id = $1 ORDER BY id`,
+      [tipId],
+    )
+    assert.deepEqual(
+      events.rows.map((row) => [row.type, row.actor, row.author_id]),
+      [
+        ['SELECTION_SETTLED', 'db:sc_fixture_app', null],
+        ['SETTLED', 'db:sc_fixture_app', null],
+      ],
+    )
   })
 
   it('corrects a closing price alone, also on a leg that is still pending', async () => {
@@ -1392,7 +1503,6 @@ describe('a correction is an attributable record written with the change', () =>
         { ...settled, newOutcome: 'LOST', reason: 'chyba' },
         /reason of at least 10 characters/,
       ],
-      [{ ...settled, newOutcome: 'LOST', actor: '   ' }, /needs an author/],
       [
         { ...settled, newOutcome: 'LOST', newClosingOdds: 1000 },
         /out of range/,
@@ -1457,19 +1567,23 @@ describe('a correction is an attributable record written with the change', () =>
     )
     assert.equal((await selectionRow(selectionId)).outcome, 'WON')
 
-    // A server-side caller without a user must name itself.
+    // A privileged server-side call without an administrator session is
+    // refused, even when it names an author: the author is never taken from
+    // the data.
     await expectApiRefusal(
       payload.create({
         collection: 'tip-corrections',
         data: {
           selection: selectionId,
           newOutcome: 'LOST',
-          reason: 'Skript bez uvedeného autora.',
+          reason: 'Skript, který se vydává za správce.',
+          actor: ADMIN_NAME,
+          author: adminId,
         } as never,
         overrideAccess: true,
         depth: 0,
       }),
-      /autora/,
+      /jen přihlášený správce/,
     )
 
     const { rows } = await insertCorrection(sql, {
@@ -2069,7 +2183,8 @@ describe('a void needs a corroborated reason and a record', () => {
       overrideAccess: true,
       depth: 0,
     })
-    assert.equal(event.actor, (ADMIN as { email: string }).email)
+    assert.equal(event.actor, ADMIN_NAME)
+    assert.equal(Number(event.author), adminId)
 
     assert.equal(await tipStatus(viaSql.tipId), 'VOIDED')
     assert.equal(await tipStatus(viaPayload.tipId), 'VOIDED')

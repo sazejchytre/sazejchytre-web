@@ -7,7 +7,10 @@ import {
   VOID_REASONS,
   toOptions,
 } from '@/lib/tips/constants'
-import { prepareClosureEvent } from '@/lib/tips/immutability'
+import {
+  attributeAuditEvent,
+  prepareClosureEvent,
+} from '@/lib/tips/immutability'
 
 /**
  * Append-only history of everything that happened to a tip.
@@ -96,12 +99,25 @@ export const TipAuditEvents: CollectionConfig = {
       },
     },
     {
+      name: 'author',
+      type: 'relationship',
+      relationTo: 'users',
+      hasMany: false,
+      index: true,
+      admin: {
+        readOnly: true,
+        description:
+          'The administrator, taken from the signed-in session. Stable when a display name changes. Empty when the write did not come from an administrator session; the database role then identifies the writer.',
+      },
+    },
+    {
       name: 'actor',
       type: 'text',
       required: true,
       admin: {
+        readOnly: true,
         description:
-          'Who caused it — an admin email, or `system` for the settlement automation. Required: an unattributed change to the record is the one we would most want to trace.',
+          'Display identity, derived by the database: the administrator name (never an email address), or `db:<role>` for a write that did not come from an administrator session.',
       },
     },
     {
@@ -165,6 +181,7 @@ export const TipAuditEvents: CollectionConfig = {
     beforeValidate: [
       lockFieldsAfterCreate('A tip audit event', []),
       prepareClosureEvent,
+      attributeAuditEvent,
     ],
     beforeDelete: [blockDeletes('A tip audit event')],
   },

@@ -43,6 +43,7 @@ import type {
 } from 'payload'
 import { APIError } from 'payload'
 
+import { USERS_SLUG } from '../access.ts'
 import { isSameValue } from '../billing/append-only.ts'
 import {
   CLOSURE_AUDIT_EVENT_TYPES,
@@ -279,6 +280,50 @@ export const enforceTipStatusTransition: CollectionBeforeValidateHook = ({
   return data
 }
 
+/* -------------------------------------------------------------------------- */
+/* Attribution                                                                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The display identity of an administrator in the audit trail.
+ *
+ * Their name, unless it is empty or looks like an email address, in which
+ * case `Administrátor #<id>`. Never the email itself: the audit trail can be
+ * shown, and a private address must not become a public label. The database
+ * derives the same value (`sc023_administrator_display`) and is the one that
+ * stores it; this copy exists so a document returned by Payload agrees.
+ */
+export const administratorDisplay = (id: number, name: unknown): string =>
+  typeof name === 'string' && name.trim() !== '' && !name.includes('@')
+    ? name.trim()
+    : `Administrátor #${id}`
+
+/**
+ * The administrator a write is attributed to: the verified, signed-in user of
+ * the `users` collection on this request, and nothing else. A value the
+ * caller sends as `actor` or `author` is never consulted.
+ */
+export const sessionAdministrator = (
+  req: Parameters<CollectionBeforeValidateHook>[0]['req'],
+): { id: number; display: string } | null => {
+  const user = req.user
+
+  if (!user || user.collection !== USERS_SLUG) {
+    return null
+  }
+
+  const id = Number(user.id)
+
+  if (!Number.isInteger(id) || id <= 0) {
+    return null
+  }
+
+  return {
+    id,
+    display: administratorDisplay(id, (user as { name?: unknown }).name),
+  }
+}
+
 /**
  * Prepare an audit event that is itself a status change (`VOIDED`).
  *
@@ -314,21 +359,53 @@ export const prepareClosureEvent: CollectionBeforeValidateHook = ({
     )
   }
 
-  const userEmail =
-    req.user && 'email' in req.user && typeof req.user.email === 'string'
-      ? req.user.email
-      : null
-  const actor =
-    userEmail ?? (typeof incoming.actor === 'string' ? incoming.actor : '')
+  // Only a signed-in administrator closes a tip. Whatever the caller sent as
+  // the author is ignored, never used as a fallback.
+  const admin = sessionAdministrator(req)
 
-  if (actor.trim() === '') {
-    throw new APIError('Zrušení tipu musí mít uvedeného autora.', 400)
+  if (!admin) {
+    throw new APIError(
+      'Zrušení tipu může zapsat jen přihlášený správce. Autor se bere z přihlášení, ' +
+        'nikoli z odeslaných dat.',
+      403,
+    )
   }
 
   return {
     ...incoming,
-    actor,
+    author: admin.id,
+    actor: admin.display,
     occurredAt: incoming.occurredAt ?? new Date().toISOString(),
+  }
+}
+
+/**
+ * Attribute an ordinary audit event written through Payload: to the signed-in
+ * administrator when there is one, otherwise to nobody, in which case the
+ * database records the writing database role as the actor.
+ */
+export const attributeAuditEvent: CollectionBeforeValidateHook = ({
+  data,
+  operation,
+  req,
+}) => {
+  if (operation !== 'create') {
+    return data
+  }
+
+  const incoming = { ...(data ?? {}) } as Record<string, unknown>
+
+  if (CLOSURE_AUDIT_EVENT_TYPES.includes(incoming.type as TipAuditEventType)) {
+    return data
+  }
+
+  const admin = sessionAdministrator(req)
+
+  return {
+    ...incoming,
+    author: admin?.id ?? null,
+    // Replaced by the database with the writing role when there is no author.
+    actor: admin?.display ?? 'system',
   }
 }
 

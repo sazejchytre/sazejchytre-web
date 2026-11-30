@@ -19,6 +19,7 @@ import {
   blockSelectionRemovedFromPublishedTip,
   lockPublishedSelection,
 } from '@/lib/tips/immutability'
+import { sessionAdministrator } from '@/lib/tips/immutability'
 import { isFullySettled } from '@/lib/tips/settlement'
 
 /**
@@ -195,7 +196,9 @@ const maybeSettleParentTip: CollectionAfterChangeHook = async ({
         tip: tipId,
         type: 'SELECTION_SETTLED' as const,
         occurredAt: new Date().toISOString(),
-        actor: req.user ? String(req.user.email) : 'system',
+        // Never an email address: the database derives the display identity.
+        author: sessionAdministrator(req)?.id ?? null,
+        actor: sessionAdministrator(req)?.display ?? 'system',
         before: { selectionId: doc.id, outcome: previousDoc?.outcome ?? null },
         after: { selectionId: doc.id, outcome: doc.outcome },
       },
@@ -254,7 +257,8 @@ const maybeSettleParentTip: CollectionAfterChangeHook = async ({
       tip: tipId,
       type: 'SETTLED',
       occurredAt: settledAt,
-      actor: req.user ? String(req.user.email) : 'system',
+      author: sessionAdministrator(req)?.id ?? null,
+      actor: sessionAdministrator(req)?.display ?? 'system',
       before: { status: 'PUBLISHED' },
       after: {
         status: 'SETTLED',

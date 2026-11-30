@@ -1205,7 +1205,11 @@ export interface TipAuditEvent {
    */
   occurredAt: string;
   /**
-   * Who caused it — an admin email, or `system` for the settlement automation. Required: an unattributed change to the record is the one we would most want to trace.
+   * The administrator, taken from the signed-in session. Stable when a display name changes. Empty when the write did not come from an administrator session; the database role then identifies the writer.
+   */
+  author?: (number | null) | User;
+  /**
+   * Display identity, derived by the database: the administrator name (never an email address), or `db:<role>` for a write that did not come from an administrator session.
    */
   actor: string;
   /**
@@ -1281,7 +1285,11 @@ export interface TipCorrection {
    */
   reason: string;
   /**
-   * The signed-in administrator. Not editable.
+   * The administrator, taken from the signed-in session. Stable when a display name changes. Empty when the write did not come from an administrator session; the database role then identifies the writer.
+   */
+  author?: (number | null) | User;
+  /**
+   * Display identity, derived by the database: the administrator name (never an email address), or `db:<role>` for a write that did not come from an administrator session.
    */
   actor: string;
   /**
@@ -1981,6 +1989,7 @@ export interface TipAuditEventsSelect<T extends boolean = true> {
   tip?: T;
   type?: T;
   occurredAt?: T;
+  author?: T;
   actor?: T;
   before?: T;
   after?: T;
@@ -2002,6 +2011,7 @@ export interface TipCorrectionsSelect<T extends boolean = true> {
   newOutcome?: T;
   newClosingOdds?: T;
   reason?: T;
+  author?: T;
   actor?: T;
   previousOutcome?: T;
   previousClosingOdds?: T;

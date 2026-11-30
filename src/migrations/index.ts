@@ -16,6 +16,7 @@ import * as migration_20261128_191937_sc_023_record_invariants from './20261128_
 import * as migration_20261128_192000_sc_023_record_invariant_triggers from './20261128_192000_sc_023_record_invariant_triggers';
 import * as migration_20261130_095557_sc_023_void_requires_record from './20261130_095557_sc_023_void_requires_record';
 import * as migration_20261130_100210_sc_023_publication_integrity from './20261130_100210_sc_023_publication_integrity';
+import * as migration_20261130_100923_sc_023_attribution from './20261130_100923_sc_023_attribution';
 
 export const migrations = [
   {
@@ -107,5 +108,10 @@ export const migrations = [
     up: migration_20261130_100210_sc_023_publication_integrity.up,
     down: migration_20261130_100210_sc_023_publication_integrity.down,
     name: '20261130_100210_sc_023_publication_integrity',
+  },
+  {
+    up: migration_20261130_100923_sc_023_attribution.up,
+    down: migration_20261130_100923_sc_023_attribution.down,
+    name: '20261130_100923_sc_023_attribution'
   },
 ];

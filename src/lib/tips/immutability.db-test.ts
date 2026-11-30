@@ -457,19 +457,15 @@ describe('what MAY still change after publication', () => {
       sql`UPDATE "tip_selections" SET "outcome" = 'VOID' WHERE "id" = ${selectionIds[0]}`,
     )
 
-    await payload.create({
-      collection: 'tip-audit-events',
-      data: {
-        tip: tipId,
-        type: 'VOIDED',
-        reason: 'MARKET_VOIDED',
-        note: 'Sázková kancelář trh zrušila.',
-        actor: 'test',
-        occurredAt: new Date().toISOString(),
-      },
-      overrideAccess: true,
-      depth: 0,
-    })
+    // Written as SQL: through Payload only a signed-in administrator may
+    // close a tip, and this file has none. The record is then attributed to
+    // the writing database role.
+    await db().execute(sql`
+      INSERT INTO "tip_audit_events"
+        ("tip_id", "type", "occurred_at", "actor", "reason", "note")
+      VALUES (${tipId}, 'VOIDED', now(), 'ignored', 'MARKET_VOIDED',
+              'Sázková kancelář trh zrušila.')
+    `)
 
     const voided = await payload.findByID({
       collection: 'tips',

@@ -9,6 +9,7 @@ import {
   SELECTION_OUTCOMES,
   toOptions,
 } from '@/lib/tips/constants'
+import { sessionAdministrator } from '@/lib/tips/immutability'
 
 /**
  * A correction to the recorded result of one selection of a published tip.
@@ -70,9 +71,13 @@ const idOf = (value: unknown): number | null => {
  * Fill in what the caller must not choose, and give a readable refusal for
  * the rules the database enforces anyway.
  *
- * `actor` comes from the signed-in administrator whenever there is one, so a
- * correction made in the admin panel cannot be attributed to somebody else.
- * A server-side caller without a user (a script) must name itself.
+ * The author comes from the verified administrator session and from nothing
+ * else: `author` is the administrator's stable id and `actor` the display
+ * identity (their name, never an email address), and both are recomputed by
+ * the database. A write without such a session is refused here. A direct SQL
+ * insert has no session; the database then records `db:<role>` as the actor
+ * and leaves `author` empty, so it stays distinguishable from an
+ * administrator's correction.
  */
 const prepareCorrection: CollectionBeforeValidateHook = async ({
   data,
@@ -117,15 +122,16 @@ const prepareCorrection: CollectionBeforeValidateHook = async ({
     )
   }
 
-  const userEmail =
-    req.user && 'email' in req.user && typeof req.user.email === 'string'
-      ? req.user.email
-      : null
-  const actor =
-    userEmail ?? (typeof incoming.actor === 'string' ? incoming.actor : '')
+  // The author is the signed-in administrator and nothing else: a value the
+  // caller sent is ignored, never used as a fallback.
+  const admin = sessionAdministrator(req)
 
-  if (actor.trim() === '') {
-    throw new APIError('Oprava musí mít uvedeného autora.', 400)
+  if (!admin) {
+    throw new APIError(
+      'Opravu může zapsat jen přihlášený správce. Autor se bere z přihlášení, ' +
+        'nikoli z odeslaných dat.',
+      403,
+    )
   }
 
   const previousOutcome = selection.outcome
@@ -155,7 +161,8 @@ const prepareCorrection: CollectionBeforeValidateHook = async ({
     ...incoming,
     selection: selectionId,
     tip: tipId,
-    actor,
+    author: admin.id,
+    actor: admin.display,
     previousOutcome,
     previousClosingOdds,
     newClosingOdds,
@@ -260,12 +267,25 @@ export const TipCorrections: CollectionConfig = {
       },
     },
     {
+      name: 'author',
+      type: 'relationship',
+      relationTo: 'users',
+      hasMany: false,
+      index: true,
+      admin: {
+        readOnly: true,
+        description:
+          'The administrator, taken from the signed-in session. Stable when a display name changes. Empty when the write did not come from an administrator session; the database role then identifies the writer.',
+      },
+    },
+    {
       name: 'actor',
       type: 'text',
       required: true,
       admin: {
         readOnly: true,
-        description: 'The signed-in administrator. Not editable.',
+        description:
+          'Display identity, derived by the database: the administrator name (never an email address), or `db:<role>` for a write that did not come from an administrator session.',
       },
     },
     {
