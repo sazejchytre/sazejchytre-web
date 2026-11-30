@@ -82,7 +82,8 @@ and PR #33, the D-025 implementation and first review of PR #35 (Codex
 back on 2026-12-04 19:53 or a human reviewer named by the owner), the D-025
 launch prerequisites (Neon staging verification of the observer, a production
 compute without scale to zero, which needs a paid Neon plan the owner has not
-purchased, and a rehearsed restore), SC-018, SC-024, SC-026, SC-015 (operator details, which also unblock the
+purchased, a billing reconciliation tool for recovery, which is a separate
+task, and a rehearsed restore), SC-018, SC-024, SC-026, SC-015 (operator details, which also unblock the
 footer), SC-009 and SC-016.
 
 Agents:
