@@ -306,7 +306,8 @@ same pattern to the rest of what the public page shows.
    added to `package.json`: that file belongs to SC-005, which is open, so the
    command is invoked directly and the exact invocation is written into
    `docs/DATABASE.md`. A script entry can be added later by whoever owns
-   `package.json` then.
+   `package.json` then. The owner approved this diagnostic-script ownership
+   exception on 2026-11-30.
 
 Reason: locking froze shared rows. One published tip froze a competition's
 name for every event that will ever sit under it and a sport's name for the
@@ -484,7 +485,15 @@ can change.
   migration is usable without a manual grant. The runtime role also carries
   transaction and idle-in-transaction timeouts, which is what bounds the
   commit-delay case in rule 2. `docs/DATABASE.md` describes the three roles
-  and what each can do; the deployment step itself is the owner's.
+  and what each can do; the deployment step itself is the owner's. The owner
+  approved this three-role model on 2026-11-30.
+- **Additional acceptance tests, added by the owner.** The implementation is
+  not accepted without tests for: the transaction and idle-in-transaction
+  timeouts being **configurable** and actually applied to the runtime role;
+  **deadline enforcement** at publication and at commit, including the
+  commit-delay case; and the **complete migration rollback chain**, every down
+  migration in order, with the audit records preserved or the rollback
+  refused at each step.
 - **Rollback preserves the audit trail or refuses.** Two readings, both
   binding. A transaction that rolls back removes the change and its audit
   record together, never the change alone. A schema rollback, a down
@@ -525,7 +534,7 @@ Rules 1 and 2 widen SC-023 beyond the issue as written; the owner approved
 that widening with this decision. The file ownership it needs is listed in
 D-019, point 7, and nowhere else.
 
-## D-023 · 2026-11-30 · Proposed
+## D-023 · 2026-11-30 · Accepted (owner)
 
 **A temporary reviewer while Codex is unavailable.** Codex has exhausted its
 usage limit until 2026-12-04 19:53. D-017's rule, that the author of a change
@@ -533,7 +542,7 @@ never approves it, is not up for discussion and nothing here touches it. What
 is proposed is who performs the independent review in the meantime, and what
 that review is worth.
 
-Proposed, for the owner to accept, trim or refuse:
+Accepted by the owner on 2026-11-30 as proposed, without trimming:
 
 1. **The substitute is a fresh agent instance that took no part in writing the
    change**, works from the PR and the issue rather than from the author's
@@ -559,10 +568,14 @@ Proposed, for the owner to accept, trim or refuse:
    and the substitute are both Claude-family models. That is a weaker form of
    independence than two different vendors, which is exactly why point 3
    exists. The private review of PR #35 raised this about itself, correctly.
-6. The arrangement **ends when Codex returns** on 2026-12-04 or when the owner
+6. **A preparatory review never authorizes a security-sensitive merge on
+   its own.** The owner confirmed this requirement explicitly. A substitute
+   verdict on SC-017, SC-018, SC-019, SC-023 or SC-026 is input to the
+   decision, not the decision, and is never cited as the independent review
+   that D-017 requires.
+7. The arrangement **ends when Codex returns** on 2026-12-04 or when the owner
    says so, whichever is first. It is not a precedent for ordinary weeks.
 
-Consequence if the owner refuses this: the security PRs wait until
-2026-12-04 and the queue behind them moves by roughly four days. That is a
-legitimate choice, and the honest comparison is between a slower launch and a
-thinner guarantee, not between slow and fast.
+Cost accepted with this decision: the security PRs still wait for Codex or a
+named human reviewer, so the substitute shortens preparation, not the wait for
+the merge-grade review.
