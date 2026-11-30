@@ -384,6 +384,27 @@ export const prepareClosureEvent: CollectionBeforeValidateHook = ({
 }
 
 /**
+ * Attribute a change of an event to the signed-in administrator, never to a
+ * value the caller sent. The database copies it into the event history with
+ * every change of the start or the status. Without a session it is empty and
+ * the history records the writing database role.
+ */
+export const attributeEventChange: CollectionBeforeValidateHook = ({
+  data,
+  operation,
+  req,
+}) => {
+  if (operation !== 'create' && operation !== 'update') {
+    return data
+  }
+
+  return {
+    ...(data ?? {}),
+    changedBy: sessionAdministrator(req)?.id ?? null,
+  }
+}
+
+/**
  * Attribute an ordinary audit event written through Payload: to the signed-in
  * administrator when there is one, otherwise to nobody, in which case the
  * database records the writing database role as the actor.

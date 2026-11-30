@@ -1011,7 +1011,8 @@ describe('a published tip keeps its snapshot while live data stays editable', ()
       /nadřazenou vazbu nelze přesměrovat \(competition\)/,
     )
 
-    // A row only drafts refer to can be re-pointed and deleted freely.
+    // A row only drafts refer to can be re-pointed freely. It cannot be
+    // deleted any more: every event has an append-only history (D-025).
     const draftOnly = await makeDraft(world, [world.eventIds[1]!])
     await sql.query(
       `UPDATE "sporting_events" SET competition_id = $1 WHERE id = $2`,
@@ -1020,9 +1021,13 @@ describe('a published tip keeps its snapshot while live data stays editable', ()
     await sql.query(`DELETE FROM "tip_selections" WHERE id = $1`, [
       draftOnly.selectionIds[0],
     ])
-    await sql.query(`DELETE FROM "sporting_events" WHERE id = $1`, [
-      world.eventIds[1],
-    ])
+    await expectRefusal(
+      sql.query(`DELETE FROM "sporting_events" WHERE id = $1`, [
+        world.eventIds[1],
+      ]),
+      /violates foreign key constraint "event_history_event_id_fkey"/,
+      '23503',
+    )
   })
 
   it('discloses corrections and voids on the record, without any administrator email', async () => {

@@ -3,6 +3,7 @@ import { APIError } from 'payload'
 
 import { canAccessAdminPanel, isAdmin } from '@/lib/access'
 import {
+  attributeEventChange,
   blockDependedReferenceDeletion,
   guardParentReference,
 } from '@/lib/tips/immutability'
@@ -122,6 +123,26 @@ export const SportingEvents: CollectionConfig = {
       index: true,
     },
     {
+      name: 'statusChangeReason',
+      type: 'textarea',
+      admin: {
+        description:
+          'Why the start or status changed. Required for a change to POSTPONED or CANCELLED after the deadline of a tip on this event, and shown publicly with every tip it affects.',
+      },
+    },
+    {
+      name: 'changedBy',
+      type: 'relationship',
+      relationTo: 'users',
+      hasMany: false,
+      admin: {
+        readOnly: true,
+        position: 'sidebar',
+        description:
+          'The administrator who made the last change, from the signed-in session. Copied by the database into the event history.',
+      },
+    },
+    {
       name: 'startObservedAt',
       type: 'date',
       admin: {
@@ -162,6 +183,7 @@ export const SportingEvents: CollectionConfig = {
     beforeValidate: [
       guardParentReference('sporting-events'),
       enforceScoreMatchesStatus,
+      attributeEventChange,
     ],
     beforeDelete: [blockDependedReferenceDeletion('sporting-events')],
   },

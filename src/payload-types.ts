@@ -1004,6 +1004,14 @@ export interface SportingEvent {
   startsAt: string;
   status: 'SCHEDULED' | 'LIVE' | 'FINISHED' | 'POSTPONED' | 'CANCELLED';
   /**
+   * Why the start or status changed. Required for a change to POSTPONED or CANCELLED after the deadline of a tip on this event, and shown publicly with every tip it affects.
+   */
+  statusChangeReason?: string | null;
+  /**
+   * The administrator who made the last change, from the signed-in session. Copied by the database into the event history.
+   */
+  changedBy?: (number | null) | User;
+  /**
    * Set by the database the first time this event is recorded as LIVE or FINISHED, and never cleared. Once set, no tip on this event can be cancelled, whatever its start time later says.
    */
   startObservedAt?: string | null;
@@ -1954,6 +1962,8 @@ export interface SportingEventsSelect<T extends boolean = true> {
   awayName?: T;
   startsAt?: T;
   status?: T;
+  statusChangeReason?: T;
+  changedBy?: T;
   startObservedAt?: T;
   finalScore?: T;
   externalRefs?: T;
