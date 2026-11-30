@@ -598,10 +598,15 @@ html:has(.v3) {
     );
   }
 
+  /* `1fr` keeps its min-content width, as in the artifact: the H1's widest
+     line makes the text column wider than 1240 - 480 - 72, so the card sits
+     slightly outside the container even at 1440. That is reproduced. Below
+     a 1288px viewport the overhang would reach the window edge, so there
+     the gap gives way (it is exactly 72px whenever the container is 1240). */
   .v3-hero__inner {
     display: grid;
     grid-template-columns: 1fr 480px;
-    column-gap: 72px;
+    column-gap: min(72px, 100% - 1168px);
     align-items: center;
     padding-block: 104px 136px;
   }

@@ -37,10 +37,16 @@ import { SiteHeader } from './SiteHeader'
 /* -------------------------------------------------------------------------- */
 
 export const DemoBanner = () => (
-  <div className="v3-banner" data-demo-banner="">
+  // A labelled landmark, so the warning is not loose text outside every
+  // region (axe `region`), and a screen reader can jump to it.
+  <aside
+    className="v3-banner"
+    aria-label={COPY.banner.label}
+    data-demo-banner=""
+  >
     <span className="v3-mobile-only">{COPY.banner.mobile}</span>
     <span className="v3-desktop-only">{COPY.banner.desktop}</span>
-  </div>
+  </aside>
 )
 
 /* -------------------------------------------------------------------------- */

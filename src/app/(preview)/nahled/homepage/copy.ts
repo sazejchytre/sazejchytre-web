@@ -35,6 +35,7 @@ export const COPY = {
   skipLink: 'Přejít na obsah',
 
   banner: {
+    label: 'Ukázková data',
     desktop:
       'ILUSTRAČNÍ NÁVRH, UKÁZKOVÁ DATA. Týmy, zápasy, kurzy a výsledky jsou smyšlené a nejsou výsledky služby.',
     mobile:
