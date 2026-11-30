@@ -246,7 +246,7 @@ const TIPS: SeedTip[] = [
     // never a result. The accumulator below still carries a settled VOID leg,
     // so both shapes are represented in the fixture.
     voided: true,
-    rationale: 'Tip zrušen — zápas byl odložen kvůli nehratelnému terénu.',
+    rationale: 'Tip vrácen: zápas byl odložen kvůli nehratelnému terénu.',
     selections: [
       {
         home: 'Slavia Praha',
@@ -788,11 +788,16 @@ async function writeFixture(payload: Payload) {
       `)
     })
 
-    // The matches are played (or postponed) after the tip is out.
+    // The matches are played (or postponed) after the tip is out. A
+    // postponement after the deadline needs a recorded reason (D-025), which
+    // the event history keeps and the record shows with the tip.
     for (const eventId of eventIds) {
       await db.execute(
         tip.voided
-          ? sql`UPDATE "sporting_events" SET "status" = 'POSTPONED' WHERE "id" = ${eventId}`
+          ? sql`UPDATE "sporting_events"
+                   SET "status" = 'POSTPONED',
+                       "status_change_reason" = 'Zápas byl odložen kvůli nehratelnému terénu.'
+                 WHERE "id" = ${eventId}`
           : sql`UPDATE "sporting_events"
                    SET "status" = 'FINISHED',
                        "final_score" = '{"home":2,"away":1,"note":"seeded"}'::jsonb
