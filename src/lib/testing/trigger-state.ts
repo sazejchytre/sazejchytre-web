@@ -26,6 +26,9 @@ export async function readProtectedTriggers(client: pg.Client) {
     'tip_audit_events_no_delete',
     // Published-record invariants (SC-023).
     'tips_insert_as_draft',
+    'tips_closure_requires_record',
+    'tip_audit_events_prepare',
+    'tip_audit_events_apply_closure',
     'tips_no_truncate',
     'tip_selections_no_truncate',
     'tip_audit_events_no_truncate',

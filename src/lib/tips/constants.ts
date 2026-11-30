@@ -217,6 +217,32 @@ export const TIP_AUDIT_EVENT_TYPES = [
 ] as const
 export type TipAuditEventType = (typeof TIP_AUDIT_EVENT_TYPES)[number]
 
+/**
+ * Why a published tip may be VOIDED. A closed set, and each value is checked
+ * by the database against observable state when the `VOIDED` audit event is
+ * written (migration `…_sc_023_void_requires_record`):
+ *
+ *   EVENT_POSTPONED  an event of the tip is recorded as POSTPONED;
+ *   EVENT_CANCELLED  an event of the tip is recorded as CANCELLED;
+ *   MARKET_VOIDED    a leg of the tip is recorded with outcome VOID.
+ *
+ * On top of the named fact, no leg may be decided won or lost, and every
+ * leg must be dead: VOID, or on an event that is POSTPONED or CANCELLED. A
+ * leg that can still produce a result is never a reason to void; it is the
+ * reason not to.
+ */
+export const VOID_REASONS = [
+  'EVENT_POSTPONED',
+  'EVENT_CANCELLED',
+  'MARKET_VOIDED',
+] as const
+export type VoidReason = (typeof VOID_REASONS)[number]
+
+/** Audit event types that ARE the status change they record. */
+export const CLOSURE_AUDIT_EVENT_TYPES: readonly TipAuditEventType[] = [
+  'VOIDED',
+] as const
+
 /* -------------------------------------------------------------------------- */
 /* Visibility                                                                 */
 /* -------------------------------------------------------------------------- */

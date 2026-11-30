@@ -446,13 +446,34 @@ describe('what MAY still change after publication', () => {
   })
 
   it('moves the tip along its legal transitions', async () => {
-    const { tipId } = await makeDraft('allowed-status')
+    const { tipId, selectionIds } = await makeDraft('allowed-status')
     await publish(tipId)
 
-    const voided = await payload.update({
+    // A void is a recorded act with a corroborated reason, never a status
+    // edit: the bookmaker voided the market, so the leg is recorded as VOID
+    // first (directly, so the tip does not settle on it), then the VOIDED
+    // event is written and the database applies the status.
+    await db().execute(
+      sql`UPDATE "tip_selections" SET "outcome" = 'VOID' WHERE "id" = ${selectionIds[0]}`,
+    )
+
+    await payload.create({
+      collection: 'tip-audit-events',
+      data: {
+        tip: tipId,
+        type: 'VOIDED',
+        reason: 'MARKET_VOIDED',
+        note: 'Sázková kancelář trh zrušila.',
+        actor: 'test',
+        occurredAt: new Date().toISOString(),
+      },
+      overrideAccess: true,
+      depth: 0,
+    })
+
+    const voided = await payload.findByID({
       collection: 'tips',
       id: String(tipId),
-      data: { status: 'VOIDED' },
       overrideAccess: true,
       depth: 0,
     })

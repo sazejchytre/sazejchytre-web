@@ -818,13 +818,18 @@ async function writeFixture(payload: Payload) {
         })
       }
     } else {
-      await payload.update({
-        collection: 'tips',
-        id: draft.id,
-        data: { status: 'VOIDED' },
-        overrideAccess: true,
-        depth: 0,
-      })
+      // A void is a recorded act with a corroborated reason, not a status
+      // edit: the database checks that the fixture's event is POSTPONED and
+      // moves the tip to VOIDED in the same statement. Written through SQL,
+      // so the record is attributed to the seed's own database role.
+      await db.execute(sql`
+        INSERT INTO "tip_audit_events"
+          ("tip_id", "type", "occurred_at", "actor", "reason", "note")
+        VALUES (${Number(draft.id)}, 'VOIDED',
+                ${new Date(publishedAt.getTime() + DAY_MS).toISOString()}::timestamptz,
+                'seed', 'EVENT_POSTPONED',
+                ${`Seeded fixture (${SEED_MARKER}): the match was postponed.`})
+      `)
     }
 
     created += 1

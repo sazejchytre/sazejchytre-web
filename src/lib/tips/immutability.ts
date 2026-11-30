@@ -45,7 +45,11 @@ import { APIError } from 'payload'
 
 import { isSameValue } from '../billing/append-only.ts'
 import {
+  CLOSURE_AUDIT_EVENT_TYPES,
+  type TipAuditEventType,
   type TipStatus,
+  VOID_REASONS,
+  type VoidReason,
   isFrozenStatus,
   isLegalTipTransition,
 } from './constants.ts'
@@ -262,7 +266,70 @@ export const enforceTipStatusTransition: CollectionBeforeValidateHook = ({
     )
   }
 
+  // A void is a recorded act with a corroborated reason, never a status edit.
+  if (to === 'VOIDED') {
+    throw new APIError(
+      'Tip se neruší změnou stavu. Zrušení (VOIDED) se zapisuje jako nový záznam ' +
+        'v kolekci Záznamy o tipech s typem VOIDED, důvodem a poznámkou; databáze ' +
+        'důvod ověří a stav změní ve stejné transakci.',
+      403,
+    )
+  }
+
   return data
+}
+
+/**
+ * Prepare an audit event that is itself a status change (`VOIDED`).
+ *
+ * The database checks the tip and the reason and applies the change; this
+ * hook only refuses the obvious mistakes in Czech before they reach it.
+ * Ordinary audit events pass through untouched.
+ */
+export const prepareClosureEvent: CollectionBeforeValidateHook = ({
+  data,
+  operation,
+  req,
+}) => {
+  const incoming = { ...(data ?? {}) } as Record<string, unknown>
+
+  if (
+    operation !== 'create' ||
+    !CLOSURE_AUDIT_EVENT_TYPES.includes(incoming.type as TipAuditEventType)
+  ) {
+    return data
+  }
+
+  if (!VOID_REASONS.includes(incoming.reason as VoidReason)) {
+    throw new APIError(
+      `Zrušení tipu potřebuje důvod z tohoto výčtu: ${VOID_REASONS.join(', ')}.`,
+      400,
+    )
+  }
+
+  if (typeof incoming.note !== 'string' || incoming.note.trim().length < 10) {
+    throw new APIError(
+      'Zrušení tipu potřebuje poznámku o alespoň 10 znacích. Zobrazí se veřejně.',
+      400,
+    )
+  }
+
+  const userEmail =
+    req.user && 'email' in req.user && typeof req.user.email === 'string'
+      ? req.user.email
+      : null
+  const actor =
+    userEmail ?? (typeof incoming.actor === 'string' ? incoming.actor : '')
+
+  if (actor.trim() === '') {
+    throw new APIError('Zrušení tipu musí mít uvedeného autora.', 400)
+  }
+
+  return {
+    ...incoming,
+    actor,
+    occurredAt: incoming.occurredAt ?? new Date().toISOString(),
+  }
 }
 
 /**

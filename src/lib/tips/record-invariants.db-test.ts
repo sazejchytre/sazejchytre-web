@@ -28,6 +28,8 @@ import config from '@/payload.config'
 import { env } from '@/lib/env'
 import { openDisposableDatabase } from '@/lib/testing/disposable-database'
 import { readProtectedTriggers } from '@/lib/testing/trigger-state'
+import { loadAllSettledTips, loadPublicArchive } from '@/lib/tips/loader'
+import { trackRecord } from '@/lib/tips/settlement'
 
 const RUN = `rec${Date.now().toString(36)}`
 const MARKER = `dbtest-${RUN}`
@@ -316,6 +318,35 @@ const insertCorrection = (
      RETURNING *`,
     [tipId, selectionId, newOutcome, newClosingOdds, reason, actor],
   )
+
+/** Record an event as postponed: the fact a void can be corroborated by. */
+const postpone = (eventId: number) =>
+  sql.query(`UPDATE "sporting_events" SET status = 'POSTPONED' WHERE id = $1`, [
+    eventId,
+  ])
+
+/**
+ * Void a published tip the only way the database allows: by writing the
+ * VOIDED audit event, which checks the reason and applies the status.
+ */
+const voidTip = (
+  client: pg.Client,
+  tipId: number,
+  reason = 'EVENT_POSTPONED',
+  note = 'Zápas byl odložen podle oficiálního oznámení.',
+) =>
+  client.query(
+    `INSERT INTO "tip_audit_events" (tip_id, type, occurred_at, actor, reason, note)
+     VALUES ($1, 'VOIDED', now(), 'sql-test', $2, $3) RETURNING *`,
+    [tipId, reason, note],
+  )
+
+const tipStatus = async (tipId: number) =>
+  (
+    await one(sql, `SELECT status::text AS s FROM "tips" WHERE id = $1`, [
+      tipId,
+    ])
+  ).s
 
 /** An administrator, as the admin panel would pass it. */
 const ADMIN = {
@@ -1152,11 +1183,10 @@ describe('a recorded result moves one way only', () => {
   it('freezes every result field once the tip is SETTLED or VOIDED', async () => {
     const world = await makeWorld()
     const settled = await makeSettled(world)
-    const voided = await makeDraft(world)
+    const voided = await makeDraft(world, [world.eventIds[1]!])
     await publish(sql, voided.tipId)
-    await sql.query(`UPDATE "tips" SET status = 'VOIDED' WHERE id = $1`, [
-      voided.tipId,
-    ])
+    await postpone(world.eventIds[1]!)
+    await voidTip(sql, voided.tipId)
 
     await expectRefusal(
       sql.query(`UPDATE "tip_selections" SET outcome = 'WON' WHERE id = $1`, [
@@ -1607,6 +1637,239 @@ describe('a correction is an attributable record written with the change', () =>
       ],
     )
     assert.equal((await selectionRow(selectionId)).outcome, 'VOID')
+  })
+})
+
+/* ========================================================================== */
+
+describe('a void needs a corroborated reason and a record', () => {
+  it('refuses a plain status change to VOIDED on every path', async () => {
+    const world = await makeWorld()
+    const { tipId } = await makeDraft(world)
+    await publish(sql, tipId)
+    await postpone(world.eventIds[0]!)
+
+    await expectRefusal(
+      sql.query(`UPDATE "tips" SET status = 'VOIDED' WHERE id = $1`, [tipId]),
+      /voided only by a VOIDED audit event/,
+    )
+
+    await assert.rejects(
+      payload.update({
+        collection: 'tips',
+        id: String(tipId),
+        data: { status: 'VOIDED' },
+        overrideAccess: false,
+        depth: 0,
+      }),
+    )
+
+    await expectApiRefusal(
+      payload.update({
+        collection: 'tips',
+        id: String(tipId),
+        data: { status: 'VOIDED' },
+        overrideAccess: true,
+        depth: 0,
+      }),
+      /neruší změnou stavu/,
+    )
+
+    assert.equal(await tipStatus(tipId), 'PUBLISHED')
+  })
+
+  it('refuses a void when a leg is decided won or lost, on every path', async () => {
+    const world = await makeWorld(3)
+    const [lostEvent, wonEvent, postponedEvent] = world.eventIds as [
+      number,
+      number,
+      number,
+    ]
+    const withLost = await makeDraft(world, [lostEvent, postponedEvent])
+    const withWon = await makeDraft(world, [wonEvent, postponedEvent])
+    await publish(sql, withLost.tipId)
+    await publish(sql, withWon.tipId)
+    await postpone(postponedEvent)
+    await sql.query(
+      `UPDATE "tip_selections" SET outcome = 'LOST' WHERE id = $1`,
+      [withLost.selectionIds[0]],
+    )
+    await sql.query(
+      `UPDATE "tip_selections" SET outcome = 'WON' WHERE id = $1`,
+      [withWon.selectionIds[0]],
+    )
+
+    for (const { tipId } of [withLost, withWon]) {
+      await expectRefusal(
+        voidTip(sql, tipId),
+        /has 1 leg\(s\) decided won or lost and cannot be voided/,
+      )
+
+      await expectRefusal(
+        payload.create({
+          collection: 'tip-audit-events',
+          data: {
+            tip: tipId,
+            type: 'VOIDED',
+            reason: 'EVENT_POSTPONED',
+            note: 'Pokus o zrušení tipu s rozhodnutou nohou.',
+            // Ignored: the signed-in administrator is the author.
+            actor: 'somebody else',
+            occurredAt: new Date().toISOString(),
+          },
+          user: ADMIN,
+          overrideAccess: true,
+          depth: 0,
+        }),
+        /decided won or lost/,
+      )
+
+      await assert.rejects(
+        payload.create({
+          collection: 'tip-audit-events',
+          data: {
+            tip: tipId,
+            type: 'VOIDED',
+            reason: 'EVENT_POSTPONED',
+            note: 'Pokus o zrušení bez přihlášení.',
+            actor: 'anonymous',
+            occurredAt: new Date().toISOString(),
+          },
+          overrideAccess: false,
+          depth: 0,
+        }),
+      )
+
+      assert.equal(await tipStatus(tipId), 'PUBLISHED')
+    }
+  })
+
+  it('refuses a void a pending leg could still decide, or a reason nothing corroborates', async () => {
+    const world = await makeWorld(2)
+    const [postponedEvent, liveEvent] = world.eventIds as [number, number]
+    const mixed = await makeDraft(world, [postponedEvent, liveEvent])
+    const single = await makeDraft(world, [postponedEvent])
+    await publish(sql, mixed.tipId)
+    await publish(sql, single.tipId)
+    await postpone(postponedEvent)
+
+    await expectRefusal(
+      voidTip(sql, mixed.tipId),
+      /still has 1 leg\(s\) that can produce a result/,
+    )
+    await expectRefusal(
+      voidTip(sql, single.tipId, 'EVENT_CANCELLED'),
+      /void reason EVENT_CANCELLED is not corroborated/,
+    )
+    await expectRefusal(
+      voidTip(sql, single.tipId, 'MARKET_VOIDED'),
+      /void reason MARKET_VOIDED is not corroborated/,
+    )
+    await expectRefusal(
+      voidTip(sql, single.tipId, 'EVENT_POSTPONED', 'krátce'),
+      /note of at least 10 characters/,
+    )
+
+    assert.equal(await tipStatus(mixed.tipId), 'PUBLISHED')
+    assert.equal(await tipStatus(single.tipId), 'PUBLISHED')
+  })
+
+  it('accepts a corroborated void with a record, leaves the figures unchanged and keeps the tip public', async () => {
+    const world = await makeWorld(2)
+    const [postponedEvent, voidLegEvent] = world.eventIds as [number, number]
+    const viaSql = await makeDraft(world, [postponedEvent])
+    const viaPayload = await makeDraft(world, [postponedEvent, voidLegEvent])
+    await publish(sql, viaSql.tipId)
+    await publish(sql, viaPayload.tipId)
+    await postpone(postponedEvent)
+    await sql.query(
+      `UPDATE "tip_selections" SET outcome = 'VOID' WHERE id = $1`,
+      [viaPayload.selectionIds[1]],
+    )
+
+    const figuresBefore = trackRecord(await loadAllSettledTips({ payload }))
+
+    const { rows } = await voidTip(sql, viaSql.tipId)
+    const record = rows[0] as Row
+    assert.equal(record.reason, 'EVENT_POSTPONED')
+    assert.equal(record.database_role, 'sc_fixture_app')
+    assert.match(String(record.transaction_id), /^\d+$/)
+    assert.ok(record.recorded_at instanceof Date)
+
+    const event = await payload.create({
+      collection: 'tip-audit-events',
+      data: {
+        tip: viaPayload.tipId,
+        type: 'VOIDED',
+        reason: 'MARKET_VOIDED',
+        note: 'Sázková kancelář trh zrušila, druhý zápas byl odložen.',
+        // Ignored: the signed-in administrator is the author.
+        actor: 'somebody else',
+        occurredAt: new Date().toISOString(),
+      },
+      user: ADMIN,
+      overrideAccess: true,
+      depth: 0,
+    })
+    assert.equal(event.actor, (ADMIN as { email: string }).email)
+
+    assert.equal(await tipStatus(viaSql.tipId), 'VOIDED')
+    assert.equal(await tipStatus(viaPayload.tipId), 'VOIDED')
+
+    assert.deepEqual(
+      trackRecord(await loadAllSettledTips({ payload })),
+      figuresBefore,
+      'a void of an undecided tip changes no performance figure',
+    )
+
+    const archive = await loadPublicArchive({ payload })
+    for (const tipId of [viaSql.tipId, viaPayload.tipId]) {
+      const row = archive.find((tip) => Number(tip.id) === tipId)
+      assert.equal(row?.status, 'VOIDED', `tip ${tipId} stays public`)
+    }
+
+    // The record is append-only like every audit event.
+    await expectRefusal(
+      sql.query(
+        `UPDATE "tip_audit_events" SET reason = 'EVENT_CANCELLED' WHERE id = $1`,
+        [record.id],
+      ),
+      /append-only/,
+    )
+    await expectRefusal(
+      sql.query(`DELETE FROM "tip_audit_events" WHERE id = $1`, [record.id]),
+      /append-only/,
+    )
+  })
+
+  it('rolls the void and its record back together', async () => {
+    const world = await makeWorld()
+    const { tipId } = await makeDraft(world)
+    await publish(sql, tipId)
+    await postpone(world.eventIds[0]!)
+    const session = await connect()
+
+    await session.query('BEGIN')
+    await voidTip(session, tipId)
+    assert.equal(
+      (
+        await one(
+          session,
+          `SELECT status::text AS s FROM "tips" WHERE id = $1`,
+          [tipId],
+        )
+      ).s,
+      'VOIDED',
+    )
+    await session.query('ROLLBACK')
+
+    assert.equal(await tipStatus(tipId), 'PUBLISHED')
+    const events = await one(
+      sql,
+      `SELECT count(*)::int AS n FROM "tip_audit_events" WHERE tip_id = $1 AND type = 'VOIDED'`,
+      [tipId],
+    )
+    assert.equal(events.n, 0)
   })
 })
 

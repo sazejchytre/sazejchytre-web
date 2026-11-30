@@ -2,7 +2,12 @@ import type { CollectionConfig } from 'payload'
 
 import { canAccessAdminPanel, denyAll, isAdmin } from '@/lib/access'
 import { blockDeletes, lockFieldsAfterCreate } from '@/lib/billing/append-only'
-import { TIP_AUDIT_EVENT_TYPES, toOptions } from '@/lib/tips/constants'
+import {
+  TIP_AUDIT_EVENT_TYPES,
+  VOID_REASONS,
+  toOptions,
+} from '@/lib/tips/constants'
+import { prepareClosureEvent } from '@/lib/tips/immutability'
 
 /**
  * Append-only history of everything that happened to a tip.
@@ -28,6 +33,21 @@ import { TIP_AUDIT_EVENT_TYPES, toOptions } from '@/lib/tips/constants'
  * `before` and `after` are JSON because the shape differs per event type: a
  * status transition carries two statuses, a settlement carries a list of
  * outcomes. Typed columns would fit one and be null for the rest.
+ *
+ * ──────────────────────────────────────────────────────────────────────────
+ * A `VOIDED` EVENT IS THE VOID
+ *
+ * A published tip is never voided by editing its status. Inserting an event
+ * of type `VOIDED`, with a `reason` from `VOID_REASONS` and a note, makes the
+ * database check the tip (no leg won or lost, every leg dead, the reason
+ * corroborated by an event status or a void leg), stamp the record with its
+ * own clock, role and transaction, and only then move the tip to `VOIDED`, in
+ * the same statement. A plain status update to `VOIDED` is refused. A
+ * rollback removes the event and the void together.
+ *
+ * `recordedAt`, `databaseRole` and `transactionId` are stamped by the
+ * database on every event, whatever the caller sends. `occurredAt` stays the
+ * caller's own account of when something happened.
  */
 export const TipAuditEvents: CollectionConfig = {
   slug: 'tip-audit-events',
@@ -95,13 +115,57 @@ export const TipAuditEvents: CollectionConfig = {
       admin: { description: 'Relevant values after the change.' },
     },
     {
+      name: 'reason',
+      type: 'select',
+      options: toOptions(VOID_REASONS),
+      admin: {
+        description:
+          'Required for VOIDED: the fact that justifies the void. The database checks it against the event status or the leg outcomes.',
+      },
+    },
+    {
       name: 'note',
       type: 'textarea',
-      admin: { description: 'Optional human explanation.' },
+      admin: {
+        description:
+          'Human explanation. Required for VOIDED, at least 10 characters, and shown publicly with the record.',
+      },
+    },
+    {
+      name: 'recordedAt',
+      type: 'date',
+      index: true,
+      access: { create: () => false, update: () => false },
+      admin: {
+        readOnly: true,
+        description: 'Transaction time, stamped by the database.',
+      },
+    },
+    {
+      name: 'databaseRole',
+      type: 'text',
+      access: { create: () => false, update: () => false },
+      admin: {
+        readOnly: true,
+        description: 'The database login that wrote the event.',
+      },
+    },
+    {
+      name: 'transactionId',
+      type: 'text',
+      access: { create: () => false, update: () => false },
+      admin: {
+        hidden: true,
+        description:
+          'Database transaction that wrote the event. Ties a closure to the status change it records.',
+      },
     },
   ],
   hooks: {
-    beforeValidate: [lockFieldsAfterCreate('A tip audit event', [])],
+    beforeValidate: [
+      lockFieldsAfterCreate('A tip audit event', []),
+      prepareClosureEvent,
+    ],
     beforeDelete: [blockDeletes('A tip audit event')],
   },
   labels: { singular: 'Záznam o tipu', plural: 'Záznamy o tipech' },

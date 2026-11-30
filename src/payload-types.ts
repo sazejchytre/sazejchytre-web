@@ -1233,9 +1233,25 @@ export interface TipAuditEvent {
     | boolean
     | null;
   /**
-   * Optional human explanation.
+   * Required for VOIDED: the fact that justifies the void. The database checks it against the event status or the leg outcomes.
+   */
+  reason?: ('EVENT_POSTPONED' | 'EVENT_CANCELLED' | 'MARKET_VOIDED') | null;
+  /**
+   * Human explanation. Required for VOIDED, at least 10 characters, and shown publicly with the record.
    */
   note?: string | null;
+  /**
+   * Transaction time, stamped by the database.
+   */
+  recordedAt?: string | null;
+  /**
+   * The database login that wrote the event.
+   */
+  databaseRole?: string | null;
+  /**
+   * Database transaction that wrote the event. Ties a closure to the status change it records.
+   */
+  transactionId?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -1968,7 +1984,11 @@ export interface TipAuditEventsSelect<T extends boolean = true> {
   actor?: T;
   before?: T;
   after?: T;
+  reason?: T;
   note?: T;
+  recordedAt?: T;
+  databaseRole?: T;
+  transactionId?: T;
   updatedAt?: T;
   createdAt?: T;
 }
