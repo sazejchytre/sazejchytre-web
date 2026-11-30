@@ -7,8 +7,8 @@ The state of each individual task lives in GitHub Issues
 primary source. Details of unfixed security findings are never written here
 (see `docs/SECURITY.md`, "Disclosure").
 
-Last updated: 2026-11-30 (late morning, after the owner approved D-018 to D-022) by the project-management agent (Claude).
-Integration branch: `rebuild/v2` @ `bd448b5`. Baseline commit: `main` @ `466c542` (2026-11-06, "perf(fonts): outlined marks,
+Last updated: 2026-11-30 (midday, after the owner approved D-023 and D-024) by the project-management agent (Claude).
+Integration branch: `rebuild/v2` @ `37a40b4`. Baseline commit: `main` @ `466c542` (2026-11-06, "perf(fonts): outlined marks,
 variable Inter, and a smaller preload set").
 
 Every result below was produced by running the command on 2026-11-27 in a
@@ -64,7 +64,7 @@ is the old preview deployment and does not belong to repository CI.
 | SC-017 (#22) | PR #20 head is `a4aece9`. **Incomplete verification, not approved.** The review that ran against the corrected head was interrupted before it finished and has no verdict. What it did report: the production build succeeded, the database suite passed 128 of 128, 224 active triggers were verified, the dependency audit passed, the two historical verification blockers no longer reproduce against the corrected command-line tool, and the integration trial succeeded. Runtime verification and the final verdict are missing, so the PR is not approved and does not merge. Staging and production verification are open.                                                                                                                      |
 | SC-019 (#24) | PR #33 head is `32a8298`. The review on 2026-11-29 at 19:28 UTC ended in **changes requested** against `e9638d8`, not against the current head. The author has pushed since, so **no reviewer has seen `32a8298`**. Not approved. This also settles the earlier ambiguity about the interrupted session.                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | SC-023 (#28) | PR #35 at `50f1bdd` has **blocking findings** from a private review; they stay with the owner. The owner approved **D-018** (conditional), **D-019** (immutable publication snapshots, replacing the blanket locking the PR implements today, with four named file exceptions), **D-020** (diagnostics with a required read-only command), **D-021**, and **D-022 with amendments** including the void discipline, the commit-delay defence, the three-role database model (approved) and the fixture resolution. The diagnostic-script ownership exception is approved. Extra acceptance tests: configurable timeouts, deadline enforcement, complete rollback chain. The work stays in PR #35, split into reviewable commits rather than separate PRs. |
-| SC-005 (#5)  | D-005 approved on 2026-11-30. PR #36 merged as `bd448b5`. Implementation is running in its own worktree against the approved artifact. The detailed handoff is private and stays out of this repository.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| SC-005 (#5)  | PR #21 head is `36826b2`. The review of that commit ended in **changes requested**; the implementation agent is resolving the remaining findings, which stay private. D-005 approved on 2026-11-30 and PR #36 merged as `bd448b5`. The owner accepted **D-024**: two light tokens (`input` `#88918B`, `pend` `#865C00`), a 150 kB total and a 100 kB route-specific gzip budget, the independently reproduced same-renderer comparison as the visual method, and result terminology aligned with the VOIDED/CANCELLED split of D-022. Original reference PNG comparisons stay renderer-dependent and did not all pass. The detailed handoff is private and stays out of this repository.                                                                 |
 | SC-018 (#23) | not started. Must follow the merge of PR #20 (shared `src/lib/env.ts`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | SC-024 (#29) | not started. Starts after PR #35 is merged. Carries the fixture-exclusion criterion.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | SC-026 (#31) | not started. Waits on PR #20, SC-018 and PR #33.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -84,12 +84,12 @@ footer), SC-009 and SC-016.
 
 Agents:
 
-| Agent       | Now                                                        | Next                                                                                                                        |
-| ----------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Claude Code | corrections on PR #20 and PR #33 after the review findings | SC-005 rework to the approved artifact; then SC-018 (after PR #20), SC-024 (after PR #35), SC-026 (after SC-018 and PR #33) |
-| Codex       | review queue below                                         | re-reviews of PR #20 and PR #33, first review of PR #35                                                                     |
-| Cowork (PM) | docs PR for D-005 and this update                          | review briefs, issue sync, status                                                                                           |
-| Owner       | merges, D-018 to D-021                                     | SC-015 operator details, SC-016                                                                                             |
+| Agent       | Now                                                        | Next                                                                                                           |
+| ----------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Claude Code | corrections on PR #20 and PR #33 after the review findings | SC-005 remaining findings; then SC-018 (after PR #20), SC-024 (after PR #35), SC-026 (after SC-018 and PR #33) |
+| Codex       | review queue below                                         | re-reviews of PR #20 and PR #33, first review of PR #35                                                        |
+| Cowork (PM) | docs PR for D-024 (SC-005 final documentation)             | review briefs, issue sync, status                                                                              |
+| Owner       | merges, D-024 docs PR                                      | SC-015 operator details, SC-016                                                                                |
 
 ### Review queue and order of work
 
@@ -117,15 +117,19 @@ again; until then it is the order of preparation.
 3. **PR #33, review of the unreviewed delta** `e9638d8..32a8298`, against the
    findings of the 2026-11-29 round. SC-026 does not start before SC-018 is
    done, so this can wait without delaying it.
-4. **PR #21 (SC-005)**, once the rework against the approved artifact is
-   pushed. The visual comparison is the owner's call, not the reviewer's; the
-   review covers code, tests and the preview-route isolation.
+4. **PR #21 (SC-005)**, changes requested on `36826b2`; re-review after the
+   corrections. The visual check is the independently reproduced
+   same-renderer comparison of D-024; the review covers code, tests and the
+   preview-route isolation. The documentation PR for D-024 (token values in
+   `docs/DESIGN.md`) merges only after the implementation agent confirms that
+   the SC-005 branch carries the matching test fix, so the two cannot break
+   each other.
 5. Later reviews: SC-018, SC-024, SC-026, in that order of arrival.
 
 Work that needs no Codex review, so nothing waits on it:
 
-- Claude Code: the SC-005 rework on PR #21 against the approved artifact,
-  which no other open branch overlaps.
+- Claude Code: the remaining findings on PR #21 after the changes-requested
+  review of `36826b2`, which no other open branch overlaps.
 - Claude Code, read-only: the SC-026 design note (step 0 of the assignment),
   an inventory of every public output and statistic query for SC-024, and a
   design note for SC-018. None of them touches a file another branch owns.
@@ -133,7 +137,8 @@ Work that needs no Codex review, so nothing waits on it:
 - Cowork: one review brief per PR (scope, acceptance criteria, what is already
   verified, exact commands), so Codex spends its budget on judgement, not on
   rediscovering context.
-- Owner: D-018 to D-021, SC-015 operator details and SC-016. D-005 is decided.
+- Owner: SC-015 operator details and SC-016, the merge of the D-024
+  documentation PR once compatibility is confirmed. D-005, D-018 to D-024 are decided.
 
 Rules that keep Codex's budget from being wasted:
 

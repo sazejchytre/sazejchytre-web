@@ -75,6 +75,7 @@ The owner approved these parameters with it:
    supplied verification tool against its geometry and pixel-difference
    thresholds, with screenshots and a written comparison in the PR. No claim
    of pixel-perfect fidelity at widths the artifact does not contain.
+   The method is refined in D-024.
 
 Approving the artifact supersedes the taste rules in `docs/DESIGN.md` that
 contradict it: rule 23 (two font families; the artifact needs three), 40
@@ -579,3 +580,69 @@ Accepted by the owner on 2026-11-30 as proposed, without trimming:
 Cost accepted with this decision: the security PRs still wait for Codex or a
 named human reviewer, so the substitute shortens preparation, not the wait for
 the merge-grade review.
+
+## D-024 · 2026-11-30 · Accepted (owner)
+
+**SC-005 final acceptance: two tokens, two budgets, the visual method, and
+result terminology.** Approved by the owner on 2026-11-30 at the end of the
+SC-005 corrections. This decision refines D-005 and D-022; it does not reopen
+either.
+
+1. **Two light-theme tokens.** `input` becomes `#88918B` and `pend` becomes
+   `#865C00`. Measured: the control outline on `bg` goes from 2.94:1 to 3.02:1
+   (3.25:1 on `surface`), against the 3:1 non-text rule; the pending badge on
+   its tint over the hovered table row goes from 4.34:1 to 4.56:1, against
+   4.5:1. They are the smallest steps that pass. Nothing else in the palette
+   moved, `pendbg` keeps its value, and the artifact's own values remain the
+   record of what was approved. These are the only colours that depart from the
+   artifact, and the departure is for WCAG AA, not for taste.
+2. **Two JavaScript budgets, both gzip.** At most **150 kB** of JavaScript in
+   total at first load, and at most **100 kB specific to the route**. The
+   unit is gzip, level 9, over the JavaScript chunks Next lists for the
+   route's first load; route-specific means the chunks that are not shared by
+   every public route. The two figures look like a contradiction and are not:
+   they measure different things. Measured at the SC-005 head `36826b2`, the
+   shared base (framework, React and the application runtime, 8 chunks) is
+   140.3 kB on its own, so no route can fit the first-load number under 100 kB,
+   and the 150 kB total leaves about 10 kB above that base. The preview route
+   loads 145.7 kB in total, of which 5.4 kB is its own. Rule 30 of
+   `docs/DESIGN.md` is replaced by these two numbers. Recorded, not decided
+   here: routes that existed before SC-005 are above 150 kB in total (the
+   current homepage 193.0 kB, the pricing and history pages 157.8 and 159.4
+   kB) because the shared base is already 140.3 kB; they are not SC-005's and
+   are measured again by the task that changes them. Anything that grows the
+   shared base needs its own justification.
+3. **Visual verification method.** Accepted: an **independently reproduced
+   same-renderer comparison**. A reviewer who did not write the change (a)
+   renders the artifact's own standalone source with the supplied verification
+   tool and confirms it matches the reference screenshots on that renderer,
+   and (b) renders the implementation, with the reference dataset, in the same
+   renderer and compares it with the same screenshots, at 1440 and 390 px in
+   both themes. The verification tool is not weakened, its thresholds are
+   unchanged and the original reference PNGs are preserved. **Recorded as a
+   fact:** a comparison against the original PNGs is renderer-dependent and did
+   not all pass. On the author's Windows and Linux machines all four states
+   failed the thresholds, and the artifact's own source failed by the same
+   margin; on a Linux Chromium 158 environment the artifact reproduces the
+   references exactly and the implementation, given the reference dataset,
+   passes all four states with 0.01 to 0.05 % of pixels differing. With the
+   public synthetic fixture it does not pass, because the figures differ, not
+   the layout. The reference dataset and the tool stay private. No claim of
+   fidelity is made at widths the artifact does not contain.
+4. **Result terminology, site-wide.** D-022 separates VOIDED from CANCELLED
+   and the wording has to follow: **Vráceno** (plural "vrácené tipy") means
+   VOIDED, the stake was returned and the tip is outside every performance
+   figure; **Zrušeno** ("zrušené tipy") means CANCELLED under D-022 and nothing
+   else. "Void" is never used to mean cancelled. The rule covers every public
+   surface: badges, tables, filters, metrics, methodology, FAQ, the llms.txt
+   summary, feeds and exports. SC-005 aligned the Czech message catalogue and
+   the result badges. Still on the old wording and outside SC-005's files:
+   `src/lib/tips/presentation.ts`, `src/app/llms.txt/route.ts`,
+   `src/seed/content.ts` and `src/seed/tips.ts`. The task that owns each file
+   changes it; this decision widens nobody's ownership, and `llms.txt` stays
+   the SC-024 handoff of D-019.
+5. **Order of merge.** The token values in `docs/DESIGN.md` are checked by a
+   test on the SC-005 branch that fails the moment the table carries the new
+   values while the branch still lists them as an exception. The
+   documentation change therefore merges only after the implementation agent
+   has confirmed that the branch carries the matching test fix.

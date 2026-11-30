@@ -39,14 +39,14 @@ properties on the root element, switched by theme.
 | `surface`  | `#111513`                              | `#FFFFFF`                       |
 | `raised`   | `#181D1A`                              | `#EEF1EC`                       |
 | `border`   | `#232A26`                              | `#DCE1DD`                       |
-| `input`    | `#5A665F`                              | `#8A938D`                       |
+| `input`    | `#5A665F`                              | `#88918B`                       |
 | `ink`      | `#F2F4F1`                              | `#101412`                       |
 | `muted`    | `#9AA39E`                              | `#5B635E`                       |
 | `accent`   | `#4FE3A1`                              | `#0F7A4D`                       |
 | `onaccent` | `#04130C`                              | `#FFFFFF`                       |
 | `win`      | `#4FE3A1`                              | `#14733F`                       |
 | `loss`     | `#FF6B5C`                              | `#B42318`                       |
-| `pend`     | `#F0B93B`                              | `#8A5F00`                       |
+| `pend`     | `#F0B93B`                              | `#865C00`                       |
 | `void`     | `#8E9892`                              | `#5B635E`                       |
 | `winbg`    | `rgba(79,227,161,0.12)`                | `rgba(20,115,63,0.10)`          |
 | `lossbg`   | `rgba(255,107,92,0.12)`                | `rgba(180,35,24,0.08)`          |
@@ -93,6 +93,14 @@ with good figures, and in the approved artifact the display voice comes from
 Archivo rather than from it; distinctiveness here must come from data
 presentation, copy and restraint, not from the font.
 
+Two light-theme values differ from the artifact, by the smallest step that
+reaches WCAG AA (D-024): `input` was `#8A938D` (the control outline measured
+2.94:1 on `bg`, now 3.02:1 against the 3:1 non-text rule) and `pend` was
+`#8A5F00` (the pending badge on its tint over a hovered table row measured
+4.34:1, now 4.56:1 against 4.5:1). `pendbg` keeps its value. No other colour
+differs from the artifact, and no colour may be adjusted further without a new
+decision.
+
 Spacing is not a free scale: the values are those of the artifact. They are
 multiples of 2 px, in practice 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 36, 40,
 44, 48, 56, 64, 72, 80, 104, 128, 136 and 144. Two deliberate exceptions exist,
@@ -102,7 +110,11 @@ Responsive bands, approved in D-005: desktop from 1280 px with the 1240 px
 container, tablet 768 to 1279 px using layouts derived from the original
 components, mobile below 768 px. The appearance at 1440 and 390 px is
 preserved exactly; the bands between them are derived, reviewed from
-screenshots and never described as pixel-perfect.
+screenshots and never described as pixel-perfect. The accepted way to verify
+the appearance at those two widths is the independently reproduced
+same-renderer comparison of D-024. The original reference PNGs and the
+verification thresholds are kept unchanged; a comparison against the PNGs
+alone is renderer-dependent and has not always passed.
 
 Themes: dark by default, light fully supported, a manual toggle with a
 persisted preference and no wrong-theme flash on first render. The mechanism
@@ -158,7 +170,7 @@ patterns widely called out as generic AI design in designer communities,
 27. Charts as inline SVG rendered on the server; no heavy chart library for a line chart. [CWV] [P]
 28. Images: `next/image`, AVIF/WebP, sized to the slot. [CWV]
 29. Measure LCP only when a change can affect it (layout, fonts, images, data loading); pure colour changes do not need a run. [P]
-30. Performance budget per route: under 100 kB compressed JS for public pages. [P]
+30. Performance budget, two numbers, both gzip: at most **150 kB of JavaScript in total for the first load** of a route, and at most **100 kB specific to the route**, meaning the chunks that route loads beyond those shared by every public route. They measure different things and both apply (D-024). [P]
 
 ### Typography and layout (31 to 45)
 
@@ -190,7 +202,7 @@ patterns widely called out as generic AI design in designer communities,
 53. Never mock data in production screenshots or OG images. [Slop] [P]
 54. Odds shown are odds at publication, labelled as such; minimum odds labelled separately. [P]
 55. Each analysis shows publication time; a delayed public view says it is delayed and by how long (already implemented). [P]
-56. Pending, won, lost, void, push each have one fixed label and colour across the site. [P]
+56. Pending, won, lost, void, push each have one fixed label and colour across the site. The wording keeps VOIDED and CANCELLED apart, as D-022 does: **Vráceno** (VOIDED, the stake was returned) and **Zrušeno** (CANCELLED, withdrawn before the event began) are never used for one another, and "void" never means cancelled, in any surface, feed or export (D-024). [P]
 57. The chart shows cumulative units over time from real settled tips, with the zero line visible. [P]
 58. Filters (sport, month, result) are links with URL state, so a filtered view can be shared. [NNg] [P]
 59. Tables sort by date descending by default; sorting is announced to assistive tech. [WCAG] [P]
