@@ -55,6 +55,8 @@ const connect = async (): Promise<pg.Client> => {
     connectionString: env.DATABASE_URL,
     lock_timeout: 20_000,
   })
+  // A session the server ends (a timeout test) must not crash the run.
+  client.on('error', () => undefined)
   await client.connect()
   extraClients.push(client)
   const { rows } = await client.query('SELECT pg_backend_pid() AS pid')
@@ -2722,6 +2724,411 @@ describe('the audit trail keeps what it refers to', () => {
       /delete on table "users" violates foreign key constraint "tip_corrections_author_id_users_id_fk"/,
       '23503',
     )
+  })
+})
+
+/* ========================================================================== */
+
+/** A settled two-leg accumulator: both legs WON, tip SETTLED. */
+const makeSettledDouble = async (world: World) => {
+  const { tipId, selectionIds } = await makeDraft(
+    world,
+    world.eventIds.slice(0, 2),
+  )
+  await publish(sql, tipId)
+  await sql.query(
+    `UPDATE "tip_selections" SET outcome = 'WON', closing_odds = 1850, settled_at = now()
+      WHERE tip_id = $1`,
+    [tipId],
+  )
+  await sql.query(
+    `UPDATE "tips" SET status = 'SETTLED', settled_at = now() WHERE id = $1`,
+    [tipId],
+  )
+  return { tipId, selectionIds: selectionIds as [number, number] }
+}
+
+describe('concurrent writers queue or are refused, never interleave', () => {
+  it('a correcting transaction at REPEATABLE READ fails to serialise behind another', async () => {
+    const world = await makeWorld()
+    const { tipId, selectionId } = await makeSettled(world)
+    const first = await connect()
+    const second = await connect()
+
+    await second.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+    await second.query('SELECT 1') // the snapshot predates the first correction
+    await insertCorrection(first, { tipId, selectionId, newOutcome: 'LOST' })
+
+    await expectRefusal(
+      insertCorrection(second, { tipId, selectionId, newOutcome: 'VOID' }),
+      /could not serialize/,
+      '40001',
+    )
+    await second.query('ROLLBACK')
+
+    const trail = await correctionsFor(selectionId)
+    assert.deepEqual(
+      trail.map((row) => [row.previous_outcome, row.new_outcome]),
+      [['WON', 'LOST']],
+    )
+  })
+
+  it('corrections of two legs in opposite order: one is refused cleanly, or both queue when the tip is locked first', async () => {
+    const world = await makeWorld()
+    const { tipId, selectionIds } = await makeSettledDouble(world)
+    const [a, b] = selectionIds
+    const one_ = await connect()
+    const two = await connect()
+
+    // Without the convention: leg rows are taken before the tip, so writers
+    // of several legs in opposite order can deadlock. PostgreSQL detects it
+    // and aborts one transaction; nothing is half applied.
+    await one_.query('BEGIN')
+    await two.query('BEGIN')
+    await insertCorrection(one_, { tipId, selectionId: a, newOutcome: 'LOST' })
+    const twoFirst = insertCorrection(two, {
+      tipId,
+      selectionId: b,
+      newOutcome: 'LOST',
+    })
+    twoFirst.catch(() => undefined)
+    await waitUntilBlocked(await pidOf(two))
+    const oneSecond = insertCorrection(one_, {
+      tipId,
+      selectionId: b,
+      newOutcome: 'VOID',
+    })
+    oneSecond.catch(() => undefined)
+
+    // The victim keeps its locks until it rolls back, so it is found and
+    // rolled back first; only then can the survivor finish.
+    const tagged = (promise: Promise<unknown>, session: pg.Client) =>
+      promise.then(
+        () => ({ session, error: null as unknown }),
+        (error: unknown) => ({ session, error }),
+      )
+    const firstSettled = await Promise.race([
+      tagged(oneSecond, one_),
+      tagged(twoFirst, two),
+    ])
+    assert.equal(
+      pgErrorOf(firstSettled.error).code,
+      '40P01',
+      'the first to return is the deadlock victim',
+    )
+    await firstSettled.session.query('ROLLBACK')
+    const survivor = firstSettled.session === one_ ? two : one_
+    await (survivor === one_ ? oneSecond : twoFirst)
+    await survivor.query('COMMIT')
+
+    // Every recorded correction is applied and every applied change recorded.
+    const legs = await sql.query(
+      `SELECT s.id, s.outcome::text AS outcome,
+              (SELECT c.new_outcome::text FROM "tip_corrections" c
+                WHERE c.selection_id = s.id ORDER BY c.id DESC LIMIT 1) AS last
+         FROM "tip_selections" s WHERE s.tip_id = $1 ORDER BY s.id`,
+      [tipId],
+    )
+    for (const leg of legs.rows) {
+      assert.equal(
+        leg.outcome,
+        leg.last ?? 'WON',
+        `leg ${leg.id} matches its trail`,
+      )
+    }
+
+    // With the convention, take the tip first: the second writer queues.
+    const fresh = await makeSettledDouble(world)
+    const [c, d] = fresh.selectionIds
+    await one_.query('BEGIN')
+    await one_.query(`SELECT 1 FROM "tips" WHERE id = $1 FOR NO KEY UPDATE`, [
+      fresh.tipId,
+    ])
+    await insertCorrection(one_, {
+      tipId: fresh.tipId,
+      selectionId: c,
+      newOutcome: 'LOST',
+    })
+    await two.query('BEGIN')
+    const queued = (async () => {
+      await two.query(`SELECT 1 FROM "tips" WHERE id = $1 FOR NO KEY UPDATE`, [
+        fresh.tipId,
+      ])
+      await insertCorrection(two, {
+        tipId: fresh.tipId,
+        selectionId: d,
+        newOutcome: 'LOST',
+      })
+      await insertCorrection(two, {
+        tipId: fresh.tipId,
+        selectionId: c,
+        newOutcome: 'VOID',
+      })
+      await two.query('COMMIT')
+    })()
+    await waitUntilBlocked(await pidOf(two))
+    await insertCorrection(one_, {
+      tipId: fresh.tipId,
+      selectionId: d,
+      newOutcome: 'VOID',
+    })
+    await one_.query('COMMIT')
+    await queued
+
+    const chain = await sql.query(
+      `SELECT selection_id, previous_outcome::text AS p, new_outcome::text AS n
+         FROM "tip_corrections" WHERE tip_id = $1 ORDER BY id`,
+      [fresh.tipId],
+    )
+    assert.deepEqual(
+      chain.rows.map((row) => [Number(row.selection_id), row.p, row.n]),
+      [
+        [c, 'WON', 'LOST'],
+        [d, 'WON', 'VOID'],
+        [d, 'VOID', 'LOST'],
+        [c, 'LOST', 'VOID'],
+      ],
+    )
+  })
+
+  it('a correction queues behind an ordinary settlement of the same tip', async () => {
+    const world = await makeWorld()
+    const { tipId, selectionIds } = await makeDraft(
+      world,
+      world.eventIds.slice(0, 2),
+    )
+    await publish(sql, tipId)
+    await sql.query(
+      `UPDATE "tip_selections" SET outcome = 'WON' WHERE id = $1`,
+      [selectionIds[0]],
+    )
+    const settler = await connect()
+    const corrector = await connect()
+
+    await settler.query('BEGIN')
+    await settler.query(
+      `UPDATE "tip_selections" SET outcome = 'LOST' WHERE id = $1`,
+      [selectionIds[1]],
+    )
+    const correcting = insertCorrection(corrector, {
+      tipId,
+      selectionId: selectionIds[0]!,
+      newOutcome: 'VOID',
+    })
+    await waitUntilBlocked(await pidOf(corrector))
+    await settler.query('COMMIT')
+    await correcting
+
+    assert.equal((await selectionRow(selectionIds[0]!)).outcome, 'VOID')
+    assert.equal((await selectionRow(selectionIds[1]!)).outcome, 'LOST')
+  })
+
+  it('a correction waiting on a cancellation is refused once it commits', async () => {
+    const world = await makeWorld()
+    const { tipId, selectionIds } = await makeDraft(world)
+    await publish(sql, tipId)
+    await sql.query(
+      `UPDATE "tip_selections" SET closing_odds = 1700 WHERE id = $1`,
+      [selectionIds[0]],
+    )
+    const canceller = await connect()
+    const corrector = await connect()
+
+    await canceller.query('BEGIN')
+    await cancelTip(canceller, tipId)
+    const correcting = insertCorrection(corrector, {
+      tipId,
+      selectionId: selectionIds[0]!,
+      newOutcome: 'PENDING',
+      newClosingOdds: 1750,
+    })
+    correcting.catch(() => undefined)
+    await waitUntilBlocked(await pidOf(corrector))
+    await canceller.query('COMMIT')
+
+    await expectRefusal(correcting, /is CANCELLED and has no result to correct/)
+  })
+
+  it('deleting a draft waits for an edit of its leg, then is refused cleanly', async () => {
+    const world = await makeWorld()
+    const { tipId, selectionIds } = await makeDraft(world)
+    const editor = await connect()
+    const deleter = await connect()
+
+    await editor.query('BEGIN')
+    await editor.query(
+      `UPDATE "tip_selections" SET odds_at_publication = 2000 WHERE id = $1`,
+      [selectionIds[0]],
+    )
+    const deleting = deleter.query(`DELETE FROM "tips" WHERE id = $1`, [tipId])
+    deleting.catch(() => undefined)
+    await waitUntilBlocked(await pidOf(deleter))
+    await editor.query('COMMIT')
+
+    // A draft with a leg cannot be deleted from under it; the leg goes first.
+    await assert.rejects(deleting, (error: unknown) => {
+      assert.ok(['23502', '23503'].includes(String(pgErrorOf(error).code)))
+      return true
+    })
+    assert.equal(await tipStatus(tipId), 'DRAFT')
+    assert.equal(
+      Number((await selectionRow(selectionIds[0]!)).tip_id),
+      tipId,
+      'the leg is intact and still on its tip',
+    )
+  })
+})
+
+describe('rollback removes a change and its record together', () => {
+  it('a savepoint rolled back removes the correction and its change', async () => {
+    const world = await makeWorld()
+    const { tipId, selectionId } = await makeSettled(world)
+    const session = await connect()
+
+    await session.query('BEGIN')
+    await session.query('SAVEPOINT before_correction')
+    await insertCorrection(session, { tipId, selectionId, newOutcome: 'LOST' })
+    await session.query('ROLLBACK TO SAVEPOINT before_correction')
+    await session.query('COMMIT')
+
+    assert.equal((await selectionRow(selectionId)).outcome, 'WON')
+    assert.equal((await correctionsFor(selectionId)).length, 0)
+
+    // Released into the transaction, then a later failure rolls back all.
+    await session.query('BEGIN')
+    await session.query('SAVEPOINT s')
+    await insertCorrection(session, { tipId, selectionId, newOutcome: 'LOST' })
+    await session.query('RELEASE SAVEPOINT s')
+    await expectRefusal(
+      session.query(`UPDATE "tips" SET stake_units = 9 WHERE id = $1`, [tipId]),
+      /published and immutable/,
+    )
+    await session.query('ROLLBACK')
+
+    assert.equal((await selectionRow(selectionId)).outcome, 'WON')
+    assert.equal((await correctionsFor(selectionId)).length, 0)
+  })
+
+  it('a Payload transaction killed after a correction leaves neither behind', async () => {
+    const world = await makeWorld()
+    const { selectionId } = await makeSettled(world)
+    const { createLocalReq, initTransaction, killTransaction } =
+      await import('payload')
+    const req = await createLocalReq({ user: ADMIN }, payload)
+
+    await initTransaction(req)
+    await payload.create({
+      collection: 'tip-corrections',
+      data: {
+        selection: selectionId,
+        newOutcome: 'LOST',
+        reason: 'Oficiální zápis utkání uvádí jiný výsledek.',
+      } as never,
+      req,
+      overrideAccess: true,
+      depth: 0,
+    })
+    await killTransaction(req)
+
+    assert.equal((await selectionRow(selectionId)).outcome, 'WON')
+    assert.equal((await correctionsFor(selectionId)).length, 0)
+  })
+})
+
+describe('the restricted runtime role cannot change the rules', () => {
+  it('cannot disable, drop or replace a trigger, create objects, set the fixture marker or bypass triggers', async () => {
+    const database = String(
+      (await one(sql, 'SELECT current_database() AS d')).d,
+    )
+
+    for (const [statement, expected] of [
+      [
+        `ALTER TABLE "tips" DISABLE TRIGGER tips_immutable_after_publication`,
+        /must be owner of table tips/,
+      ],
+      [
+        `DROP TRIGGER tips_immutable_after_publication ON "tips"`,
+        /must be owner of (table|relation) tips/,
+      ],
+      [
+        `CREATE OR REPLACE FUNCTION tips_enforce_immutability() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql`,
+        /must be owner of function tips_enforce_immutability|permission denied for schema public/,
+      ],
+      [
+        `CREATE TABLE "sc023_probe" (id int)`,
+        /permission denied for schema public/,
+      ],
+      [
+        `COMMENT ON DATABASE ${database} IS 'sazejchytre:disposable:v1:${database}'`,
+        /must be owner of database/,
+      ],
+      [
+        `SET session_replication_role = replica`,
+        /permission denied to set parameter "session_replication_role"/,
+      ],
+      [
+        `TRUNCATE "tip_audit_events"`,
+        /permission denied for table tip_audit_events/,
+      ],
+    ] as const) {
+      await expectRefusal(sql.query(statement), expected, '42501')
+    }
+  })
+
+  it('carries session timeouts as role defaults, which a session can override', async () => {
+    const session = await connect()
+    const version = Number(
+      (await one(session, `SELECT current_setting('server_version_num') AS v`))
+        .v,
+    )
+    const settings = await one(
+      session,
+      `SELECT current_setting('idle_in_transaction_session_timeout') AS idle,
+              current_setting('statement_timeout') AS statement,
+              current_setting('transaction_timeout', true) AS tx`,
+    )
+
+    // Applied from the role's own configuration, as docs/DATABASE.md sets it.
+    assert.notEqual(
+      settings.idle,
+      '0',
+      'idle_in_transaction_session_timeout is set on the role',
+    )
+    assert.notEqual(
+      settings.statement,
+      '0',
+      'statement_timeout is set on the role',
+    )
+
+    if (version >= 170000) {
+      assert.notEqual(
+        settings.tx ?? '0',
+        '0',
+        'transaction_timeout is set on the role',
+      )
+    } else {
+      // PostgreSQL 16 has no transaction timeout at all.
+      assert.equal(settings.tx, null)
+    }
+
+    // An operational safeguard, not a security control: a session may lift it.
+    await session.query(`SET idle_in_transaction_session_timeout = 0`)
+    assert.equal(
+      (
+        await one(
+          session,
+          `SELECT current_setting('idle_in_transaction_session_timeout') AS v`,
+        )
+      ).v,
+      '0',
+    )
+
+    // And it is really applied: a short limit ends an idle transaction.
+    await session.query(`SET idle_in_transaction_session_timeout = '1s'`)
+    await session.query('BEGIN')
+    await session.query('SELECT 1')
+    await delay(1_800)
+    await assert.rejects(session.query('SELECT 1'))
   })
 })
 
