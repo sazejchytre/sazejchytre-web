@@ -1,303 +1,235 @@
 @import 'tailwindcss';
 
 /* ===========================================================================
-   DESIGN TOKENS — SC-005, second proposal for D-005
+   DESIGN TOKENS: the approved V3 design (D-005, docs/DESIGN.md)
    ---------------------------------------------------------------------------
-   Tailwind v4 generates utilities from the custom properties below, so a
-   token here becomes a class automatically: `--color-ink` produces
-   `text-ink`, `bg-ink`, `border-ink`.
+   The artifact's own custom property names and values, copied verbatim, on
+   the root element and switched by `data-theme`. Dark is the default: the
+   server renders `data-theme="dark"` and a stored preference may replace it
+   before first paint (see `src/lib/design/theme.ts`). The system colour
+   scheme is deliberately not read (D-005: a manual, persisted toggle).
 
-   THE COLOURS ARE SEMANTIC, NOT A HUE RAMP. There is no `green-500`. A
-   component says what a colour is FOR — `surface-raised`, `ink-muted`,
-   `result-loss` — which is what makes the dark theme a value swap rather than
-   a second set of components.
-
-   THE DIRECTION: a classic sports analysis website with a distinct brand. A
-   plain page, sections separated by a soft band and by space rather than by
-   borders, a deep brand-green band for the hero and the close, one fresh
-   mint for the main action on it. Both themes follow the system.
-
-   The values exist as data in `src/lib/design/tokens.ts`. `contrast.test.ts`
-   reads this file, tokens.ts and docs/DESIGN.md, and requires every
-   difference from DESIGN.md (the rejected first proposal) to be a declared
-   departure in `DESIGN_MD_DEPARTURES`.
+   The same values are data in `src/lib/design/tokens.ts`; `contrast.test.ts`
+   asserts that this file, tokens.ts and the DESIGN.md table agree, and that
+   every text pair reaches AA in both themes.
    =========================================================================== */
 
-/* ---------------------------------------------------------------------------
-   LIGHT THEME VALUES
-   ---------------------------------------------------------------------------
-   Plain custom properties rather than `@theme`, so the dark theme can
-   redefine them. `@theme inline` below points the utilities at these.
-   --------------------------------------------------------------------------- */
-
-:root {
-  color-scheme: light dark;
-
-  /* Surfaces. Page and panels are the same white; panels get a hairline.
-     The soft band separates sections. */
-  --sc-surface-page: #ffffff;
-  --sc-surface-raised: #ffffff;
-  --sc-surface-accent: #f1f5f2;
-  /* The brand band (hero, closing call to action, footer). */
-  --sc-surface-brand: #0c3a29;
-
-  /* ─────────────────────────────────────────────────────────────────────────
-     Borders. `subtle` is decorative only (1.27:1). `strong` is for control
-     edges and reaches 3:1 on every ordinary surface (WCAG 1.4.11):
-
-                     page    raised   accent
-         light       3.93    3.93     3.57
-         dark        4.31    4.01     4.09
-     ───────────────────────────────────────────────────────────────────────── */
-  --sc-border-subtle: #e1e7e3;
-  --sc-border-strong: #78837d;
-
-  /* Text. `ink-muted` is 6.39:1 on white and 5.81:1 on the band. */
-  --sc-ink: #13201a;
-  --sc-ink-muted: #55625b;
-
-  /* Text on fills. The light-mode brand green takes white (6.81:1); the
-     dark-mode one is a light mint and takes dark ink (9.70:1). */
-  --sc-ink-on-brand: #ffffff;
-  --sc-ink-on-surface-brand: #ffffff;
-  --sc-ink-muted-on-surface-brand: #b7d3c4;
-  --sc-ink-on-result: #ffffff;
-
-  /* Green, as action. `brand` is the primary button on ordinary surfaces;
-     `signal` is the primary button and the focus ring ON the brand band. */
-  --sc-brand: #14683f;
-  --sc-brand-strong: #0e5232;
-  --sc-brand-text: #14683f;
-  --sc-signal: #74e4a8;
-  --sc-ink-on-signal: #072419;
-
-  /* Results. Never the only signal: always a word and a shape too. */
-  --sc-result-win: #14794a;
-  --sc-result-loss: #b42318;
-  --sc-result-void: #55625b;
-  --sc-result-pending: #87681d;
-
-  /* `::selection`. */
-  --sc-highlight: #cfeadb;
-
-  /* The one shadow level, for overlays only. Tinted with the ink. */
-  --sc-shadow-overlay: rgba(19, 32, 26, 0.14);
-
-  /* Sticky header height: 56px on a phone (DESIGN.md rule 95), 64px from
-     768px. Also the scroll padding, so a focused element is never hidden
-     under the header (WCAG 2.4.11). */
-  --sc-header-h: 3.5rem;
-
-  /* Page margins, mobile first: 20 / 32 / 40 px. */
-  --sc-page-margin: 1.25rem;
-}
-
-@media (min-width: 40rem) {
-  :root {
-    --sc-page-margin: 2rem;
-  }
-}
-
-@media (min-width: 48rem) {
-  :root {
-    --sc-header-h: 4rem;
-  }
-}
-
-@media (min-width: 64rem) {
-  :root {
-    --sc-page-margin: 2.5rem;
-  }
-}
-
-/* ---------------------------------------------------------------------------
-   DARK THEME VALUES
-   ---------------------------------------------------------------------------
-   First-class, approved by the owner. Follows the system by default;
-   `[data-theme]` is an override hook for a future toggle. Because the VALUES
-   flip, Tailwind's `dark:` variant is not needed for colour and should not
-   be used for it.
-   --------------------------------------------------------------------------- */
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    --sc-surface-page: #0b110e;
-    --sc-surface-raised: #121a16;
-    --sc-surface-accent: #0f1813;
-    --sc-surface-brand: #143f2f;
-    --sc-border-subtle: #25312b;
-    --sc-border-strong: #6e7b74;
-    --sc-ink: #e7eee9;
-    --sc-ink-muted: #a0aea6;
-    --sc-ink-on-brand: #062014;
-    --sc-ink-on-surface-brand: #ffffff;
-    --sc-ink-muted-on-surface-brand: #a8c9b7;
-    --sc-ink-on-result: #0b110e;
-    --sc-brand: #5fd99a;
-    --sc-brand-strong: #80e4b1;
-    --sc-brand-text: #6ee0a4;
-    --sc-signal: #74e4a8;
-    --sc-ink-on-signal: #072419;
-    --sc-result-win: #5cca8d;
-    --sc-result-loss: #ff8f80;
-    --sc-result-void: #a0aea6;
-    --sc-result-pending: #d8b45d;
-    --sc-highlight: #23493a;
-    --sc-shadow-overlay: rgba(0, 0, 0, 0.5);
-  }
-}
-
-:root[data-theme='light'] {
-  color-scheme: light;
-}
-
+/* The artifact's values, copied verbatim; contrast.test.ts compares them. */
+/* prettier-ignore */
+:root,
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --sc-surface-page: #0b110e;
-  --sc-surface-raised: #121a16;
-  --sc-surface-accent: #0f1813;
-  --sc-surface-brand: #143f2f;
-  --sc-border-subtle: #25312b;
-  --sc-border-strong: #6e7b74;
-  --sc-ink: #e7eee9;
-  --sc-ink-muted: #a0aea6;
-  --sc-ink-on-brand: #062014;
-  --sc-ink-on-surface-brand: #ffffff;
-  --sc-ink-muted-on-surface-brand: #a8c9b7;
-  --sc-ink-on-result: #0b110e;
-  --sc-brand: #5fd99a;
-  --sc-brand-strong: #80e4b1;
-  --sc-brand-text: #6ee0a4;
-  --sc-signal: #74e4a8;
-  --sc-ink-on-signal: #072419;
-  --sc-result-win: #5cca8d;
-  --sc-result-loss: #ff8f80;
-  --sc-result-void: #a0aea6;
-  --sc-result-pending: #d8b45d;
-  --sc-highlight: #23493a;
-  --sc-shadow-overlay: rgba(0, 0, 0, 0.5);
+  --bg: #0A0C0B;
+  --surface: #111513;
+  --raised: #181D1A;
+  --border: #232A26;
+  --input: #5A665F;
+  --ink: #F2F4F1;
+  --muted: #9AA39E;
+  --accent: #4FE3A1;
+  --onaccent: #04130C;
+  --win: #4FE3A1;
+  --loss: #FF6B5C;
+  --pend: #F0B93B;
+  --void: #8E9892;
+  --winbg: rgba(79,227,161,0.12);
+  --lossbg: rgba(255,107,92,0.12);
+  --pendbg: rgba(240,185,59,0.12);
+  --voidbg: rgba(142,152,146,0.14);
+  --glow: 0 0 56px -14px rgba(79,227,161,0.30);
+  --heroglow: rgba(79,227,161,0.10);
+  --grid: rgba(255,255,255,0.035);
+  --ctabg: #0A0C0B;
+  --ctaink: #F2F4F1;
+  --ctamuted: #9AA39E;
+  --ctaglow: rgba(79,227,161,0.14);
+  --shadow: none;
+  --areafill: rgba(79,227,161,0.10);
+}
+
+/* The artifact's values, copied verbatim; contrast.test.ts compares them. */
+/* prettier-ignore */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #F6F7F4;
+  --surface: #FFFFFF;
+  --raised: #EEF1EC;
+  --border: #DCE1DD;
+  --input: #8A938D;
+  --ink: #101412;
+  --muted: #5B635E;
+  --accent: #0F7A4D;
+  --onaccent: #FFFFFF;
+  --win: #14733F;
+  --loss: #B42318;
+  --pend: #8A5F00;
+  --void: #5B635E;
+  --winbg: rgba(20,115,63,0.10);
+  --lossbg: rgba(180,35,24,0.08);
+  --pendbg: rgba(138,95,0,0.10);
+  --voidbg: rgba(91,99,94,0.10);
+  --glow: none;
+  --heroglow: rgba(15,122,77,0.0);
+  --grid: rgba(16,20,18,0.05);
+  --ctabg: #0E1512;
+  --ctaink: #F2F4F1;
+  --ctamuted: #A7B0AB;
+  --ctaglow: rgba(79,227,161,0.16);
+  --shadow: 0 1px 2px rgba(16,20,18,0.04);
+  --areafill: rgba(15,122,77,0.08);
+}
+
+/* Constants outside the themed set, identical in both themes. The final
+   call to action is dark in both themes and writes its accent and button
+   as literals in the artifact. */
+/* prettier-ignore */
+:root {
+  --demo-banner-bg: #F0B93B;
+  --demo-banner-ink: #1A1300;
+  --cta-accent: #4FE3A1;
+  --cta-onaccent: #04130C;
+
+  /* `width: min(1240px, 100% - 48px)` (D-005 responsive rules). */
+  --container: min(1240px, 100% - 48px);
 }
 
 @theme inline {
-  /* --- Colours ----------------------------------------------------------- */
-  --color-surface-page: var(--sc-surface-page);
-  --color-surface-raised: var(--sc-surface-raised);
-  --color-surface-accent: var(--sc-surface-accent);
-  --color-surface-brand: var(--sc-surface-brand);
-  --color-border-subtle: var(--sc-border-subtle);
-  --color-border-strong: var(--sc-border-strong);
-  --color-ink: var(--sc-ink);
-  --color-ink-muted: var(--sc-ink-muted);
-  --color-ink-on-brand: var(--sc-ink-on-brand);
-  --color-ink-on-surface-brand: var(--sc-ink-on-surface-brand);
-  --color-ink-muted-on-surface-brand: var(--sc-ink-muted-on-surface-brand);
-  --color-ink-on-result: var(--sc-ink-on-result);
-  --color-brand: var(--sc-brand);
-  --color-brand-strong: var(--sc-brand-strong);
-  --color-brand-text: var(--sc-brand-text);
-  --color-signal: var(--sc-signal);
-  --color-ink-on-signal: var(--sc-ink-on-signal);
-  --color-result-win: var(--sc-result-win);
-  --color-result-loss: var(--sc-result-loss);
-  --color-result-void: var(--sc-result-void);
-  --color-result-pending: var(--sc-result-pending);
-  --color-highlight: var(--sc-highlight);
+  /* --- V3 colours, by their own names ------------------------------------ */
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-onaccent: var(--onaccent);
+  --color-win: var(--win);
+  --color-loss: var(--loss);
+  --color-pend: var(--pend);
+  --color-void: var(--void);
+  --color-winbg: var(--winbg);
+  --color-lossbg: var(--lossbg);
+  --color-pendbg: var(--pendbg);
+  --color-voidbg: var(--voidbg);
+  --color-cta-accent: var(--cta-accent);
+  --color-cta-onaccent: var(--cta-onaccent);
 
-  /* --- Fonts -------------------------------------------------------------
-     Geist Sans and Geist Mono, from the `geist` npm package through
-     next/font/local (`src/lib/design/fonts.ts`): self-hosted, no request to
-     any third party at build time or at runtime.
-     ---------------------------------------------------------------------- */
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-mono:
-    var(--font-geist-mono), ui-monospace, 'SFMono-Regular', 'Courier New',
-    monospace;
+  /* --- Older utility names, resolved to V3 tokens -------------------------
+     Written by pages outside SC-005; see LEGACY_UTILITIES in tokens.ts. */
+  --color-surface-page: var(--bg);
+  --color-surface-raised: var(--surface);
+  --color-surface-accent: var(--raised);
+  --color-border-subtle: var(--border);
+  --color-border-strong: var(--input);
+  --color-ink-muted: var(--muted);
+  --color-ink-on-brand: var(--onaccent);
+  --color-ink-on-result: var(--onaccent);
+  --color-brand: var(--accent);
+  --color-brand-text: var(--accent);
+  --color-result-win: var(--win);
+  --color-result-loss: var(--loss);
+  --color-result-pending: var(--pend);
+  --color-result-void: var(--void);
+
+  /* --- Fonts ---------------------------------------------------------------
+     The artifact's stacks, with the metric-adjusted fallback face generated
+     by next/font inserted after the web font (DESIGN.md rule 23). */
+  --font-display:
+    'Archivo', 'archivoLatin Fallback', 'Arial Narrow', Arial, sans-serif;
+  --font-sans:
+    'Geist', 'geistLatin Fallback', system-ui, -apple-system, 'Segoe UI', Arial,
+    sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, Menlo, Consolas, monospace;
 }
 
 @theme {
-  /* --- Spacing: 4px base. Use 1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24. ------ */
-  --spacing: 0.25rem; /* 4px */
+  --spacing: 0.25rem; /* 4px base; the artifact's values are multiples of 2 */
 
-  /* --- Radii -------------------------------------------------------------
-     Controls 8px, panels 12px, chips 6px. NOTHING BELOW 6px exists as a
-     token. `pill` is a name kept for callers outside this branch; it is a
-     6px chip, not a pill.
-     ---------------------------------------------------------------------- */
-  --radius-input: 0.5rem; /* 8px */
-  --radius-badge: 0.375rem; /* 6px */
-  --radius-button: 0.5rem; /* 8px */
-  --radius-card: 0.75rem; /* 12px */
-  --radius-modal: 0.75rem; /* 12px */
-  --radius-pill: 0.375rem; /* 6px, see above */
+  /* --- Radii: the artifact's, and nothing else (DESIGN.md rule 44) ------- */
+  --radius-badge: 0.375rem; /* 6px: result badges, chips, 18+ */
+  --radius-button: 0.625rem; /* 10px: buttons, theme toggle */
+  --radius-input: 0.625rem; /* 10px */
+  --radius-tile: 0.75rem; /* 12px: mobile KPI tiles */
+  --radius-card: 1rem; /* 16px: cards, results table */
+  --radius-panel: 1.25rem; /* 20px: dashboard card, free-tip card */
+  /* Older names, resolved to the nearest artifact radius. */
+  --radius-modal: 1.25rem;
+  --radius-pill: 0.375rem;
 
-  /* --- Shadows: one level, for overlays only. --------------------------- */
-  --shadow-modal: 0 12px 32px var(--sc-shadow-overlay);
+  --container-page: 77.5rem; /* 1240px */
+  --container-reading: 40rem; /* 640px: tablet text cap (rule 32) */
 
-  /* --- Layout ------------------------------------------------------------- */
-  --container-page: 75rem; /* 1200px */
-  --container-reading: 45rem; /* 720px */
-
-  /* --- Type scale ---------------------------------------------------------
-     Mobile first; the stepped styles (H1, H2, lead, figures) move up at
-     48rem below. Weight and tracking are part of each token.
-     ---------------------------------------------------------------------- */
-  --text-display-xl: 2.25rem; /* 36 → 56 */
-  --text-display-xl--line-height: 2.75rem; /* 44 → 64 */
-  --text-display-xl--font-weight: 700;
+  /* --- Type scale for pages outside the preview ---------------------------
+     The preview route writes its own classes from the artifact. These keep
+     the older utilities meaningful in V3 terms, mobile first, stepping up at
+     the desktop band (1280px). */
+  --text-display-xl: 2.25rem; /* hero H1 36/38 → 80/76 */
+  --text-display-xl--line-height: 2.375rem;
+  --text-display-xl--font-weight: 800;
   --text-display-xl--letter-spacing: -0.03em;
 
-  --text-display-lg: 1.75rem; /* 28 → 36 */
-  --text-display-lg--line-height: 2.25rem; /* 36 → 44 */
-  --text-display-lg--font-weight: 700;
-  --text-display-lg--letter-spacing: -0.02em;
+  --text-display-lg: 2.125rem; /* section H2 34/36 → 56/56 */
+  --text-display-lg--line-height: 2.25rem;
+  --text-display-lg--font-weight: 800;
+  --text-display-lg--letter-spacing: -0.025em;
 
-  --text-heading: 1.25rem; /* 20 */
-  --text-heading--line-height: 1.75rem; /* 28 */
+  --text-heading: 1.25rem; /* 20/28 */
+  --text-heading--line-height: 1.75rem;
   --text-heading--font-weight: 600;
-  --text-heading--letter-spacing: -0.01em;
+  --text-heading--letter-spacing: 0;
 
-  --text-lead: 1.125rem; /* 18 → 20 */
-  --text-lead--line-height: 1.75rem; /* 28 → 30 */
+  --text-lead: 1.125rem; /* 18/28 → 20/30 */
+  --text-lead--line-height: 1.75rem;
   --text-lead--font-weight: 400;
 
-  --text-body: 1rem; /* 16 */
-  --text-body--line-height: 1.625rem; /* 26 */
+  --text-body: 1rem; /* 16/26 */
+  --text-body--line-height: 1.625rem;
   --text-body--font-weight: 400;
 
-  --text-body-sm: 0.875rem; /* 14 */
-  --text-body-sm--line-height: 1.25rem; /* 20 */
+  --text-body-sm: 0.875rem; /* 14/20 */
+  --text-body-sm--line-height: 1.25rem;
   --text-body-sm--font-weight: 400;
 
-  --text-label: 0.875rem; /* 14 */
-  --text-label--line-height: 1.25rem; /* 20 */
+  --text-label: 0.8125rem; /* 13/16 */
+  --text-label--line-height: 1rem;
   --text-label--font-weight: 500;
 
-  --text-data-xl: 2rem; /* 32 → 40 */
-  --text-data-xl--line-height: 2.5rem; /* 40 → 48 */
-  --text-data-xl--font-weight: 700;
-  --text-data-xl--letter-spacing: -0.02em;
+  --text-data-xl: 3.5rem; /* metric 56/56 → 72/72 */
+  --text-data-xl--line-height: 3.5rem;
+  --text-data-xl--font-weight: 800;
+  --text-data-xl--letter-spacing: -0.03em;
 
-  --text-data: 1rem; /* 16 */
-  --text-data--line-height: 1.5rem; /* 24 */
+  --text-data: 0.9375rem; /* 15/20 */
+  --text-data--line-height: 1.25rem;
   --text-data--font-weight: 500;
 
-  --text-data-sm: 0.875rem; /* 14 */
-  --text-data-sm--line-height: 1.25rem; /* 20 */
-  --text-data-sm--font-weight: 500;
+  --text-data-sm: 0.875rem; /* 14/20 */
+  --text-data-sm--line-height: 1.25rem;
+  --text-data-sm--font-weight: 400;
 }
 
-/* The stepped type sizes. Overriding the theme variables, not the utilities,
-   so `text-display-xl` keeps being one class. */
-@media (min-width: 48rem) {
+/* The only two shadows in the design (DESIGN.md rule 43). Written as plain
+   utilities because both tokens are `none` in one theme, which Tailwind's
+   composed shadow utilities cannot carry. */
+@utility shadow-card {
+  box-shadow: var(--shadow);
+}
+
+@utility shadow-glow {
+  box-shadow: var(--glow);
+}
+
+@media (min-width: 80rem) {
   :root {
-    --text-display-xl: 3.5rem; /* 56 */
-    --text-display-xl--line-height: 4rem; /* 64 */
-    --text-display-lg: 2.25rem; /* 36 */
-    --text-display-lg--line-height: 2.75rem; /* 44 */
-    --text-lead: 1.25rem; /* 20 */
-    --text-lead--line-height: 1.875rem; /* 30 */
-    --text-data-xl: 2.5rem; /* 40 */
-    --text-data-xl--line-height: 3rem; /* 48 */
+    --text-display-xl: 5rem;
+    --text-display-xl--line-height: 4.75rem;
+    --text-display-lg: 3.5rem;
+    --text-display-lg--line-height: 3.5rem;
+    --text-lead: 1.25rem;
+    --text-lead--line-height: 1.875rem;
+    --text-data-xl: 4.5rem;
+    --text-data-xl--line-height: 4.5rem;
   }
 }
 
@@ -309,53 +241,25 @@
   html {
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
-    /* Reserves the scrollbar's width at all times, so a page that grows past
-       one screen does not shift horizontally when the bar appears. */
     scrollbar-gutter: stable;
-    /* A sticky header must never cover the element that has focus or the
-       target of an in-page link (WCAG 2.4.11). */
-    scroll-padding-top: calc(var(--sc-header-h) + 1rem);
   }
 
   body {
-    background-color: var(--color-surface-page);
-    color: var(--color-ink);
+    background-color: var(--bg);
+    color: var(--ink);
     font-family: var(--font-sans);
     font-size: var(--text-body);
     line-height: var(--text-body--line-height);
     -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
   }
 
-  /* Headings balance their lines, so a two-line H1 does not end on a lone
-     word. Paragraphs avoid a one-word last line. Both are layout-only and
-     degrade to ordinary wrapping where unsupported. */
+  /* Display headings are Archivo, as in the artifact. */
   h1,
-  h2,
-  h3 {
-    text-wrap: balance;
+  h2 {
+    font-family: var(--font-display);
   }
 
-  p {
-    text-wrap: pretty;
-  }
-
-  /* ───────────────────────────────────────────────────────────────────────
-     TABULAR FIGURES ON EVERY DATA STYLE, MONO ON THE TABLE ONES
-
-     Not cosmetic. Odds, money, dates and percentages sit in columns, and
-     proportional digits make a column ragged enough that comparing two rows
-     means reading them rather than glancing — which is the entire job of the
-     track-record page.
-
-     `data` and `data-sm` are set in Geist Mono (DESIGN.md: odds, units,
-     money, dates in tables). `data-xl` stays in Geist Sans with tabular
-     figures: a headline number in a monospace face reads as a terminal, not
-     as a publication.
-
-     Applied by selector so that choosing the data style is enough; a caller
-     cannot pick the size and forget the figures.
-     ─────────────────────────────────────────────────────────────────────── */
+  /* Figures that are compared line up. */
   .text-data-xl,
   .text-data,
   .text-data-sm {
@@ -368,52 +272,28 @@
   }
 
   /* ───────────────────────────────────────────────────────────────────────
-     THE FOCUS RING
-
-     2px in `brand-text` at 2px offset, on everything interactive. Never
-     removed — replaced if the default is unwanted. `brand-text` reaches
-     6.46:1 or better on every surface in both themes, against the 3:1 that
-     WCAG 1.4.11 asks of a focus indicator.
+     FOCUS (D-005, handoff 6.14): `:focus-visible` only, 2px in `--accent`
+     at a 2px offset, on everything interactive. Never removed without this
+     replacement. `--accent` reaches 3:1 against every surface it can sit on
+     in both themes (tested).
      ─────────────────────────────────────────────────────────────────────── */
   :focus-visible {
-    outline: 2px solid var(--color-brand-text);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
-    border-radius: var(--radius-input);
   }
 
-  /* ───────────────────────────────────────────────────────────────────────
-     AND THE SAME RING FOR A CONTROL WHOSE FOCUS IS INSIDE ITS SHADOW ROOT
-
-     `<input type="date">` is several tab stops in Chrome: the day, month and
-     year segments take focus inside the input's shadow tree, and while focus
-     is in there the HOST matches `:focus-within` but NOT `:focus-visible`.
-     A real keyboard pass of the history filter found two of eight date stops
-     with no ring at all. Scoped to `input` deliberately: on anything else,
-     `:focus-within` would outline every ancestor of a focused control.
-     ─────────────────────────────────────────────────────────────────────── */
   input:focus-within {
-    outline: 2px solid var(--color-brand-text);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
-    border-radius: var(--radius-input);
-  }
-
-  /* A visible ring is useless if it is clipped by an ancestor's overflow. */
-  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
-    position: relative;
-    z-index: 1;
-  }
-
-  /* Anything tappable is at least 44px in its smaller dimension. Declared
-     once here rather than remembered per component. */
-  :where(button, a[role='button'], [type='button'], [type='submit']) {
-    min-height: 2.75rem; /* 44px */
   }
 
   ::selection {
-    background-color: var(--color-highlight);
-    color: var(--color-ink);
+    background-color: var(--accent);
+    color: var(--onaccent);
   }
 
+  /* Nothing in the design animates, so there is nothing to reduce; this
+     keeps anything added later honest. */
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -431,80 +311,15 @@
    =========================================================================== */
 
 @layer utilities {
-  /* The page margin, in one place: 20 / 32 / 40 px (see `--sc-page-margin`).
-     A component that needs the page edge uses this rather than guessing. */
-  .page-gutter {
-    padding-inline: var(--sc-page-margin);
-  }
-
-  /* ───────────────────────────────────────────────────────────────────────
-     THE BRAND BAND
-
-     The deep green of the hero, the closing call to action and the footer.
-     Text on it is `ink-on-surface-brand`; secondary text uses
-     `ink-muted-on-surface-brand`. The ordinary focus ring (`brand-text`)
-     would vanish here (1.86:1 in light mode), so inside the band the ring
-     is `signal`, which reaches 7.5:1 or better in both themes.
-     ─────────────────────────────────────────────────────────────────────── */
-  .band-brand {
-    background-color: var(--color-surface-brand);
-    color: var(--color-ink-on-surface-brand);
-  }
-
-  .band-brand :focus-visible,
-  .band-brand input:focus-within {
-    outline-color: var(--color-signal);
-  }
-
-  /* Buttons placed on the band, recoloured by variant (no extra prop). The
-     outlined secondary takes a signal edge (non-text 7.5:1+) and white ink;
-     the ghost link takes the signal colour. `primary` keeps its own fill,
-     but the band's main action is meant to be `accent`. */
-  .band-brand [data-variant='secondary'] {
-    background-color: transparent;
-    border-color: var(--color-signal);
-    color: var(--color-ink-on-surface-brand);
-  }
-
-  .band-brand [data-variant='secondary']:hover {
-    background-color: color-mix(in srgb, var(--color-signal) 14%, transparent);
-    border-color: var(--color-signal);
-  }
-
-  .band-brand [data-variant='ghost'] {
-    color: var(--color-signal);
-  }
-
-  /* Links in running text on the band. */
-  .band-brand a:not([data-variant]) {
-    color: var(--color-ink-on-surface-brand);
-  }
-
-  /* Centred content column: 1200px of CONTENT, so the shell is that plus the
-     margins on each side. */
+  /* The one container rule: `min(1240px, 100% - 48px)`, centred. The two
+     classes stay separate because pages outside SC-005 write both. */
   .page-shell {
     margin-inline: auto;
-    width: 100%;
-    max-width: calc(var(--container-page) + 2 * var(--sc-page-margin));
+    width: var(--container);
   }
 
-  /* ───────────────────────────────────────────────────────────────────────
-     THE GRID (DESIGN.md rule 36)
-
-     12 columns with a 24px gutter from 768px; 4 columns with 16px below, so
-     a mobile layout is still on a grid rather than a free-for-all.
-     ─────────────────────────────────────────────────────────────────────── */
-  .layout-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    column-gap: 1rem;
-  }
-
-  @media (min-width: 48rem) {
-    .layout-grid {
-      grid-template-columns: repeat(12, minmax(0, 1fr));
-      column-gap: 1.5rem;
-    }
+  .page-gutter {
+    padding-inline: 0;
   }
 
   /* ─────────────────────────────────────────────────────────────────────────
@@ -520,7 +335,7 @@
      column (DESIGN.md rule 32).
      ───────────────────────────────────────────────────────────────────────── */
   .prose-sc {
-    max-width: min(68ch, var(--container-reading));
+    max-width: min(68ch, 45rem);
     color: var(--color-ink);
   }
 

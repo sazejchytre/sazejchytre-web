@@ -65,13 +65,14 @@ export default function GlobalError({
       </head>
       <body
         style={{
-          // The token values, inlined: see the header for why the stylesheet
-          // cannot be relied on here.
+          // The V3 dark token values (D-005), inlined: see the header for why
+          // the stylesheet cannot be relied on here. Dark is the default
+          // theme, and no stored preference can be read without a script.
           margin: 0,
           padding: '48px 24px',
           fontFamily: 'system-ui, sans-serif',
-          backgroundColor: '#ffffff',
-          color: '#13201a',
+          backgroundColor: '#0A0C0B',
+          color: '#F2F4F1',
           lineHeight: 1.5,
         }}
       >
@@ -93,13 +94,12 @@ export default function GlobalError({
               style={{
                 minHeight: '44px',
                 padding: '10px 20px',
-                borderRadius: '8px',
+                borderRadius: '10px',
                 border: 'none',
-                // #14683f with #ffffff on it: the contrast rule holds even
-                // here. The brand fill is dark, so its ink is white (6.81:1);
-                // the page ink on it would be 2.47:1.
-                backgroundColor: '#14683f',
-                color: '#ffffff',
+                // `--accent` with `--onaccent` on it, the primary button of
+                // the dark theme: the contrast rule holds even here.
+                backgroundColor: '#4FE3A1',
+                color: '#04130C',
                 fontWeight: 600,
                 fontSize: '1rem',
                 cursor: 'pointer',
@@ -121,9 +121,9 @@ export default function GlobalError({
                 display: 'inline-flex',
                 alignItems: 'center',
                 padding: '10px 20px',
-                borderRadius: '8px',
-                border: '1px solid #78837d',
-                color: '#13201a',
+                borderRadius: '10px',
+                border: '1px solid #5A665F',
+                color: '#F2F4F1',
                 textDecoration: 'none',
                 fontWeight: 600,
               }}
@@ -140,15 +140,15 @@ export default function GlobalError({
           <hr
             style={{
               border: 'none',
-              borderTop: '1px solid #e1e7e3',
+              borderTop: '1px solid #232A26',
               margin: '32px 0 16px',
             }}
           />
-          <p style={{ fontSize: '0.875rem', color: '#55625b', margin: 0 }}>
+          <p style={{ fontSize: '0.875rem', color: '#9AA39E', margin: 0 }}>
             18+ · Informační a analytická služba o sportu. Nepřijímáme sázky a
             neprovozujeme hazardní hru. Máte problém s hazardem? Národní linka
             pro odvykání,{' '}
-            <a href="tel:800350000" style={{ color: '#14683f' }}>
+            <a href="tel:800350000" style={{ color: '#4FE3A1' }}>
               800 350 000
             </a>
             .

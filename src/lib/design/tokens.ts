@@ -1,625 +1,309 @@
 /**
- * The palette, as data. SC-005, second proposal for D-005.
+ * The V3 design tokens (D-005), as data a test can measure.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * THE DIRECTION
+ * SOURCE
  *
- * The first proposal (an editorial "results desk": off-white canvas, white
- * data sheets, hairlines everywhere, a monospace-heavy dashboard beside the
- * hero) was rejected by the owner. This one is a classic, conventional sports
- * analysis website with a distinct brand:
+ * The approved V3 artifact, copied verbatim; the same table is in
+ * `docs/DESIGN.md`. `contrast.test.ts` asserts three things about them:
+ * that this file equals the DESIGN.md table, that `globals.css` declares
+ * exactly these values under both theme selectors, and that every text pair
+ * the design draws reaches WCAG AA in both themes.
  *
- *   - a deep "pitch at night" green (`surface-brand`) for the hero and the
- *     closing band, with white type on it;
- *   - one fresh mint (`signal`) for the main action on that green;
- *   - a plain white (light) / near-black green (dark) page, sections
- *     separated by a soft band (`surface-accent`) and space, not by borders;
- *   - a confident type scale (H1 56px) and slightly softer corners.
- *
- * Both themes are first-class and follow the system setting.
+ * The values are approved. If a pair does not reach AA, the colour is NOT
+ * changed here: the measurement is pinned in `CONTRAST_FINDINGS` and
+ * reported to the owner.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * WHERE THIS DEPARTS FROM docs/DESIGN.md
+ * NAMES
  *
- * `docs/DESIGN.md` still describes the first proposal, and only Cowork edits
- * it. Every value that now differs from it is listed in `DESIGN_MD_DEPARTURES`
- * with the reason, and `contrast.test.ts` reads DESIGN.md and fails on any
- * difference that is NOT listed — and on any listed departure that no longer
- * departs, so the list empties itself once the document is updated.
- *
- * ──────────────────────────────────────────────────────────────────────────
- * WHY THE NAMES ARE THE CODEBASE'S
- *
- * Pages outside this branch write `bg-surface-page`, `text-brand-text`,
- * `border-border-subtle` today. The names stay; the values move.
- *
- * ──────────────────────────────────────────────────────────────────────────
- * THE RULES ARE A CROSS PRODUCT, NOT A LIST OF PAIRS
- *
- * Foregrounds declare which surfaces they may appear on and the test
- * multiplies that out across both themes, so a shade change is checked
- * everywhere it can land. Filled controls (a button, a band) bind one
- * foreground to one fill.
+ * The artifact's own names (`--bg`, `--surface`, `--ink`, …) are the custom
+ * properties. Pages outside SC-005 still write the older semantic utility
+ * names (`bg-surface-page`, `text-ink-muted`, …); `LEGACY_UTILITIES` maps
+ * each of those onto a V3 token so they keep rendering, now in V3 colours.
  */
 
-export type ThemeMode = 'light' | 'dark'
+export type ThemeMode = 'dark' | 'light'
 
-/** Every semantic colour token, by mode. */
+/** Opaque colours, by theme. Hex, verbatim from the artifact. */
 export const PALETTE = {
-  light: {
-    /** The page. Plain white: the simplest possible canvas. */
-    'surface-page': '#ffffff',
-    /** Panels, inputs, tables. Same white; separated by a hairline. */
-    'surface-raised': '#ffffff',
-    /** The soft band that separates sections without a border. */
-    'surface-accent': '#f1f5f2',
-    /** The deep brand green of the hero and closing bands. */
-    'surface-brand': '#0c3a29',
-    /** Hairlines. Decorative only — 1.27:1 on white, never a control edge. */
-    'border-subtle': '#e1e7e3',
-    /** Control borders: 3.93 / 3.93 / 3.57 on page / raised / accent. */
-    'border-strong': '#78837d',
-    ink: '#13201a',
-    /** 6.39 on white, 5.81 on the band: AA at every size. */
-    'ink-muted': '#55625b',
-    /** Text on `brand` (the primary button). White on the light-mode green. */
-    'ink-on-brand': '#ffffff',
-    /** Text on the brand band. */
-    'ink-on-surface-brand': '#ffffff',
-    /** Secondary text on the brand band: 7.94:1. */
-    'ink-muted-on-surface-brand': '#b7d3c4',
-    /** Text on a FILLED result badge; flips with the theme. */
-    'ink-on-result': '#ffffff',
-    /** The primary action on a light surface: a confident green fill. */
-    brand: '#14683f',
-    'brand-strong': '#0e5232',
-    /** Links and the focus ring on light surfaces. */
-    'brand-text': '#14683f',
-    /** The main action ON the brand band, and its focus ring there. */
-    signal: '#74e4a8',
-    'ink-on-signal': '#072419',
-    'result-win': '#14794a',
-    'result-loss': '#b42318',
-    /** Void: nothing happened. Neutral, the muted ink. */
-    'result-void': '#55625b',
-    /** Unsettled, and the "attention" badge. */
-    'result-pending': '#87681d',
-    /** `::selection`. Ink only. */
-    highlight: '#cfeadb',
-  },
   dark: {
-    'surface-page': '#0b110e',
-    'surface-raised': '#121a16',
-    'surface-accent': '#0f1813',
-    /** Lighter than the page on purpose (1.62:1), so the band still reads. */
-    'surface-brand': '#143f2f',
-    'border-subtle': '#25312b',
-    'border-strong': '#6e7b74',
-    ink: '#e7eee9',
-    'ink-muted': '#a0aea6',
-    /** Dark: in dark mode the primary fill is the light mint-green. */
-    'ink-on-brand': '#062014',
-    'ink-on-surface-brand': '#ffffff',
-    'ink-muted-on-surface-brand': '#a8c9b7',
-    'ink-on-result': '#0b110e',
-    brand: '#5fd99a',
-    'brand-strong': '#80e4b1',
-    'brand-text': '#6ee0a4',
-    signal: '#74e4a8',
-    'ink-on-signal': '#072419',
-    'result-win': '#5cca8d',
-    'result-loss': '#ff8f80',
-    'result-void': '#a0aea6',
-    'result-pending': '#d8b45d',
-    highlight: '#23493a',
+    bg: '#0A0C0B',
+    surface: '#111513',
+    raised: '#181D1A',
+    border: '#232A26',
+    input: '#5A665F',
+    ink: '#F2F4F1',
+    muted: '#9AA39E',
+    accent: '#4FE3A1',
+    onaccent: '#04130C',
+    win: '#4FE3A1',
+    loss: '#FF6B5C',
+    pend: '#F0B93B',
+    void: '#8E9892',
+    ctabg: '#0A0C0B',
+    ctaink: '#F2F4F1',
+    ctamuted: '#9AA39E',
+  },
+  light: {
+    bg: '#F6F7F4',
+    surface: '#FFFFFF',
+    raised: '#EEF1EC',
+    border: '#DCE1DD',
+    input: '#8A938D',
+    ink: '#101412',
+    muted: '#5B635E',
+    accent: '#0F7A4D',
+    onaccent: '#FFFFFF',
+    win: '#14733F',
+    loss: '#B42318',
+    pend: '#8A5F00',
+    void: '#5B635E',
+    ctabg: '#0E1512',
+    ctaink: '#F2F4F1',
+    ctamuted: '#A7B0AB',
   },
 } as const satisfies Record<ThemeMode, Record<string, string>>
 
-export type ColourToken = keyof (typeof PALETTE)['light']
+/** Translucent tokens and effects, by theme. Verbatim strings. */
+export const EFFECTS = {
+  dark: {
+    winbg: 'rgba(79,227,161,0.12)',
+    lossbg: 'rgba(255,107,92,0.12)',
+    pendbg: 'rgba(240,185,59,0.12)',
+    voidbg: 'rgba(142,152,146,0.14)',
+    glow: '0 0 56px -14px rgba(79,227,161,0.30)',
+    heroglow: 'rgba(79,227,161,0.10)',
+    grid: 'rgba(255,255,255,0.035)',
+    ctaglow: 'rgba(79,227,161,0.14)',
+    shadow: 'none',
+    areafill: 'rgba(79,227,161,0.10)',
+  },
+  light: {
+    winbg: 'rgba(20,115,63,0.10)',
+    lossbg: 'rgba(180,35,24,0.08)',
+    pendbg: 'rgba(138,95,0,0.10)',
+    voidbg: 'rgba(91,99,94,0.10)',
+    glow: 'none',
+    heroglow: 'rgba(15,122,77,0.0)',
+    grid: 'rgba(16,20,18,0.05)',
+    ctaglow: 'rgba(79,227,161,0.16)',
+    shadow: '0 1px 2px rgba(16,20,18,0.04)',
+    areafill: 'rgba(15,122,77,0.08)',
+  },
+} as const satisfies Record<ThemeMode, Record<string, string>>
 
 /**
- * The DESIGN.md token table, mapped onto the code's names.
+ * Constants outside the themed set, identical in both themes.
  *
- * `contrast.test.ts` parses the table and compares each value with the light
- * value of the token named here; a difference must be a listed departure.
+ * The demonstration banner pair is listed in DESIGN.md. The final call to
+ * action is dark in both themes and the artifact writes its accent and its
+ * button as literals there, so they are constants too.
  */
-export const DESIGN_SPEC_TOKENS = {
-  bg: 'surface-page',
-  surface: 'surface-raised',
-  ink: 'ink',
-  'ink-muted': 'ink-muted',
-  border: 'border-subtle',
-  accent: 'brand',
-  win: 'result-win',
-  loss: 'result-loss',
-  pending: 'result-pending',
-} as const satisfies Record<string, ColourToken>
+export const CONSTANTS = {
+  'demo-banner-bg': '#F0B93B',
+  'demo-banner-ink': '#1A1300',
+  'cta-accent': '#4FE3A1',
+  'cta-onaccent': '#04130C',
+} as const
 
-/**
- * Every value that departs from `docs/DESIGN.md` (the rejected first
- * proposal), with its reason. Proposed for D-005; Cowork updates the document
- * once the owner approves, and the test then requires each entry's removal.
- *
- * `spec` is the DESIGN.md name (a token from its table, a type role from its
- * "sizes" row, or `radius`).
- */
-export const DESIGN_MD_DEPARTURES: readonly {
-  readonly spec: string
-  readonly previous: string
-  readonly proposed: string
-  readonly why: string
-}[] = [
-  {
-    spec: 'bg',
-    previous: '#f8f9f6',
-    proposed: '#ffffff',
-    why: 'a plain white page is the simplest, most conventional canvas; sections are separated by the soft band instead',
-  },
-  {
-    spec: 'ink',
-    previous: '#171a18',
-    proposed: '#13201a',
-    why: 'ink tinted towards the brand green so type and brand read as one family',
-  },
-  {
-    spec: 'ink-muted',
-    previous: '#6b716e',
-    proposed: '#55625b',
-    why: 'darker secondary text: 6.39:1 instead of 4.72:1, comfortable rather than borderline',
-  },
-  {
-    spec: 'border',
-    previous: '#dfe3df',
-    proposed: '#e1e7e3',
-    why: 'hairline tinted to the new ink; still decorative only',
-  },
-  {
-    spec: 'accent',
-    previous: '#236344',
-    proposed: '#14683f',
-    why: 'a clearer, more saturated brand green for the primary action (6.81:1 with white)',
-  },
-  {
-    spec: 'win',
-    previous: '#18794e',
-    proposed: '#14794a',
-    why: 'aligned to the brand green hue; 5.44:1 on white',
-  },
-  {
-    spec: 'pending',
-    previous: '#8c6d28',
-    proposed: '#87681d',
-    why: 'slightly darker so it also passes on the soft band (4.74:1)',
-  },
-  {
-    spec: 'H1',
-    previous: '48/56',
-    proposed: '56/64',
-    why: 'a strong, simple hero needs a larger headline',
-  },
-  {
-    spec: 'mobile H1',
-    previous: '32/40',
-    proposed: '36/44',
-    why: 'the same hero weight on a phone, still two lines for the tagline at 390px',
-  },
-  {
-    spec: 'H2',
-    previous: '32/40',
-    proposed: '36/44',
-    why: 'section headings that announce one idea per section',
-  },
-  {
-    spec: 'radius',
-    previous: '6px',
-    proposed: '8px controls, 12px panels',
-    why: 'slightly softer, friendlier corners for a conventional consumer site; still no pills, no 16px+ containers',
-  },
-]
+export type ColourToken = keyof (typeof PALETTE)['dark']
+export type EffectToken = keyof (typeof EFFECTS)['dark']
 
-/* -------------------------------------------------------------------------- */
-/* Surfaces                                                                   */
-/* -------------------------------------------------------------------------- */
-
-/**
- * Every ordinary background a foreground can land on.
- *
- * `surface-brand` is not here: it is a FILLED band with its own foregrounds
- * (`ink-on-surface-brand`, `ink-muted-on-surface-brand`, `signal`), bound in
- * `FILLED_PAIRS`. Ordinary ink and the light-mode `brand-text` do not reach
- * AA on it, and the pairs that must never meet are pinned in FORBIDDEN_PAIRS.
- */
-export const SURFACE_TOKENS = [
-  'surface-page',
-  'surface-raised',
-  'surface-accent',
+/** Every token name the DESIGN.md table lists, in its order. */
+export const DESIGN_TABLE_TOKENS = [
+  'bg',
+  'surface',
+  'raised',
+  'border',
+  'input',
+  'ink',
+  'muted',
+  'accent',
+  'onaccent',
+  'win',
+  'loss',
+  'pend',
+  'void',
+  'winbg',
+  'lossbg',
+  'pendbg',
+  'voidbg',
+  'glow',
+  'heroglow',
+  'grid',
+  'ctabg',
+  'ctaink',
+  'ctamuted',
+  'ctaglow',
+  'shadow',
+  'areafill',
 ] as const
 
-export type SurfaceToken = (typeof SURFACE_TOKENS)[number]
-
-export type ContrastLevelName = 'normal' | 'large' | 'non-text'
-
 /* -------------------------------------------------------------------------- */
-/* Foreground rules                                                           */
+/* Contrast rules                                                             */
 /* -------------------------------------------------------------------------- */
 
-/** Which surfaces each foreground may be used on, and at what threshold. */
-export const FOREGROUND_RULES: readonly {
-  readonly fg: ColourToken
-  readonly on: readonly SurfaceToken[]
-  readonly level: ContrastLevelName
-  readonly note: string
-}[] = [
-  /* --- Text, on every surface ------------------------------------------- */
-  { fg: 'ink', on: SURFACE_TOKENS, level: 'normal', note: 'body text' },
-  {
-    fg: 'ink-muted',
-    on: SURFACE_TOKENS,
-    level: 'normal',
-    note: 'secondary text',
-  },
-  {
-    fg: 'brand-text',
-    on: SURFACE_TOKENS,
-    level: 'normal',
-    note: 'links and emphasis',
-  },
+/** The three surfaces text is drawn on in the design. */
+export const SURFACES = ['bg', 'surface', 'raised'] as const
+export type Surface = (typeof SURFACES)[number]
 
-  /* --- Non-text, on every surface --------------------------------------- */
-  {
-    fg: 'border-strong',
-    on: SURFACE_TOKENS,
-    level: 'non-text',
-    note: 'control borders — inputs, selects, checkboxes, outlined buttons',
-  },
-  {
-    fg: 'brand-text',
-    on: SURFACE_TOKENS,
-    level: 'non-text',
-    note: 'the focus ring, which can appear over any ordinary surface',
-  },
-
-  /* --- Result tones ------------------------------------------------------
-     Not on surface-accent, by policy: see EXCLUDED_PLACEMENTS. The result
-     components carry their own background.
-     ---------------------------------------------------------------------- */
-  {
-    fg: 'result-win',
-    on: ['surface-page', 'surface-raised'],
-    level: 'normal',
-    note: 'a won result',
-  },
-  {
-    fg: 'result-loss',
-    on: ['surface-page', 'surface-raised'],
-    level: 'normal',
-    note: 'a lost result',
-  },
-  {
-    fg: 'result-void',
-    on: ['surface-page', 'surface-raised'],
-    level: 'normal',
-    note: 'a void result',
-  },
-  {
-    fg: 'result-pending',
-    on: ['surface-page', 'surface-raised'],
-    level: 'normal',
-    note: 'an unsettled result, and the attention badge',
-  },
-]
+/** Every text colour the design uses on those surfaces. */
+export const TEXT_TOKENS = [
+  'ink',
+  'muted',
+  'accent',
+  'win',
+  'loss',
+  'pend',
+  'void',
+] as const
 
 /**
- * Filled controls and bands: a foreground bound to one specific fill.
- *
- * `level` is `normal` for text and `non-text` for the focus ring.
+ * Result badges: state colour on its own tint, the tint composited over the
+ * surface the badge sits on. Badges sit on `surface` (the results table,
+ * the dashboard's ROI badge, the free-tip card) and on `bg` (the mobile row
+ * list). The hovered desktop table row is `raised`; that placement is a
+ * finding below.
  */
+export const BADGE_PAIRS = [
+  { fg: 'win', tint: 'winbg' },
+  { fg: 'loss', tint: 'lossbg' },
+  { fg: 'pend', tint: 'pendbg' },
+  { fg: 'void', tint: 'voidbg' },
+] as const
+
+export const BADGE_SURFACES = ['bg', 'surface'] as const
+
+/** Text bound to one fill. */
 export const FILLED_PAIRS: readonly {
-  readonly fg: ColourToken
-  readonly bg: ColourToken
-  readonly level: ContrastLevelName
-  readonly note: string
+  fg: string
+  bg: string
+  note: string
 }[] = [
-  {
-    fg: 'ink-on-brand',
-    bg: 'brand',
-    level: 'normal',
-    note: 'the primary button, the skip link, the brand badge',
-  },
-  {
-    fg: 'ink-on-brand',
-    bg: 'brand-strong',
-    level: 'normal',
-    note: 'the primary button, hovered or pressed',
-  },
-  {
-    fg: 'ink-on-signal',
-    bg: 'signal',
-    level: 'normal',
-    note: 'the main action on the brand band (the `accent` button)',
-  },
-  /* --- The brand band ---------------------------------------------------- */
-  {
-    fg: 'ink-on-surface-brand',
-    bg: 'surface-brand',
-    level: 'normal',
-    note: 'headlines and text on the hero and closing bands',
-  },
-  {
-    fg: 'ink-muted-on-surface-brand',
-    bg: 'surface-brand',
-    level: 'normal',
-    note: 'secondary text on the bands',
-  },
-  {
-    fg: 'signal',
-    bg: 'surface-brand',
-    level: 'non-text',
-    note: 'the focus ring and the outline of a secondary action on the bands',
-  },
-  { fg: 'ink', bg: 'highlight', level: 'normal', note: 'selected text' },
-  /* --- Filled result badges --------------------------------------------- */
-  {
-    fg: 'ink-on-result',
-    bg: 'result-win',
-    level: 'normal',
-    note: 'a filled won badge',
-  },
-  {
-    fg: 'ink-on-result',
-    bg: 'result-loss',
-    level: 'normal',
-    note: 'a filled lost badge',
-  },
-  {
-    fg: 'ink-on-result',
-    bg: 'result-void',
-    level: 'normal',
-    note: 'a filled void badge',
-  },
-  {
-    fg: 'ink-on-result',
-    bg: 'result-pending',
-    level: 'normal',
-    note: 'a filled pending badge',
-  },
+  { fg: 'onaccent', bg: 'accent', note: 'primary button, logo tile' },
+  { fg: 'ctaink', bg: 'ctabg', note: 'final call to action heading' },
+  { fg: 'ctamuted', bg: 'ctabg', note: 'final call to action paragraph' },
+  { fg: 'cta-accent', bg: 'ctabg', note: 'final call to action accent line' },
+  { fg: 'cta-onaccent', bg: 'cta-accent', note: 'final call to action button' },
+  { fg: 'demo-banner-ink', bg: 'demo-banner-bg', note: 'demonstration banner' },
 ]
 
 /**
- * Placements that are deliberately NOT allowed, with the measurement.
+ * The navigation draws every item but the first in `--ink` at this opacity
+ * (handoff 6.2), so the effective colour is `--ink` composited over `--bg`.
+ */
+export const NAV_DIM_OPACITY = 0.72
+
+/**
+ * Non-text pairs that must reach 3:1 (WCAG 1.4.11): the focus outline in
+ * `--accent` against every surface it can sit on, the final call to action
+ * included, because that section is dark in both themes.
+ */
+export const FOCUS_SURFACES = ['bg', 'surface', 'raised', 'ctabg'] as const
+
+/**
+ * Where `--input` draws a control outline: the theme toggle, the hamburger
+ * and the 18+ badge on `bg`; the secondary buttons on `bg` and `surface`;
+ * the free-tip chips on `surface`.
+ */
+export const OUTLINE_SURFACES = ['bg', 'surface'] as const
+
+/**
+ * Measured placements below a threshold, reported to the owner rather than
+ * fixed, because the colours are approved. Pinned so a palette change
+ * re-opens them: the test asserts each still measures what is written here,
+ * and that every failing placement is listed.
  *
- * Both pass today, by a margin under 0.5 — luck rather than margin — so the
- * rule stays "result tones never sit on the accent band".
+ * When `tint` is set, the background is that tint composited over `bg`.
  */
-export const EXCLUDED_PLACEMENTS: readonly {
-  readonly fg: ColourToken
-  readonly bg: SurfaceToken
-  readonly level: ContrastLevelName
-  readonly basis: 'fails' | 'policy'
-  readonly why: string
-  readonly prevention: string
-}[] = [
-  {
-    fg: 'result-pending',
-    bg: 'surface-accent',
-    level: 'normal',
-    basis: 'policy',
-    why: 'measures 4.74:1 in light mode: a pass by 0.24',
-    prevention:
-      'ResultIndicator and Badge set bg-surface-raised on themselves, so a result tone never inherits the band',
-  },
-  {
-    fg: 'result-win',
-    bg: 'surface-accent',
-    level: 'normal',
-    basis: 'policy',
-    why: 'measures 4.94:1 in light mode: a pass by 0.44',
-    prevention: 'same — the result components carry their own background',
-  },
-]
+export type ContrastFinding = {
+  theme: ThemeMode
+  level: 'normal' | 'non-text'
+  fg: ColourToken
+  bg: ColourToken
+  tint?: EffectToken
+  measured: number
+  note: string
+}
 
-/**
- * Pairs that must NOT be used, asserted to fail in light mode.
- */
-export const FORBIDDEN_PAIRS: readonly {
-  readonly fg: string
-  readonly bg: ColourToken
-  readonly level: ContrastLevelName
-  readonly why: string
-}[] = [
+export const CONTRAST_FINDINGS: readonly ContrastFinding[] = [
   {
-    fg: '#13201a',
-    bg: 'brand',
+    theme: 'light',
+    level: 'non-text',
+    fg: 'input',
+    bg: 'bg',
+    measured: 2.94,
+    note: 'control outline (theme toggle, hamburger, secondary buttons, 18+ badge) on the page background; each control is also identified by its text or icon in --ink',
+  },
+  {
+    theme: 'light',
     level: 'normal',
-    why: 'ink on the light-mode brand green is 2.47:1 — its text is white',
-  },
-  {
-    fg: '#14683f',
-    bg: 'surface-brand',
-    level: 'non-text',
-    why: 'the ordinary focus ring disappears on the brand band (1.86:1) — use signal there',
-  },
-  {
-    fg: '#13201a',
-    bg: 'surface-brand',
-    level: 'normal',
-    why: 'ordinary ink on the brand band is unreadable — use ink-on-surface-brand',
-  },
-  {
-    fg: '#e1e7e3',
-    bg: 'surface-raised',
-    level: 'non-text',
-    why: 'the hairline is 1.27:1 on white: decorative only, never a control border',
-  },
-  {
-    fg: '#e1e7e3',
-    bg: 'surface-accent',
-    level: 'non-text',
-    why: 'the hairline is 1.16:1 on the band: decorative only',
+    fg: 'pend',
+    bg: 'raised',
+    tint: 'pendbg',
+    measured: 4.34,
+    note: 'the pending badge while its desktop table row is hovered (row hover background --raised, handoff 6.14); 4.92 at rest',
   },
 ]
 
 /* -------------------------------------------------------------------------- */
-/* Type scale                                                                 */
+/* Older utility names, kept working                                          */
 /* -------------------------------------------------------------------------- */
 
 /**
- * The sizes the scale may use, in px. One list, so a stray 17px is a failure.
+ * Utility names written by pages outside SC-005, and the V3 token each now
+ * resolves to. `globals.css` declares `--color-<name>: var(--<token>)` for
+ * every entry; the test checks both directions.
  */
-export const TYPE_SIZES = [14, 16, 18, 20, 28, 32, 36, 40, 56] as const
-
-/**
- * The type styles. `size` / `lineHeight` are the MOBILE values (below 768px)
- * and decide the WCAG large-text question; stepped styles carry `desktop`.
- *
- *   display-xl  H1        36/44 → 56/64   700
- *   display-lg  H2        28/36 → 36/44   700
- *   heading     H3        20/28           600
- *   lead        intro     18/28 → 20/30   400
- *   body                  16/26           400
- *   body-sm     small     14/20           400
- *   label                 14/20           500
- *   data-xl     figures   32/40 → 40/48   700, tabular
- *   data        numbers   16/24           500, mono
- *   data-sm     table     14/20           500, mono
- */
-export const TYPE_SCALE = {
-  'display-xl': {
-    size: 36,
-    lineHeight: 44,
-    desktop: { size: 56, lineHeight: 64 },
-    weight: 700,
-    tabular: false,
-    mono: false,
-  },
-  'display-lg': {
-    size: 28,
-    lineHeight: 36,
-    desktop: { size: 36, lineHeight: 44 },
-    weight: 700,
-    tabular: false,
-    mono: false,
-  },
-  heading: {
-    size: 20,
-    lineHeight: 28,
-    desktop: null,
-    weight: 600,
-    tabular: false,
-    mono: false,
-  },
-  lead: {
-    size: 18,
-    lineHeight: 28,
-    desktop: { size: 20, lineHeight: 30 },
-    weight: 400,
-    tabular: false,
-    mono: false,
-  },
-  body: {
-    size: 16,
-    lineHeight: 26,
-    desktop: null,
-    weight: 400,
-    tabular: false,
-    mono: false,
-  },
-  'body-sm': {
-    size: 14,
-    lineHeight: 20,
-    desktop: null,
-    weight: 400,
-    tabular: false,
-    mono: false,
-  },
-  label: {
-    size: 14,
-    lineHeight: 20,
-    desktop: null,
-    weight: 500,
-    tabular: false,
-    mono: false,
-  },
-  'data-xl': {
-    size: 32,
-    lineHeight: 40,
-    desktop: { size: 40, lineHeight: 48 },
-    weight: 700,
-    tabular: true,
-    mono: false,
-  },
-  data: {
-    size: 16,
-    lineHeight: 24,
-    desktop: null,
-    weight: 500,
-    tabular: true,
-    mono: true,
-  },
-  'data-sm': {
-    size: 14,
-    lineHeight: 20,
-    desktop: null,
-    weight: 500,
-    tabular: true,
-    mono: true,
-  },
-} as const satisfies Record<
-  string,
-  {
-    size: number
-    lineHeight: number
-    desktop: { size: number; lineHeight: number } | null
-    weight: number
-    tabular: boolean
-    mono: boolean
-  }
->
-
-export type TypeToken = keyof typeof TYPE_SCALE
-
-/** Styles at or above 24px on every screen, which WCAG lets reach 3:1. */
-export const LARGE_TEXT_TOKENS: readonly TypeToken[] = [
-  'display-xl',
-  'display-lg',
-  'data-xl',
-]
-
-/** The breakpoint at which the stepped styles switch to `desktop`. */
-export const TYPE_STEP_MIN_WIDTH_REM = 48
+export const LEGACY_UTILITIES = {
+  'surface-page': 'bg',
+  'surface-raised': 'surface',
+  'surface-accent': 'raised',
+  'border-subtle': 'border',
+  'border-strong': 'input',
+  'ink-muted': 'muted',
+  'ink-on-brand': 'onaccent',
+  'ink-on-result': 'onaccent',
+  brand: 'accent',
+  'brand-text': 'accent',
+  'result-win': 'win',
+  'result-loss': 'loss',
+  'result-pending': 'pend',
+  'result-void': 'void',
+} as const satisfies Record<string, ColourToken>
 
 /* -------------------------------------------------------------------------- */
-/* Geometry                                                                   */
+/* Geometry and type                                                          */
 /* -------------------------------------------------------------------------- */
 
-/**
- * Radii, named by purpose. Controls 8px, panels 12px, small chips 6px.
- * Nothing below 6px exists as a token, and nothing reaches pill or 16px+.
- * `pill` survives as a NAME only (callers outside this branch use it on the
- * 18+ marker and a filter toggle); it is a 6px chip.
- */
+/** Radii the artifact uses (DESIGN.md rule 44). Nothing else exists. */
 export const RADII = {
-  input: 8,
   badge: 6,
-  button: 8,
-  card: 12,
-  modal: 12,
-  pill: 6,
+  button: 10,
+  input: 10,
+  tile: 12,
+  card: 16,
+  panel: 20,
 } as const
 
 export const LAYOUT = {
-  /** Content width, and the measure for long reading. */
-  contentMax: 1200,
-  readingMax: 720,
-  columns: 12,
-  gutterDesktop: 24,
-  gutterMobile: 16,
-  /** Page margins: <640, ≥640, ≥1024. */
-  pageMarginMobile: 20,
-  pageMarginTablet: 32,
-  pageMarginDesktop: 40,
-  /** Sticky header height: 64px desktop, 56px mobile (rule 95). */
-  headerDesktop: 64,
-  headerMobile: 56,
-  minTouchTarget: 44,
+  /** `width: min(1240px, 100% - 48px)` everywhere. */
+  containerMax: 1240,
+  containerGutterTotal: 48,
+  /** Responsive bands (D-005). */
+  desktopMin: 1280,
+  tabletMin: 768,
+  /** Section padding: desktop, mobile. */
+  sectionPadDesktop: 128,
+  sectionPadMobile: 64,
 } as const
+
+/**
+ * Archivo is loaded at weight 800 only, from these two static subset files.
+ * `contrast.test.ts` reads `fonts.ts` and rejects any other Archivo file.
+ */
+export const ARCHIVO_FILES = [
+  '@fontsource/archivo/files/archivo-latin-800-normal.woff2',
+  '@fontsource/archivo/files/archivo-latin-ext-800-normal.woff2',
+] as const
