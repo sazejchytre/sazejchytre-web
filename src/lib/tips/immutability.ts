@@ -359,6 +359,9 @@ export const prepareClosureEvent: CollectionBeforeValidateHook = async ({
       'Zrušení se nezapisuje přímo. Podejte žádost o zrušení (CANCELLATION_REQUESTED); ' +
         'rozhodne o ní nezávislý pozorovatel databáze.',
       403,
+      // Carries data so a production build shows the message, not a generic one.
+      { rule: 'cancelled_written_directly' },
+      true,
     )
   }
 
@@ -370,6 +373,9 @@ export const prepareClosureEvent: CollectionBeforeValidateHook = async ({
       `Ukončení tipu (${String(incoming.type)}) potřebuje důvod z tohoto výčtu: ` +
         `${allowed.join(', ')}.`,
       400,
+      // Carries data so a production build shows the message, not a generic one.
+      { rule: 'closure_reason' },
+      true,
     )
   }
 
@@ -377,6 +383,9 @@ export const prepareClosureEvent: CollectionBeforeValidateHook = async ({
     throw new APIError(
       'Zrušení tipu potřebuje poznámku o alespoň 10 znacích. Zobrazí se veřejně.',
       400,
+      // Carries data so a production build shows the message, not a generic one.
+      { rule: 'closure_note' },
+      true,
     )
   }
 
@@ -389,6 +398,9 @@ export const prepareClosureEvent: CollectionBeforeValidateHook = async ({
       'Zrušení tipu může zapsat jen přihlášený správce. Autor se bere z přihlášení, ' +
         'nikoli z odeslaných dat.',
       403,
+      // Carries data so a production build shows the message, not a generic one.
+      { rule: 'closure_needs_session' },
+      true,
     )
   }
 
@@ -405,6 +417,9 @@ export const prepareClosureEvent: CollectionBeforeValidateHook = async ({
         'Tip už žádost o zrušení má. Každý tip přijme jedinou žádost, ' +
           'a to ani po jejím zamítnutí se nepodává znovu.',
         409,
+        // Carries data so a production build shows the message, not a generic one.
+        { rule: 'one_cancellation_request' },
+        true,
       )
     }
   }
