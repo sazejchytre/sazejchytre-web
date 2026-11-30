@@ -22,6 +22,7 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
 
+import type pg from 'pg'
 import { getPayload, type Payload } from 'payload'
 
 import type * as PayloadDrizzle from '@payloadcms/db-postgres/drizzle'
@@ -29,11 +30,22 @@ import type * as PayloadDrizzle from '@payloadcms/db-postgres/drizzle'
 import config from '@/payload.config'
 import { env } from '@/lib/env'
 import { openDisposableDatabase } from '@/lib/testing/disposable-database'
+import {
+  connectAs,
+  holdRecordTestLock,
+  observe,
+  siblingUrl,
+  startHeartbeat,
+} from '@/lib/tips/record-test-support'
 
 const RUN = `imm${Date.now().toString(36)}`
 const MARKER = `dbtest-${RUN}`
 
 let guard: Awaited<ReturnType<typeof openDisposableDatabase>> | undefined
+let lock: pg.Client | undefined
+let observer: pg.Client | undefined
+// Publication needs a fresh observer run (D-025), as in production.
+let heartbeat: ReturnType<typeof startHeartbeat> | undefined
 let payload: Payload
 let sql: typeof PayloadDrizzle.sql
 let sportId: number
@@ -186,6 +198,10 @@ const publish = async (tipId: number) =>
 
 before(async () => {
   guard = await openDisposableDatabase(env.DATABASE_URL)
+  lock = await holdRecordTestLock(env.DATABASE_URL)
+  observer = await connectAs(siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL))
+  await observe(observer)
+  heartbeat = startHeartbeat(observer)
   payload = await getPayload({ config })
   sql = (await import('@payloadcms/db-postgres/drizzle')).sql
 
@@ -246,6 +262,9 @@ before(async () => {
 
 // Published rows live for the lifetime of this disposable database.
 after(async () => {
+  await heartbeat?.stop()
+  await observer?.end().catch(() => undefined)
+  await lock?.end().catch(() => undefined)
   await guard?.end()
 })
 

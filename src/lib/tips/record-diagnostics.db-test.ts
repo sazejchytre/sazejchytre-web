@@ -16,6 +16,12 @@ import pg from 'pg'
 import { env } from '@/lib/env'
 import { openDisposableDatabase } from '@/lib/testing/disposable-database'
 import {
+  connectAs,
+  holdRecordTestLock,
+  observe,
+  siblingUrl,
+} from '@/lib/tips/record-test-support'
+import {
   collectRecordDiagnostics,
   withReadOnlyTransaction,
 } from '@/scripts/record-diagnostics'
@@ -24,6 +30,8 @@ const RUN = `diag${Date.now().toString(36)}`
 
 let guard: Awaited<ReturnType<typeof openDisposableDatabase>> | undefined
 let sql: pg.Client
+let lock: pg.Client | undefined
+let observer: pg.Client | undefined
 
 const one = async (text: string, params: unknown[] = []) =>
   ((await sql.query(text, params)).rows[0] ?? {}) as Record<string, unknown>
@@ -33,12 +41,16 @@ const diagnostics = () =>
 
 before(async () => {
   guard = await openDisposableDatabase(env.DATABASE_URL)
+  lock = await holdRecordTestLock(env.DATABASE_URL)
+  observer = await connectAs(siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL))
   sql = new pg.Client({ connectionString: env.DATABASE_URL })
   await sql.connect()
 })
 
 after(async () => {
   await sql?.end().catch(() => undefined)
+  await observer?.end().catch(() => undefined)
+  await lock?.end().catch(() => undefined)
   await guard?.end()
 })
 
@@ -121,6 +133,8 @@ describe('the record diagnostics', () => {
        VALUES ($1, $2, '1X2', 'HOME', 1900, 1800, 'PENDING')`,
       [tip.id, event.id],
     )
+    // Publication needs a fresh observer run (D-025).
+    await observe(observer!)
     await sql.query(`UPDATE "tips" SET status = 'PUBLISHED' WHERE id = $1`, [
       tip.id,
     ])

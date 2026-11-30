@@ -654,3 +654,129 @@ describe('a cancellation request is decided once, by the observer', () => {
     assert.equal(await statusOf(tipId), 'CANCELLED')
   })
 })
+
+/* ========================================================================== */
+/* Honest path (14.7) and the recovery freeze (14.12)                         */
+/* ========================================================================== */
+
+describe('the honest path refuses what the observer could not verify in time', () => {
+  it('refuses a publication and a request within the margin of the deadline', async () => {
+    const near = await makeDraft(await makeEvent(`${FIXTURE.marginS - 2} seconds`))
+    await observe(observer)
+    await expectCode(sql.query(PUBLISH, [near]), '23000', /povinná rezerva 6 s/)
+
+    // A request: published with room, then the start is moved near.
+    const eventId = await makeEvent('1 day')
+    const tipId = await makeDraft(eventId)
+    await observe(observer)
+    await sql.query(PUBLISH, [tipId])
+    await sql.query(
+      `UPDATE "sporting_events" SET starts_at = clock_timestamp() + interval '3 seconds' WHERE id = $1`,
+      [eventId],
+    )
+    await observe(observer)
+    await expectCode(insertRequest(sql, tipId), '23000', /Žádost o zrušení tipu nelze podat: .*povinná rezerva/)
+  })
+
+  it('refuses a publication and a request while the heartbeat is stale, except a back-dated fixture (F1)', async () => {
+    const published = await makeDraft(await makeEvent('1 day'))
+    await observe(observer)
+    await sql.query(PUBLISH, [published])
+    const draft = await makeDraft(await makeEvent('1 day'))
+    const fixture = await makeDraft(await makeEvent('2 days'))
+
+    await delay((FIXTURE.heartbeatS + 1) * 1_000)
+    await expectCode(sql.query(PUBLISH, [draft]), '55000', /pozorovatel databáze teď neběží/)
+    await expectCode(insertRequest(sql, published), '55000', /pozorovatel databáze teď neběží/)
+
+    const session = await connect()
+    await session.query('BEGIN')
+    await session.query(`SELECT set_config('sazejchytre.fixture_publication', 'backdate', true)`)
+    await session.query(
+      `UPDATE "tips" SET status = 'PUBLISHED', published_at = clock_timestamp() - interval '1 hour' WHERE id = $1`,
+      [fixture],
+    )
+    await session.query('COMMIT')
+    assert.equal(await statusOf(fixture), 'PUBLISHED', 'F1 is exempt')
+
+    await observe(observer)
+    await sql.query(PUBLISH, [draft])
+    assert.equal(await statusOf(draft), 'PUBLISHED', 'accepted again after a completed run')
+  })
+})
+
+describe('a recovery freezes the record until it is reconciled (T25)', () => {
+  const AREAS = ['PUBLICATION_EVIDENCE', 'ACCOUNTS', 'SUBSCRIPTIONS', 'PAYMENTS', 'INVOICES']
+
+  const log = (owner: pg.Client, kind: string, area: string | null = null, exit: number | null = null) =>
+    owner.query(
+      `INSERT INTO "restoration_log" (entry_kind, area, evidence_ref, comparison_exit, recorded_at, database_role)
+       VALUES ($1, $2, $3, $4, clock_timestamp(), '')`,
+      [kind, area, area ? `test:${RUN}:${area}` : null, exit],
+    )
+  const setFrozen = (owner: pg.Client, frozen: boolean) =>
+    owner.query(`UPDATE "record_settings" SET writes_frozen = $1 WHERE id = 1`, [frozen])
+  const frozen = async (owner: pg.Client) =>
+    (await one(owner, `SELECT writes_frozen FROM "record_settings" WHERE id = 1`)).writes_frozen
+
+  it('refuses record writes and observer runs while frozen, and every premature clear', async () => {
+    const owner = await connectAs(siblingUrl('DB_TEST_OWNER_URL', env.DATABASE_URL))
+    const tipId = await makeDraft(await makeEvent('1 day'))
+
+    try {
+      await setFrozen(owner, true)
+
+      await expectCode(sql.query(PUBLISH, [tipId]), '55000', /Záznam je zmrazen/)
+      await expectCode(
+        sql.query(`UPDATE "sporting_events" SET home_name = 'X' WHERE id = (SELECT max(id) FROM "sporting_events")`),
+        '55000',
+        /Záznam je zmrazen/,
+      )
+      await expectCode(
+        sql.query(`INSERT INTO "sports" (code, name, active, sort_order) VALUES ($1, 'S', true, 0)`, [
+          unique('FZ').toUpperCase(),
+        ]),
+        '55000',
+        /Záznam je zmrazen/,
+      )
+      const runsBefore = await one(owner, `SELECT count(*)::int AS n FROM "observer_runs"`)
+      assert.equal(await observe(observer), null, 'the observer writes nothing')
+      assert.equal((await one(owner, `SELECT count(*)::int AS n FROM "observer_runs"`)).n, runsBefore.n)
+
+      await expectCode(setFrozen(owner, false), '23000', /no RESTORE_STARTED entry follows/)
+      await log(owner, 'RESTORE_STARTED')
+      for (const area of AREAS.slice(1)) await log(owner, 'RECONCILED', area)
+      await expectCode(setFrozen(owner, false), '23000', /no RECONCILED entry .* for PUBLICATION_EVIDENCE/)
+      await log(owner, 'RECONCILED', 'PUBLICATION_EVIDENCE', 14)
+      await expectCode(setFrozen(owner, false), '23000', /comparison that exited 14/)
+      await log(owner, 'RECONCILED', 'PUBLICATION_EVIDENCE', 0)
+      await expectCode(setFrozen(owner, false), '23000', /no SIGNED_OFF entry/)
+      await log(owner, 'SIGNED_OFF')
+      await setFrozen(owner, false)
+      assert.equal(await frozen(owner), false)
+
+      const entries = await sql.query(
+        `SELECT entry_kind FROM "restoration_log" WHERE entry_kind IN ('FREEZE_SET', 'FREEZE_CLEARED')
+          ORDER BY id DESC LIMIT 2`,
+      )
+      assert.deepEqual(
+        entries.rows.map((row) => row.entry_kind),
+        ['FREEZE_CLEARED', 'FREEZE_SET'],
+        'both changes are logged',
+      )
+
+      await observe(observer)
+      await sql.query(PUBLISH, [tipId])
+      assert.equal(await statusOf(tipId), 'PUBLISHED', 'writes resume')
+    } finally {
+      // Never leave the shared database frozen for the files that follow.
+      if (await frozen(owner)) {
+        await log(owner, 'RESTORE_STARTED')
+        for (const area of AREAS) await log(owner, 'RECONCILED', area, area === 'PUBLICATION_EVIDENCE' ? 0 : null)
+        await log(owner, 'SIGNED_OFF')
+        await setFrozen(owner, false)
+      }
+      await owner.end()
+    }
+  })
+})

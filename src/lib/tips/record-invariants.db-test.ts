@@ -19,7 +19,7 @@
  */
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
-import { after, before, describe, it } from 'node:test'
+import { after, afterEach, before, beforeEach, describe, it } from 'node:test'
 
 import pg from 'pg'
 import { getPayload, type Payload } from 'payload'
@@ -33,6 +33,7 @@ import {
   holdRecordTestLock,
   observe,
   siblingUrl,
+  startHeartbeat,
 } from '@/lib/tips/record-test-support'
 import {
   loadAllSettledTips,
@@ -48,6 +49,8 @@ const MARKER = `dbtest-${RUN}`
 let guard: Awaited<ReturnType<typeof openDisposableDatabase>> | undefined
 let observer: pg.Client
 let lock: pg.Client
+// Publication needs a fresh observer run (D-025), as in production.
+let heartbeat: ReturnType<typeof startHeartbeat> | undefined
 let payload: Payload
 /** Autocommit connection for fixtures and assertions. */
 let sql: pg.Client
@@ -382,6 +385,8 @@ before(async () => {
   guard = await openDisposableDatabase(env.DATABASE_URL)
   lock = await holdRecordTestLock(env.DATABASE_URL)
   observer = await connectAs(siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL))
+  await observe(observer)
+  heartbeat = startHeartbeat(observer)
   payload = await getPayload({ config })
   sql = await connect()
   ADMIN = await createAdministrator(ADMIN_NAME, ADMIN_EMAIL)
@@ -393,6 +398,7 @@ after(async () => {
   for (const client of extraClients) {
     await client.end().catch(() => undefined)
   }
+  await heartbeat?.stop()
   await observer?.end().catch(() => undefined)
   await lock?.end().catch(() => undefined)
   await guard?.end()
@@ -2102,13 +2108,13 @@ describe('publication takes the database clock and closes at kick-off', () => {
 
   it('refuses a transaction that locked before kick-off and commits after it', async () => {
     const world = await makeWorld()
-    const eventId = await makeEvent(world, '2 seconds')
+    const eventId = await makeEvent(world, '8 seconds')
     const { tipId } = await makeDraft(world, [eventId])
     const session = await connect()
 
     await session.query('BEGIN')
     await publish(session, tipId)
-    await delay(2_500)
+    await delay(8_500)
 
     await expectRefusal(
       session.query('COMMIT'),
@@ -2172,21 +2178,22 @@ describe('publication takes the database clock and closes at kick-off', () => {
     )
   })
 
-  it('LIMITATION: a client can fire the commit check early with SET CONSTRAINTS', async () => {
+  it('LIMITATION: a client can fire the commit check early with SET CONSTRAINTS; the observer never verifies it', async () => {
     // Recorded, not endorsed. SET CONSTRAINTS ALL IMMEDIATE runs the deferred
     // deadline check at once; a session that then holds its transaction past
-    // kick-off commits a publication the commit check never saw. The
-    // statement-level check and the session timeouts are what remain; see
-    // docs/DATABASE.md, "Deadline integrity".
+    // kick-off commits a publication the commit check never saw. No check
+    // inside the client's transaction can prove its own commit time; the
+    // independent observer (D-025) is the guarantee, and it never records such
+    // a publication as VALID. See docs/DATABASE.md.
     const world = await makeWorld()
-    const eventId = await makeEvent(world, '2 seconds')
+    const eventId = await makeEvent(world, '8 seconds')
     const { tipId } = await makeDraft(world, [eventId])
     const session = await connect()
 
     await session.query('BEGIN')
     await publish(session, tipId)
     await session.query('SET CONSTRAINTS ALL IMMEDIATE')
-    await delay(2_500)
+    await delay(8_500)
     await session.query('COMMIT')
 
     assert.equal(
@@ -2194,6 +2201,15 @@ describe('publication takes the database clock and closes at kick-off', () => {
       'PUBLISHED',
       'the early-fired check let a commit after kick-off through',
     )
+
+    await observe(observer)
+    const verdict = await one(
+      sql,
+      `SELECT verdict FROM "record_observations" WHERE subject_kind = 'PUBLICATION' AND tip_id = $1`,
+      [tipId],
+    )
+    assert.notEqual(verdict.verdict, 'VALID', 'observed after the deadline: never VALID')
+    assert.ok(verdict.verdict, 'and it is observed')
   })
 })
 
@@ -2454,6 +2470,10 @@ const cancelTip = async (tipId: number) => {
 }
 
 describe('a cancellation is an observed request with its own count', () => {
+  // These tests run the observer themselves and assert between its runs.
+  beforeEach(async () => heartbeat?.pause())
+  afterEach(() => heartbeat?.resume())
+
   it('cancels a published tip through a request the observer accepts, and keeps it public', async () => {
     const world = await makeWorld()
     const { tipId } = await makeDraft(world)
@@ -2843,6 +2863,7 @@ describe('concurrent writers queue or are refused, never interleave', () => {
       `UPDATE "tip_selections" SET closing_odds = 1700 WHERE id = $1`,
       [selectionIds[0]],
     )
+    await heartbeat?.pause()
     await observe(observer)
     await requestCancellation(sql, tipId)
     const applier = await connectAs(siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL))
@@ -2865,6 +2886,7 @@ describe('concurrent writers queue or are refused, never interleave', () => {
       await expectRefusal(correcting, /is CANCELLED and has no result to correct/)
     } finally {
       await applier.end()
+      heartbeat?.resume()
     }
   })
 
