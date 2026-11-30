@@ -27,6 +27,7 @@ export async function readProtectedTriggers(client: pg.Client) {
     // Published-record invariants (SC-023).
     'tips_insert_as_draft',
     'tips_closure_requires_record',
+    'tips_publication_deadline_at_commit',
     'tip_audit_events_prepare',
     'tip_audit_events_apply_closure',
     'tips_no_truncate',

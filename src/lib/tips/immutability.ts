@@ -333,11 +333,15 @@ export const prepareClosureEvent: CollectionBeforeValidateHook = ({
 }
 
 /**
- * Stamp `publishedAt` at the moment of publication.
+ * Leave the publication time to the database.
  *
- * Set here rather than accepted from the caller, because the publication time
- * is what the whole record is defended with: "we said this before the event"
- * is only a claim if we control the clock. An incoming value is overwritten.
+ * The publication time is what the whole record is defended with: "we said
+ * this before the event" is only a claim if the clock is ours. Not the
+ * application server's clock either: the database stamps `published_at` with
+ * its own clock, read after it has locked the tip and its events, and refuses
+ * a value sent by the caller. So any incoming value is cleared here, and an
+ * empty `publicAt` is left for the database to default to 24 hours after
+ * that moment.
  */
 export const stampPublication: CollectionBeforeChangeHook = ({
   data,
@@ -352,17 +356,65 @@ export const stampPublication: CollectionBeforeChangeHook = ({
     return data
   }
 
-  const publishedAt = new Date()
+  return { ...data, publishedAt: null }
+}
 
-  return {
-    ...data,
-    publishedAt: publishedAt.toISOString(),
-    // Default the public delay from the real publication moment, so the free
-    // tier's 24 hours is measured from when the claim was actually made.
-    publicAt:
-      (data as { publicAt?: unknown }).publicAt ??
-      new Date(publishedAt.getTime() + 24 * 60 * 60 * 1000).toISOString(),
+/**
+ * Refuse, readably, a publication the database will refuse anyway: one whose
+ * earliest event has started or is no longer scheduled, or whose legs are
+ * already decided.
+ */
+export const requireOpenClaimToPublish: CollectionBeforeValidateHook = async ({
+  data,
+  operation,
+  originalDoc,
+  req,
+}) => {
+  const becomingPublished =
+    operation === 'update' &&
+    originalDoc?.status === 'DRAFT' &&
+    (data as { status?: TipStatus } | undefined)?.status === 'PUBLISHED'
+
+  if (!becomingPublished || originalDoc?.id === undefined) {
+    return data
   }
+
+  const legs = await req.payload.find({
+    collection: 'tip-selections',
+    where: { tip: { equals: originalDoc.id } },
+    depth: 1,
+    limit: 0,
+    pagination: false,
+    overrideAccess: true,
+    req,
+  })
+
+  const now = Date.now()
+
+  for (const leg of legs.docs) {
+    if (leg.outcome !== 'PENDING' || leg.settledAt) {
+      throw new APIError(
+        'Tip s již rozhodnutou sázkou nelze publikovat. Tvrzení musí vzniknout před výsledkem.',
+        400,
+      )
+    }
+
+    const event = leg.sportingEvent
+
+    if (typeof event === 'object' && event !== null) {
+      const startsAt = Date.parse(String(event.startsAt))
+
+      if (event.status !== 'SCHEDULED' || !(startsAt > now)) {
+        throw new APIError(
+          'Tip nelze publikovat: alespoň jedna jeho událost už začala, skončila, ' +
+            'byla odložena nebo zrušena.',
+          400,
+        )
+      }
+    }
+  }
+
+  return data
 }
 
 /** A published tip is a permanent record. It cannot be deleted. */

@@ -19,6 +19,7 @@ import {
   enforceTipStatusTransition,
   lockPublishedTip,
   requireDraftOnCreate,
+  requireOpenClaimToPublish,
   requireSelectionToPublish,
   stampPublication,
 } from '@/lib/tips/immutability'
@@ -116,7 +117,7 @@ export const Tips: CollectionConfig = {
       index: true,
       admin: {
         description:
-          'Stamped by the server at publication, never accepted from the caller — "we said this before kick-off" is only a claim if we control the clock.',
+          'Stamped by the database at publication with its own clock, read after the tip and its events are locked. A value sent by the caller is refused.',
         readOnly: true,
       },
     },
@@ -236,6 +237,7 @@ export const Tips: CollectionConfig = {
         return data
       },
       requireSelectionToPublish,
+      requireOpenClaimToPublish,
     ],
     beforeChange: [stampPublication],
     beforeDelete: [blockPublishedTipDeletion],

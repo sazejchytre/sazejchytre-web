@@ -247,7 +247,8 @@ const makeDraft = async (
   return { tipId: Number(tip.id), selectionIds }
 }
 
-const PUBLISH = `UPDATE "tips" SET status = 'PUBLISHED', published_at = now() WHERE id = $1`
+// The database stamps published_at itself; a caller-supplied value is refused.
+const PUBLISH = `UPDATE "tips" SET status = 'PUBLISHED' WHERE id = $1`
 
 const publish = (client: pg.Client, tipId: number) =>
   client.query(PUBLISH, [tipId])
@@ -1004,7 +1005,7 @@ describe('the tip row is a whitelist and publication is a checked transition', (
     )
   })
 
-  it('refuses skipping PUBLISHED, publishing without a time or without a leg', async () => {
+  it('refuses skipping PUBLISHED, a caller-supplied time or a publication without a leg', async () => {
     const world = await makeWorld()
     const { tipId } = await makeDraft(world)
 
@@ -1018,11 +1019,14 @@ describe('the tip row is a whitelist and publication is a checked transition', (
       )
     }
 
+    // A publication time from the caller is refused, even in a disposable
+    // database, unless the transaction asks for the fixture exception.
     await expectRefusal(
-      sql.query(`UPDATE "tips" SET status = 'PUBLISHED' WHERE id = $1`, [
-        tipId,
-      ]),
-      /cannot be published without published_at/,
+      sql.query(
+        `UPDATE "tips" SET status = 'PUBLISHED', published_at = now() - interval '1 hour' WHERE id = $1`,
+        [tipId],
+      ),
+      /a caller-supplied published_at is refused/,
     )
 
     const empty = await one(
@@ -1637,6 +1641,260 @@ describe('a correction is an attributable record written with the change', () =>
       ],
     )
     assert.equal((await selectionRow(selectionId)).outcome, 'VOID')
+  })
+})
+
+/* ========================================================================== */
+
+/** One more fixture in a world, with a start relative to the database clock. */
+const makeEvent = async (
+  world: World,
+  startsIn: string,
+  status = 'SCHEDULED',
+): Promise<number> =>
+  Number(
+    (
+      await one(
+        sql,
+        `INSERT INTO "sporting_events"
+           (competition_id, home_name, away_name, starts_at, status, seed_marker)
+         VALUES ($1, 'Domácí', 'Hosté', clock_timestamp() + $2::interval, $3, $4)
+         RETURNING id`,
+        [world.competitionId, startsIn, status, MARKER],
+      )
+    ).id,
+  )
+
+describe('publication takes the database clock and closes at kick-off', () => {
+  it('stamps the publication time itself, also through Payload', async () => {
+    const world = await makeWorld()
+    const viaSql = await makeDraft(world)
+    const viaPayload = await makeDraft(world)
+
+    await publish(sql, viaSql.tipId)
+
+    const published = await payload.update({
+      collection: 'tips',
+      id: String(viaPayload.tipId),
+      // A value sent through the application is cleared, not used.
+      data: {
+        status: 'PUBLISHED',
+        publishedAt: new Date('2020-01-01T00:00:00Z').toISOString(),
+      },
+      overrideAccess: true,
+      depth: 0,
+    })
+
+    for (const tipId of [viaSql.tipId, viaPayload.tipId]) {
+      const row = await one(
+        sql,
+        `SELECT clock_timestamp() - published_at < interval '30 seconds' AS fresh,
+                public_at - published_at = interval '24 hours' AS day_later
+           FROM "tips" WHERE id = $1`,
+        [tipId],
+      )
+      assert.equal(row.fresh, true, `tip ${tipId} was stamped just now`)
+      assert.equal(row.day_later, true, 'public_at defaults to a day later')
+    }
+
+    assert.ok(
+      Date.parse(String(published.publishedAt)) > Date.parse('2026-01-01'),
+    )
+  })
+
+  it('honours a back-dated time only in a disposable database that asks for it', async () => {
+    const world = await makeWorld()
+    const { tipId } = await makeDraft(world)
+    const session = await connect()
+
+    await session.query('BEGIN')
+    await session.query(
+      `SELECT set_config('sazejchytre.fixture_publication', 'backdate', true)`,
+    )
+    await session.query(
+      `UPDATE "tips" SET status = 'PUBLISHED',
+              published_at = clock_timestamp() - interval '3 days'
+        WHERE id = $1`,
+      [tipId],
+    )
+    await session.query('COMMIT')
+
+    const row = await one(
+      sql,
+      `SELECT clock_timestamp() - published_at > interval '2 days' AS backdated
+         FROM "tips" WHERE id = $1`,
+      [tipId],
+    )
+    assert.equal(row.backdated, true)
+
+    // The exception is keyed on the database, which only its owner can mark.
+    await expectRefusal(
+      sql.query(
+        `COMMENT ON DATABASE ${String(
+          (await one(sql, 'SELECT current_database() AS d')).d,
+        )} IS 'sazejchytre:disposable:v1:forged'`,
+      ),
+      /must be owner of database/,
+      '42501',
+    )
+  })
+
+  it('refuses at and after the earliest start, and for an event no longer scheduled', async () => {
+    const world = await makeWorld()
+    const started = await makeEvent(world, '-1 second')
+
+    const afterStart = await makeDraft(world, [world.eventIds[0]!, started])
+    await expectRefusal(
+      publish(sql, afterStart.tipId),
+      /cannot be published at or after the start of its earliest event/,
+    )
+
+    for (const status of ['LIVE', 'FINISHED', 'POSTPONED', 'CANCELLED']) {
+      const eventId = await makeEvent(world, '2 days', status)
+      const { tipId } = await makeDraft(world, [eventId])
+
+      await expectRefusal(
+        publish(sql, tipId),
+        /refers to an event that has started, finished, been postponed or cancelled/,
+      )
+      await expectApiRefusal(
+        payload.update({
+          collection: 'tips',
+          id: String(tipId),
+          data: { status: 'PUBLISHED' },
+          overrideAccess: true,
+          depth: 0,
+        }),
+        /alespoň jedna jeho událost už začala/,
+      )
+    }
+  })
+
+  it('refuses a draft whose claim is already decided', async () => {
+    const world = await makeWorld()
+    const decided = await makeDraft(world)
+    await sql.query(
+      `UPDATE "tip_selections" SET outcome = 'WON' WHERE id = $1`,
+      [decided.selectionIds[0]],
+    )
+    const withSettledAt = await makeDraft(world)
+    await sql.query(`UPDATE "tips" SET settled_at = now() WHERE id = $1`, [
+      withSettledAt.tipId,
+    ])
+
+    for (const { tipId } of [decided, withSettledAt]) {
+      await expectRefusal(
+        publish(sql, tipId),
+        /cannot be published with a decided leg or settled_at already set/,
+      )
+    }
+
+    await expectApiRefusal(
+      payload.update({
+        collection: 'tips',
+        id: String(decided.tipId),
+        data: { status: 'PUBLISHED' },
+        overrideAccess: true,
+        depth: 0,
+      }),
+      /již rozhodnutou sázkou/,
+    )
+  })
+
+  it('refuses a transaction that locked before kick-off and commits after it', async () => {
+    const world = await makeWorld()
+    const eventId = await makeEvent(world, '2 seconds')
+    const { tipId } = await makeDraft(world, [eventId])
+    const session = await connect()
+
+    await session.query('BEGIN')
+    await publish(session, tipId)
+    await delay(2_500)
+
+    await expectRefusal(
+      session.query('COMMIT'),
+      /reached commit at or after the start of its earliest event/,
+    )
+    assert.equal(await tipStatus(tipId), 'DRAFT')
+  })
+
+  it('refuses a transaction opened after kick-off', async () => {
+    const world = await makeWorld()
+    const eventId = await makeEvent(world, '1 second')
+    const { tipId } = await makeDraft(world, [eventId])
+    await delay(1_500)
+    const session = await connect()
+
+    await session.query('BEGIN')
+    await expectRefusal(
+      publish(session, tipId),
+      /cannot be published at or after the start of its earliest event/,
+    )
+    await session.query('ROLLBACK')
+  })
+
+  it('refuses a commit held past the tolerance without crossing kick-off', async () => {
+    const world = await makeWorld()
+    const { tipId } = await makeDraft(world)
+    const session = await connect()
+
+    await session.query('BEGIN')
+    await publish(session, tipId)
+    await delay(16_000)
+
+    await expectRefusal(
+      session.query('COMMIT'),
+      /committed .* after its database publication time; the tolerance is 00:00:15/,
+    )
+    assert.equal(await tipStatus(tipId), 'DRAFT')
+  })
+
+  it('reads a concurrent reschedule under the event lock, leaving no window', async () => {
+    const world = await makeWorld()
+    const { tipId } = await makeDraft(world)
+    const editor = await connect()
+    const publisher = await connect()
+
+    await editor.query('BEGIN')
+    await editor.query(
+      `UPDATE "sporting_events" SET starts_at = clock_timestamp() - interval '1 minute'
+        WHERE id = $1`,
+      [world.eventIds[0]],
+    )
+
+    const publishing = publish(publisher, tipId)
+    publishing.catch(() => undefined)
+    await waitUntilBlocked(await pidOf(publisher))
+    await editor.query('COMMIT')
+
+    await expectRefusal(
+      publishing,
+      /cannot be published at or after the start of its earliest event/,
+    )
+  })
+
+  it('LIMITATION: a client can fire the commit check early with SET CONSTRAINTS', async () => {
+    // Recorded, not endorsed. SET CONSTRAINTS ALL IMMEDIATE runs the deferred
+    // deadline check at once; a session that then holds its transaction past
+    // kick-off commits a publication the commit check never saw. The
+    // statement-level check and the session timeouts are what remain; see
+    // docs/DATABASE.md, "Deadline integrity".
+    const world = await makeWorld()
+    const eventId = await makeEvent(world, '2 seconds')
+    const { tipId } = await makeDraft(world, [eventId])
+    const session = await connect()
+
+    await session.query('BEGIN')
+    await publish(session, tipId)
+    await session.query('SET CONSTRAINTS ALL IMMEDIATE')
+    await delay(2_500)
+    await session.query('COMMIT')
+
+    assert.equal(
+      await tipStatus(tipId),
+      'PUBLISHED',
+      'the early-fired check let a commit after kick-off through',
+    )
   })
 })
 
