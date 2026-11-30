@@ -37,6 +37,7 @@ export async function readProtectedTriggers(client: pg.Client) {
     'record_settings_no_truncate',
     'sporting_events_record_history',
     'sporting_events_attribution_scope',
+    'tips_fixture_observation',
     'observer_runs_prepare',
     'observer_runs_append_only',
     'observer_runs_no_truncate',

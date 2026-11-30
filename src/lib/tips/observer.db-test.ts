@@ -10,6 +10,7 @@
  * Run with `pnpm test:db`.
  */
 import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
 import { after, before, describe, it } from 'node:test'
 
 import pg from 'pg'
@@ -18,6 +19,15 @@ import { getPayload, type Payload } from 'payload'
 import config from '@/payload.config'
 import { env } from '@/lib/env'
 import { openDisposableDatabase } from '@/lib/testing/disposable-database'
+import {
+  connectAs,
+  holdRecordTestLock,
+  observe,
+  siblingUrl,
+} from '@/lib/tips/record-test-support'
+
+/** The fixture settings the migration writes on a disposable database. */
+const FIXTURE = { intervalS: 2, boundS: 1, marginS: 6, heartbeatS: 5, gapS: 6 }
 
 const RUN = `obs${Date.now().toString(36)}`
 
@@ -63,11 +73,21 @@ const expectCode = async (
 
 let administratorId: number
 let administrator: never
+let observer: pg.Client
+let lock: pg.Client
+let serverVersion: number
 
 before(async () => {
   guard = await openDisposableDatabase(env.DATABASE_URL)
+  lock = await holdRecordTestLock(env.DATABASE_URL)
   payload = await getPayload({ config })
   sql = await connect()
+  observer = await connectAs(
+    siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL),
+  )
+  serverVersion = Number(
+    (await one(sql, `SELECT current_setting('server_version_num') AS v`)).v,
+  )
   const user = await payload.create({
     collection: 'users',
     data: {
@@ -84,6 +104,8 @@ before(async () => {
 
 after(async () => {
   for (const client of clients) await client.end().catch(() => undefined)
+  await observer?.end().catch(() => undefined)
+  await lock?.end().catch(() => undefined)
   await guard?.end()
 })
 
@@ -213,5 +235,258 @@ describe('every event change is in an append-only history', () => {
       '23503',
       /event_history_event_id_fkey/,
     )
+  })
+})
+
+/* ========================================================================== */
+/* Fixtures and helpers for the observer                                      */
+/* ========================================================================== */
+
+let counter = 0
+const unique = (prefix: string) => {
+  counter += 1
+  return `${RUN}-${prefix}-${counter}`
+}
+
+/** A sport, a competition and one event starting `startsIn` from now. */
+const makeEvent = async (startsIn: string): Promise<number> => {
+  const sport = await one(
+    sql,
+    `INSERT INTO "sports" (code, name, active, sort_order) VALUES ($1, 'S', true, 0) RETURNING id`,
+    [unique('SP').toUpperCase()],
+  )
+  const competition = await one(
+    sql,
+    `INSERT INTO "competitions" (sport_id, name) VALUES ($1, $2) RETURNING id`,
+    [sport.id, unique('liga')],
+  )
+  const event = await one(
+    sql,
+    `INSERT INTO "sporting_events" (competition_id, home_name, away_name, starts_at, status)
+     VALUES ($1, 'Domácí', 'Hosté', clock_timestamp() + $2::interval, 'SCHEDULED') RETURNING id`,
+    [competition.id, startsIn],
+  )
+  return Number(event.id)
+}
+
+/** A draft tip with one leg on `eventId`. */
+const makeDraft = async (eventId: number): Promise<number> => {
+  const event = await one(
+    sql,
+    `SELECT c.sport_id FROM "sporting_events" e JOIN "competitions" c ON c.id = e.competition_id WHERE e.id = $1`,
+    [eventId],
+  )
+  const tip = await one(
+    sql,
+    `INSERT INTO "tips" (slug, sport_id, title, status, stake_units, rationale)
+     VALUES ($1, $2, 'Test', 'DRAFT', 2, '{"premium":"tělo analýzy"}'::jsonb) RETURNING id`,
+    [unique('tip'), event.sport_id],
+  )
+  await sql.query(
+    `INSERT INTO "tip_selections" (tip_id, sporting_event_id, market, selection,
+       odds_at_publication, minimum_odds, outcome)
+     VALUES ($1, $2, '1X2', 'HOME', 1900, 1800, 'PENDING')`,
+    [tip.id, eventId],
+  )
+  return Number(tip.id)
+}
+
+const PUBLISH = `UPDATE "tips" SET status = 'PUBLISHED' WHERE id = $1`
+
+const observationOf = (tipId: number) =>
+  one(
+    sql,
+    `SELECT o.*, o.observed_at + make_interval(secs => $2) < o.deadline_at AS bound_before_deadline
+       FROM "record_observations" o WHERE o.subject_kind = 'PUBLICATION' AND o.tip_id = $1`,
+    [tipId, FIXTURE.boundS],
+  )
+
+/**
+ * A runtime session that publishes and holds the transaction open past the
+ * deadline: the deferred commit check is forced to fire early and every
+ * timeout the session controls is lifted, as an adversarial client would.
+ */
+const holdPublication = async (tipId: number): Promise<pg.Client> => {
+  const session = await connect()
+  await session.query('SET statement_timeout = 0')
+  await session.query('SET idle_in_transaction_session_timeout = 0')
+  if (serverVersion >= 170000)
+    await session.query('SET transaction_timeout = 0')
+  await session.query('BEGIN')
+  await session.query(PUBLISH, [tipId])
+  await session.query('SET CONSTRAINTS ALL IMMEDIATE')
+  return session
+}
+
+/** Wait until the database clock is past `at` by `plusMs`. */
+const waitUntil = async (at: Date, plusMs: number) => {
+  for (;;) {
+    const row = await one(
+      sql,
+      `SELECT clock_timestamp() >= $1::timestamptz + make_interval(secs => $2 / 1000.0) AS done`,
+      [at, plusMs],
+    )
+    if (row.done === true) return
+    await delay(100)
+  }
+}
+
+const deadlineOf = async (eventId: number): Promise<Date> =>
+  (
+    await one(sql, `SELECT starts_at FROM "sporting_events" WHERE id = $1`, [
+      eventId,
+    ])
+  ).starts_at as Date
+
+describe('the observer function and publication verdicts', () => {
+  it('observes a committed publication once, VALID when observed a run bound before the deadline', async () => {
+    const eventId = await makeEvent('1 day')
+    const tipId = await makeDraft(eventId)
+    await observe(observer)
+    await sql.query(PUBLISH, [tipId])
+    const run = await observe(observer)
+    assert.ok(run, 'a run row was written')
+
+    const o = await observationOf(tipId)
+    assert.equal(o.verdict, 'VALID')
+    assert.equal(o.basis, 'OBSERVER')
+    assert.equal(Number(o.observed_run_id), run)
+    assert.equal(o.observer_role, 'sc_fixture_observer')
+    assert.equal(o.bound_before_deadline, true)
+    assert.ok(
+      o.not_before instanceof Date,
+      'not_before is the previous completed run',
+    )
+
+    // Written once: a later run does not observe it again.
+    await observe(observer)
+    const count = await one(
+      sql,
+      `SELECT count(*)::int AS n FROM "record_observations" WHERE subject_kind = 'PUBLICATION' AND tip_id = $1`,
+      [tipId],
+    )
+    assert.equal(count.n, 1)
+  })
+
+  it('leaves nothing from a run that is rolled back, and the next run ignores it (T6 b, c)', async () => {
+    const eventId = await makeEvent('1 day')
+    const tipId = await makeDraft(eventId)
+    await observe(observer)
+    await sql.query(PUBLISH, [tipId])
+
+    if (serverVersion >= 170000)
+      await observer.query('SET transaction_timeout = 0')
+    await observer.query('BEGIN')
+    const heldRun = await observe(observer)
+    assert.ok(heldRun)
+    await observer.query('ROLLBACK')
+    if (serverVersion >= 170000)
+      await observer.query('RESET transaction_timeout')
+
+    const after = await observationOf(tipId)
+    assert.equal(after.id, undefined, 'the rolled-back run left no observation')
+
+    const run = await observe(observer)
+    const o = await observationOf(tipId)
+    assert.equal(Number(o.observed_run_id), run)
+    assert.notEqual(
+      Number(o.observed_run_id),
+      heldRun,
+      'the rolled-back run is not evidence',
+    )
+  })
+
+  it('refuses to run under a statement_timeout other than B, or outside READ COMMITTED (T24 c)', async () => {
+    const session = await connectAs(
+      siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL),
+    )
+    try {
+      for (const setting of ['0', '2s']) {
+        await session.query(`SET statement_timeout = '${setting}'`)
+        await expectCode(
+          observe(session),
+          '55000',
+          /statement_timeout .* must equal the run bound/,
+        )
+      }
+      await session.query(`RESET statement_timeout`)
+      await session.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+      await expectCode(observe(session), '55000', /only at READ COMMITTED/)
+      await session.query('ROLLBACK')
+    } finally {
+      await session.end()
+    }
+  })
+
+  it('records LATE PROVEN_AFTER_DEADLINE for a publication held past the deadline and committed after it (T1)', async () => {
+    const eventId = await makeEvent(`${FIXTURE.marginS + 3} seconds`)
+    const tipId = await makeDraft(eventId)
+    const deadline = await deadlineOf(eventId)
+    await observe(observer)
+    const held = await holdPublication(tipId)
+
+    await waitUntil(deadline, 1_000)
+    await observe(observer) // completes after D and does not see the record
+    await held.query('COMMIT') // the commit itself succeeds: recorded as a fact
+    await observe(observer)
+
+    const o = await observationOf(tipId)
+    assert.equal(o.verdict, 'LATE')
+    assert.equal(o.finding, 'PROVEN_AFTER_DEADLINE')
+    assert.ok((o.not_before as Date).getTime() >= deadline.getTime())
+  })
+
+  it('records LATE NOT_DETERMINED when the last run before the commit started before the deadline (T2)', async () => {
+    const eventId = await makeEvent(`${FIXTURE.marginS + 3} seconds`)
+    const tipId = await makeDraft(eventId)
+    const deadline = await deadlineOf(eventId)
+    await observe(observer)
+    const held = await holdPublication(tipId)
+
+    await waitUntil(deadline, -1_500)
+    await observe(observer)
+    await waitUntil(deadline, 300)
+    await held.query('COMMIT')
+    await observe(observer)
+
+    const o = await observationOf(tipId)
+    assert.equal(o.verdict, 'LATE')
+    assert.equal(o.finding, 'NOT_DETERMINED')
+  })
+
+  it('records OBSERVER_GAP, not lateness, when no completed run covers the commit (T3)', async () => {
+    const eventId = await makeEvent(`${FIXTURE.marginS + 3} seconds`)
+    const tipId = await makeDraft(eventId)
+    const deadline = await deadlineOf(eventId)
+    await observe(observer)
+    const held = await holdPublication(tipId)
+
+    await waitUntil(deadline, 1_500) // no run for longer than the gap tolerance
+    await held.query('COMMIT')
+    await observe(observer)
+
+    const o = await observationOf(tipId)
+    assert.equal(o.verdict, 'OBSERVER_GAP')
+    assert.equal(o.finding, null, 'a gap makes no claim about lateness')
+  })
+
+  it('writes a FIXTURE observation for a back-dated fixture publication (F2)', async () => {
+    const eventId = await makeEvent('2 days')
+    const tipId = await makeDraft(eventId)
+    const session = await connect()
+    await session.query('BEGIN')
+    await session.query(
+      `SELECT set_config('sazejchytre.fixture_publication', 'backdate', true)`,
+    )
+    await session.query(
+      `UPDATE "tips" SET status = 'PUBLISHED', published_at = clock_timestamp() - interval '1 hour' WHERE id = $1`,
+      [tipId],
+    )
+    await session.query('COMMIT')
+
+    const o = await observationOf(tipId)
+    assert.equal(o.basis, 'FIXTURE')
+    assert.equal(o.verdict, 'VALID')
+    assert.equal(o.observed_run_id, null)
   })
 })
