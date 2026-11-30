@@ -221,6 +221,7 @@ export const TIP_AUDIT_EVENT_TYPES = [
   'SETTLED',
   'VOIDED',
   'CANCELLED',
+  'CANCELLATION_REQUESTED',
   'CLOSING_ODDS_RECORDED',
   'EDIT_REJECTED',
 ] as const
@@ -263,10 +264,16 @@ export type CancelReason = (typeof CANCEL_REASONS)[number]
 /** Every closure reason, the options of the audit event's `reason`. */
 export const CLOSURE_REASONS = [...VOID_REASONS, ...CANCEL_REASONS] as const
 
-/** Audit event types that ARE the status change they record. */
+/**
+ * Audit event types written by an administrator about the end of a tip: a
+ * void, which is the status change, and a cancellation request, which the
+ * observer decides (D-025). `CANCELLED` itself is never written by anyone
+ * but the observer.
+ */
 export const CLOSURE_AUDIT_EVENT_TYPES: readonly TipAuditEventType[] = [
   'VOIDED',
   'CANCELLED',
+  'CANCELLATION_REQUESTED',
 ] as const
 
 /* -------------------------------------------------------------------------- */

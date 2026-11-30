@@ -14,11 +14,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { after, before, describe, it } from 'node:test'
 
 import pg from 'pg'
-import { getPayload, type Payload } from 'payload'
+import { createLocalReq, getPayload, type Payload } from 'payload'
 
 import config from '@/payload.config'
 import { env } from '@/lib/env'
 import { openDisposableDatabase } from '@/lib/testing/disposable-database'
+import { requestCancellation } from '@/lib/tips/immutability'
 import {
   connectAs,
   holdRecordTestLock,
@@ -488,5 +489,168 @@ describe('the observer function and publication verdicts', () => {
     assert.equal(o.basis, 'FIXTURE')
     assert.equal(o.verdict, 'VALID')
     assert.equal(o.observed_run_id, null)
+  })
+})
+
+/* ========================================================================== */
+/* Cancellation requests (14.6)                                               */
+/* ========================================================================== */
+
+const REQUEST_NOTE = 'Tip byl publikován omylem, ještě před zápasem.'
+
+const insertRequest = (client: pg.Client, tipId: number) =>
+  client.query(
+    `INSERT INTO "tip_audit_events" (tip_id, type, occurred_at, actor, reason, note)
+     VALUES ($1, 'CANCELLATION_REQUESTED', now(), 'x', 'PUBLISHED_IN_ERROR', $2) RETURNING id`,
+    [tipId, REQUEST_NOTE],
+  )
+
+const requestOf = (tipId: number) =>
+  one(
+    sql,
+    `SELECT o.decision, o.verdict, o.observed_at, o.deadline_at, a.id AS applied
+       FROM "record_observations" o
+       LEFT JOIN "cancellation_applications" a ON a.observation_id = o.id
+      WHERE o.subject_kind = 'CANCELLATION_REQUEST' AND o.tip_id = $1`,
+    [tipId],
+  )
+
+const statusOf = async (tipId: number) =>
+  (await one(sql, `SELECT status::text AS s FROM "tips" WHERE id = $1`, [tipId])).s
+
+const SETTLE_LEG = `UPDATE "tip_selections" SET outcome = 'WON', closing_odds = 1850, settled_at = now()
+                     WHERE tip_id = $1`
+const SETTLE_TIP = `UPDATE "tips" SET status = 'SETTLED', settled_at = now() WHERE id = $1`
+
+describe('a cancellation request is decided once, by the observer', () => {
+  it('accepts a request observed before the deadline and applies it; the application path is idempotent (T10, T11)', async () => {
+    const tipId = await makeDraft(await makeEvent('1 day'))
+    await observe(observer)
+    await sql.query(PUBLISH, [tipId])
+    await observe(observer)
+
+    const req = await createLocalReq({ user: administrator }, payload)
+    const first = await requestCancellation({
+      payload,
+      req,
+      tipId,
+      reason: 'PUBLISHED_IN_ERROR',
+      note: REQUEST_NOTE,
+    })
+    assert.equal(first.created, true)
+    const stored = await one(
+      sql,
+      `SELECT author_id, actor FROM "tip_audit_events" WHERE id = $1`,
+      [first.request.id],
+    )
+    assert.equal(Number(stored.author_id), administratorId, 'the session is the author')
+
+    const again = await requestCancellation({
+      payload,
+      req,
+      tipId,
+      reason: 'MATERIAL_INFORMATION_CHANGED',
+      note: 'Druhá žádost se nevytvoří.',
+    })
+    assert.equal(again.created, false)
+    assert.equal(again.request.id, first.request.id, 'the existing request is returned')
+    await expectCode(insertRequest(sql, tipId), '23000', /already has a cancellation request/)
+
+    assert.equal(await statusOf(tipId), 'PUBLISHED', 'a request leaves the tip published')
+    await expectCode(sql.query(SETTLE_LEG, [tipId]), '23000', /cannot be recorded before that/)
+
+    await observe(observer)
+    const decided = await requestOf(tipId)
+    assert.equal(decided.decision, 'ACCEPTED')
+    assert.ok(decided.applied, 'applied in the same run')
+    assert.ok((decided.observed_at as Date) < (decided.deadline_at as Date))
+    assert.equal(await statusOf(tipId), 'CANCELLED')
+
+    const closure = await one(
+      sql,
+      `SELECT actor, reason::text AS reason, note FROM "tip_audit_events"
+        WHERE tip_id = $1 AND type = 'CANCELLED'`,
+      [tipId],
+    )
+    assert.equal(closure.actor, 'db:sc_fixture_observer')
+    assert.equal(closure.reason, 'PUBLISHED_IN_ERROR')
+    assert.equal(closure.note, REQUEST_NOTE)
+
+    const count = await one(
+      sql,
+      `SELECT count(*)::int AS n FROM "tip_audit_events" WHERE tip_id = $1 AND type = 'CANCELLATION_REQUESTED'`,
+      [tipId],
+    )
+    assert.equal(count.n, 1, 'still one request')
+  })
+
+  it('decides a request against a publication observed in the same scan', async () => {
+    const tipId = await makeDraft(await makeEvent('1 day'))
+    await observe(observer)
+    await sql.query(PUBLISH, [tipId])
+    await insertRequest(sql, tipId)
+    await observe(observer)
+
+    assert.equal((await observationOf(tipId)).verdict, 'VALID')
+    assert.equal((await requestOf(tipId)).decision, 'ACCEPTED')
+    assert.equal(await statusOf(tipId), 'CANCELLED')
+  })
+
+  it('rejects a request held past the deadline, discloses it, and the tip settles normally (T10, T11)', async () => {
+    const eventId = await makeEvent(`${FIXTURE.marginS + 3} seconds`)
+    const tipId = await makeDraft(eventId)
+    const deadline = await deadlineOf(eventId)
+    await observe(observer)
+    await sql.query(PUBLISH, [tipId])
+    await observe(observer)
+    assert.equal((await observationOf(tipId)).verdict, 'VALID')
+
+    const held = await connect()
+    await held.query('SET statement_timeout = 0')
+    await held.query('SET idle_in_transaction_session_timeout = 0')
+    if (serverVersion >= 170000) await held.query('SET transaction_timeout = 0')
+    await held.query('BEGIN')
+    await insertRequest(held, tipId)
+    await waitUntil(deadline, 1_000)
+    await held.query('COMMIT')
+    await observe(observer)
+
+    const decided = await requestOf(tipId)
+    assert.equal(decided.decision, 'REJECTED')
+    assert.equal(decided.applied, null, 'nothing applied')
+    assert.equal(await statusOf(tipId), 'PUBLISHED')
+
+    await sql.query(SETTLE_LEG, [tipId])
+    await sql.query(SETTLE_TIP, [tipId])
+    assert.equal(await statusOf(tipId), 'SETTLED')
+    await expectCode(insertRequest(sql, tipId), '23000', /cannot take a cancellation request/)
+  })
+
+  it('defers the application under contention, never the decision; settlement waits for it (T12)', async () => {
+    const tipId = await makeDraft(await makeEvent('1 day'))
+    await observe(observer)
+    await sql.query(PUBLISH, [tipId])
+    await observe(observer)
+    await insertRequest(sql, tipId)
+
+    const locker = await connect()
+    await locker.query('BEGIN')
+    await locker.query(`SELECT 1 FROM "tips" WHERE id = $1 FOR NO KEY UPDATE`, [tipId])
+
+    const started = Date.now()
+    await observe(observer)
+    assert.ok(Date.now() - started < FIXTURE.boundS * 1_000, 'the scan never waits')
+
+    const decided = await requestOf(tipId)
+    assert.equal(decided.decision, 'ACCEPTED', 'decided regardless of the lock')
+    assert.equal(decided.applied, null, 'application deferred')
+    assert.equal(await statusOf(tipId), 'PUBLISHED')
+
+    await expectCode(locker.query(SETTLE_LEG, [tipId]), '23000', /cannot be recorded before that/)
+    await locker.query('ROLLBACK')
+
+    await observe(observer)
+    assert.ok((await requestOf(tipId)).applied, 'applied by the next run')
+    assert.equal(await statusOf(tipId), 'CANCELLED')
   })
 })

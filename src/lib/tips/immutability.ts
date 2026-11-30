@@ -40,8 +40,9 @@ import type {
   CollectionBeforeDeleteHook,
   CollectionBeforeValidateHook,
   Field,
+  PayloadHandler,
 } from 'payload'
-import { APIError } from 'payload'
+import { APIError, addDataAndFileToRequest } from 'payload'
 
 import { USERS_SLUG } from '../access.ts'
 import { isSameValue } from '../billing/append-only.ts'
@@ -268,11 +269,19 @@ export const enforceTipStatusTransition: CollectionBeforeValidateHook = ({
 
   // A void or a cancellation is a recorded act with a reason, never a
   // status edit.
-  if (to === 'VOIDED' || to === 'CANCELLED') {
+  if (to === 'VOIDED') {
     throw new APIError(
-      `Tip se neukončuje změnou stavu. ${to} se zapisuje jako nový záznam ` +
-        `v kolekci Záznamy o tipech s typem ${to}, důvodem a poznámkou; databáze ` +
+      'Tip se neukončuje změnou stavu. VOIDED se zapisuje jako nový záznam ' +
+        'v kolekci Záznamy o tipech s typem VOIDED, důvodem a poznámkou; databáze ' +
         'podmínky ověří a stav změní ve stejné transakci.',
+      403,
+    )
+  }
+
+  if (to === 'CANCELLED') {
+    throw new APIError(
+      'Tip se neukončuje změnou stavu. Zrušení se podává jako žádost (záznam typu ' +
+        'CANCELLATION_REQUESTED); rozhodne o ní a stav změní nezávislý pozorovatel databáze.',
       403,
     )
   }
@@ -331,7 +340,7 @@ export const sessionAdministrator = (
  * hook only refuses the obvious mistakes in Czech before they reach it.
  * Ordinary audit events pass through untouched.
  */
-export const prepareClosureEvent: CollectionBeforeValidateHook = ({
+export const prepareClosureEvent: CollectionBeforeValidateHook = async ({
   data,
   operation,
   req,
@@ -345,8 +354,16 @@ export const prepareClosureEvent: CollectionBeforeValidateHook = ({
     return data
   }
 
+  if (incoming.type === 'CANCELLED') {
+    throw new APIError(
+      'Zrušení se nezapisuje přímo. Podejte žádost o zrušení (CANCELLATION_REQUESTED); ' +
+        'rozhodne o ní nezávislý pozorovatel databáze.',
+      403,
+    )
+  }
+
   const allowed: readonly string[] =
-    incoming.type === 'CANCELLED' ? CANCEL_REASONS : VOID_REASONS
+    incoming.type === 'CANCELLATION_REQUESTED' ? CANCEL_REASONS : VOID_REASONS
 
   if (!allowed.includes(incoming.reason as VoidReason)) {
     throw new APIError(
@@ -373,6 +390,23 @@ export const prepareClosureEvent: CollectionBeforeValidateHook = ({
         'nikoli z odeslaných dat.',
       403,
     )
+  }
+
+  // One request per tip, ever; the database enforces it with a unique index.
+  if (incoming.type === 'CANCELLATION_REQUESTED') {
+    const tipId = Number(
+      typeof incoming.tip === 'object' && incoming.tip !== null
+        ? (incoming.tip as { id?: unknown }).id
+        : incoming.tip,
+    )
+
+    if (Number.isInteger(tipId) && (await findRequest({ payload: req.payload, req, tipId }))) {
+      throw new APIError(
+        'Tip už žádost o zrušení má. Každý tip přijme jedinou žádost, ' +
+          'a to ani po jejím zamítnutí se nepodává znovu.',
+        409,
+      )
+    }
   }
 
   return {
@@ -914,3 +948,112 @@ export const snapshotStateFields: Field[] = [
     admin: { readOnly: true, position: 'sidebar', description: snapshotNote },
   },
 ]
+
+/* -------------------------------------------------------------------------- */
+/* Cancellation requests (D-025)                                              */
+/* -------------------------------------------------------------------------- */
+
+type CancellationRequestArgs = {
+  payload: Parameters<CollectionBeforeValidateHook>[0]['req']['payload']
+  req: Parameters<CollectionBeforeValidateHook>[0]['req']
+  tipId: number
+  reason: string
+  note: string
+}
+
+const findRequest = async ({
+  payload,
+  req,
+  tipId,
+}: Pick<CancellationRequestArgs, 'payload' | 'req' | 'tipId'>) => {
+  const found = await payload.find({
+    collection: 'tip-audit-events',
+    where: {
+      and: [{ tip: { equals: tipId } }, { type: { equals: 'CANCELLATION_REQUESTED' } }],
+    },
+    limit: 1,
+    pagination: false,
+    overrideAccess: true,
+    depth: 0,
+    req,
+  })
+  return found.docs[0] ?? null
+}
+
+/**
+ * Ask for a tip to be cancelled. One request per tip, ever: a repeated call
+ * returns the request that exists and creates nothing. The observer decides
+ * it; the tip stays PUBLISHED until then. The author comes from `req`.
+ */
+export const requestCancellation = async (args: CancellationRequestArgs) => {
+  const existing = await findRequest(args)
+
+  if (existing) {
+    return { request: existing, created: false as const }
+  }
+
+  try {
+    const request = await args.payload.create({
+      collection: 'tip-audit-events',
+      data: {
+        tip: args.tipId,
+        type: 'CANCELLATION_REQUESTED',
+        reason: args.reason as never,
+        note: args.note,
+        actor: 'system',
+        occurredAt: new Date().toISOString(),
+      },
+      overrideAccess: true,
+      depth: 0,
+      req: args.req,
+    })
+    return { request, created: true as const }
+  } catch (error) {
+    // A concurrent first request won the unique index: return that one.
+    const raced = await findRequest(args)
+    if (raced) return { request: raced, created: false as const }
+    throw error
+  }
+}
+
+/**
+ * `POST /api/tip-audit-events/cancellation-requests` with `{ tip, reason,
+ * note }`: the application path for a cancellation request. Only a signed-in
+ * administrator; the author is the session's. A repeated call returns the
+ * existing request with status 200 and creates nothing.
+ */
+export const cancellationRequestEndpoint: PayloadHandler = async (req) => {
+  if (!sessionAdministrator(req)) {
+    return Response.json(
+      { errors: [{ message: 'Žádost o zrušení může podat jen přihlášený správce.' }] },
+      { status: 403 },
+    )
+  }
+
+  await addDataAndFileToRequest(req)
+  const data = (req.data ?? {}) as Record<string, unknown>
+  const tipId = Number(data.tip)
+
+  if (!Number.isInteger(tipId) || tipId <= 0) {
+    return Response.json(
+      { errors: [{ message: 'Chybí tip, kterého se žádost týká.' }] },
+      { status: 400 },
+    )
+  }
+
+  try {
+    const { request, created } = await requestCancellation({
+      payload: req.payload,
+      req,
+      tipId,
+      reason: typeof data.reason === 'string' ? data.reason : '',
+      note: typeof data.note === 'string' ? data.note : '',
+    })
+    return Response.json({ doc: request, created }, { status: created ? 201 : 200 })
+  } catch (error) {
+    if (error instanceof APIError) {
+      return Response.json({ errors: [{ message: error.message }] }, { status: error.status })
+    }
+    throw error
+  }
+}

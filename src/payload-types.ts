@@ -1227,6 +1227,7 @@ export interface TipAuditEvent {
     | 'SETTLED'
     | 'VOIDED'
     | 'CANCELLED'
+    | 'CANCELLATION_REQUESTED'
     | 'CLOSING_ODDS_RECORDED'
     | 'EDIT_REJECTED';
   /**
@@ -1266,13 +1267,13 @@ export interface TipAuditEvent {
     | boolean
     | null;
   /**
-   * Required for VOIDED and CANCELLED. A void reason is checked against the event status or the leg outcomes; a cancellation is allowed only before the earliest event starts.
+   * Required for VOIDED and CANCELLATION_REQUESTED. A void reason is checked against the event status or the leg outcomes. A cancellation request is decided by the database observer: accepted only when the publication is verified and the request was observed before the deadline.
    */
   reason?:
     | ('EVENT_POSTPONED' | 'EVENT_CANCELLED' | 'MARKET_VOIDED' | 'PUBLISHED_IN_ERROR' | 'MATERIAL_INFORMATION_CHANGED')
     | null;
   /**
-   * Human explanation. Required for VOIDED, at least 10 characters, and shown publicly with the record.
+   * Human explanation. Required for VOIDED and CANCELLATION_REQUESTED, at least 10 characters, and shown publicly with the record.
    */
   note?: string | null;
   /**

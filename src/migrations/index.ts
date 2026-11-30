@@ -22,6 +22,8 @@ import * as migration_20261130_110249_sc_023_cancellation from './20261130_11024
 import * as migration_20261130_112658_sc_023_constraints_and_grants from './20261130_112658_sc_023_constraints_and_grants';
 import * as migration_20261130_214348_sc_023_observer_evidence from './20261130_214348_sc_023_observer_evidence';
 import * as migration_20261130_215640_sc_023_observer_function from './20261130_215640_sc_023_observer_function';
+import * as migration_20261130_220542_sc_023_cancellation_request_type from './20261130_220542_sc_023_cancellation_request_type';
+import * as migration_20261130_221500_sc_023_cancellation_request from './20261130_221500_sc_023_cancellation_request';
 
 export const migrations = [
   {
@@ -143,5 +145,15 @@ export const migrations = [
     up: migration_20261130_215640_sc_023_observer_function.up,
     down: migration_20261130_215640_sc_023_observer_function.down,
     name: '20261130_215640_sc_023_observer_function',
+  },
+  {
+    up: migration_20261130_220542_sc_023_cancellation_request_type.up,
+    down: migration_20261130_220542_sc_023_cancellation_request_type.down,
+    name: '20261130_220542_sc_023_cancellation_request_type',
+  },
+  {
+    up: migration_20261130_221500_sc_023_cancellation_request.up,
+    down: migration_20261130_221500_sc_023_cancellation_request.down,
+    name: '20261130_221500_sc_023_cancellation_request',
   },
 ];

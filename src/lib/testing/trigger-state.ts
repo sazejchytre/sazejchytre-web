@@ -28,7 +28,8 @@ export async function readProtectedTriggers(client: pg.Client) {
     'tips_insert_as_draft',
     'tips_closure_requires_record',
     'tips_publication_deadline_at_commit',
-    'tips_cancellation_deadline_at_commit',
+    'tips_settlement_awaits_cancellation',
+    'tip_selections_settlement_awaits_cancellation',
     'sporting_events_observe_start',
     'tip_corrections_refuse_cancelled',
     // Observer evidence (D-025).

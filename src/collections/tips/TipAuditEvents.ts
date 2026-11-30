@@ -9,6 +9,7 @@ import {
 } from '@/lib/tips/constants'
 import {
   attributeAuditEvent,
+  cancellationRequestEndpoint,
   prepareClosureEvent,
 } from '@/lib/tips/immutability'
 
@@ -69,6 +70,14 @@ export const TipAuditEvents: CollectionConfig = {
     delete: denyAll,
     admin: canAccessAdminPanel,
   },
+  // The cancellation request path (D-025): idempotent, session-attributed.
+  endpoints: [
+    {
+      path: '/cancellation-requests',
+      method: 'post',
+      handler: cancellationRequestEndpoint,
+    },
+  ],
   indexes: [
     { fields: ['tip', 'occurredAt'], unique: false },
     { fields: ['type', 'occurredAt'], unique: false },
@@ -136,7 +145,7 @@ export const TipAuditEvents: CollectionConfig = {
       options: toOptions(CLOSURE_REASONS),
       admin: {
         description:
-          'Required for VOIDED and CANCELLED. A void reason is checked against the event status or the leg outcomes; a cancellation is allowed only before the earliest event starts.',
+          'Required for VOIDED and CANCELLATION_REQUESTED. A void reason is checked against the event status or the leg outcomes. A cancellation request is decided by the database observer: accepted only when the publication is verified and the request was observed before the deadline.',
       },
     },
     {
@@ -144,7 +153,7 @@ export const TipAuditEvents: CollectionConfig = {
       type: 'textarea',
       admin: {
         description:
-          'Human explanation. Required for VOIDED, at least 10 characters, and shown publicly with the record.',
+          'Human explanation. Required for VOIDED and CANCELLATION_REQUESTED, at least 10 characters, and shown publicly with the record.',
       },
     },
     {

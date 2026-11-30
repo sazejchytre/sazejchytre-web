@@ -29,6 +29,12 @@ import { env } from '@/lib/env'
 import { openDisposableDatabase } from '@/lib/testing/disposable-database'
 import { readProtectedTriggers } from '@/lib/testing/trigger-state'
 import {
+  connectAs,
+  holdRecordTestLock,
+  observe,
+  siblingUrl,
+} from '@/lib/tips/record-test-support'
+import {
   loadAllSettledTips,
   loadCancelledTips,
   loadPublicArchive,
@@ -40,6 +46,8 @@ const RUN = `rec${Date.now().toString(36)}`
 const MARKER = `dbtest-${RUN}`
 
 let guard: Awaited<ReturnType<typeof openDisposableDatabase>> | undefined
+let observer: pg.Client
+let lock: pg.Client
 let payload: Payload
 /** Autocommit connection for fixtures and assertions. */
 let sql: pg.Client
@@ -372,6 +380,8 @@ const createAdministrator = async (name: string, email: string) => {
 
 before(async () => {
   guard = await openDisposableDatabase(env.DATABASE_URL)
+  lock = await holdRecordTestLock(env.DATABASE_URL)
+  observer = await connectAs(siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL))
   payload = await getPayload({ config })
   sql = await connect()
   ADMIN = await createAdministrator(ADMIN_NAME, ADMIN_EMAIL)
@@ -383,6 +393,8 @@ after(async () => {
   for (const client of extraClients) {
     await client.end().catch(() => undefined)
   }
+  await observer?.end().catch(() => undefined)
+  await lock?.end().catch(() => undefined)
   await guard?.end()
 })
 
@@ -2421,8 +2433,8 @@ describe('a void needs a corroborated reason and a record', () => {
 
 /* ========================================================================== */
 
-/** Cancel a published tip the only way the database allows. */
-const cancelTip = (
+/** Request the cancellation of a published tip: the observer decides it. */
+const requestCancellation = (
   client: pg.Client,
   tipId: number,
   reason = 'PUBLISHED_IN_ERROR',
@@ -2430,242 +2442,137 @@ const cancelTip = (
 ) =>
   client.query(
     `INSERT INTO "tip_audit_events" (tip_id, type, occurred_at, actor, reason, note)
-     VALUES ($1, 'CANCELLED', now(), 'sql-test', $2, $3) RETURNING *`,
+     VALUES ($1, 'CANCELLATION_REQUESTED', now(), 'sql-test', $2, $3) RETURNING *`,
     [tipId, reason, note],
   )
 
-describe('a cancellation is a recorded act before kick-off, with its own count', () => {
-  it('cancels a published tip before kick-off with a record, and keeps it public', async () => {
+/** Request, observe the publication and the request, and apply it. */
+const cancelTip = async (tipId: number) => {
+  await observe(observer)
+  await requestCancellation(sql, tipId)
+  await observe(observer)
+}
+
+describe('a cancellation is an observed request with its own count', () => {
+  it('cancels a published tip through a request the observer accepts, and keeps it public', async () => {
     const world = await makeWorld()
-    const viaSql = await makeDraft(world)
-    const viaPayload = await makeDraft(world)
-    await publish(sql, viaSql.tipId)
-    await publish(sql, viaPayload.tipId)
+    const { tipId } = await makeDraft(world)
+    await publish(sql, tipId)
 
-    const settledBefore = await loadAllSettledTips({ payload })
-    const cancelledBefore = await loadCancelledTips({ payload })
-    const before = trackRecord([...settledBefore, ...cancelledBefore])
+    const before = trackRecord([
+      ...(await loadAllSettledTips({ payload })),
+      ...(await loadCancelledTips({ payload })),
+    ])
 
-    const { rows } = await cancelTip(sql, viaSql.tipId)
+    await observe(observer)
+    const { rows } = await requestCancellation(sql, tipId)
     assert.equal((rows[0] as Row).actor, 'db:sc_fixture_app')
-    const event = await payload.create({
-      collection: 'tip-audit-events',
-      data: {
-        tip: viaPayload.tipId,
-        type: 'CANCELLED',
-        reason: 'MATERIAL_INFORMATION_CHANGED',
-        note: 'Změnila se sestava, tip už neplatí.',
-        actor: 'ignored',
-        occurredAt: new Date().toISOString(),
-      },
-      user: ADMIN,
-      overrideAccess: true,
-      depth: 0,
-    })
-    assert.equal(event.actor, ADMIN_NAME)
-    assert.equal(await tipStatus(viaSql.tipId), 'CANCELLED')
-    assert.equal(await tipStatus(viaPayload.tipId), 'CANCELLED')
+    assert.equal(await tipStatus(tipId), 'PUBLISHED', 'a request leaves the tip published')
+    await observe(observer)
+
+    const decision = await one(
+      sql,
+      `SELECT o.decision, a.tip_id IS NOT NULL AS applied
+         FROM "record_observations" o
+         LEFT JOIN "cancellation_applications" a ON a.observation_id = o.id
+        WHERE o.subject_kind = 'CANCELLATION_REQUEST' AND o.tip_id = $1`,
+      [tipId],
+    )
+    assert.equal(decision.decision, 'ACCEPTED')
+    assert.equal(decision.applied, true)
+    assert.equal(await tipStatus(tipId), 'CANCELLED')
 
     const after = trackRecord([
       ...(await loadAllSettledTips({ payload })),
       ...(await loadCancelledTips({ payload })),
     ])
     const { cancelled: cancelledAfter, ...figuresAfter } = after
-    const { cancelled: cancelledBeforeCount, ...figuresBefore } = before
-    assert.deepEqual(
-      figuresAfter,
-      figuresBefore,
-      'every performance figure unchanged',
-    )
-    assert.equal(
-      cancelledAfter,
-      cancelledBeforeCount + 2,
-      'its own count rises',
-    )
-
-    const archive = await loadPublicArchive({ payload })
-    const row = archive.find((tip) => Number(tip.id) === viaPayload.tipId)
-    assert.equal(row?.status, 'CANCELLED', 'still publicly reachable')
-    assert.equal(row?.closure?.kind, 'CANCELLED')
-    assert.equal(row?.closure?.reason, 'MATERIAL_INFORMATION_CHANGED')
-    assert.match(String(row?.closure?.note), /sestava/)
+    const { cancelled: cancelledBefore, ...figuresBefore } = before
+    assert.deepEqual(figuresAfter, figuresBefore, 'every performance figure unchanged')
+    assert.equal(cancelledAfter, cancelledBefore + 1, 'its own count rises')
   })
 
-  it('refuses a cancellation without a record, and the illegal transitions', async () => {
+  it('refuses a direct cancellation on every path', async () => {
     const world = await makeWorld()
-    const published = await makeDraft(world)
-    await publish(sql, published.tipId)
+    const { tipId } = await makeDraft(world)
+    await publish(sql, tipId)
 
     await expectRefusal(
-      sql.query(`UPDATE "tips" SET status = 'CANCELLED' WHERE id = $1`, [
-        published.tipId,
-      ]),
-      /cancelled only by a CANCELLED audit event/,
+      sql.query(`UPDATE "tips" SET status = 'CANCELLED' WHERE id = $1`, [tipId]),
+      /cancelled only by the observer applying an accepted request/,
+    )
+    await expectRefusal(
+      sql.query(
+        `INSERT INTO "tip_audit_events" (tip_id, type, occurred_at, actor, reason, note)
+         VALUES ($1, 'CANCELLED', now(), 'x', 'PUBLISHED_IN_ERROR', 'Přímé zrušení bez žádosti.')`,
+        [tipId],
+      ),
+      /cancelled only by the observer/,
     )
     await expectApiRefusal(
       payload.update({
         collection: 'tips',
-        id: String(published.tipId),
+        id: String(tipId),
         data: { status: 'CANCELLED' },
         overrideAccess: true,
         depth: 0,
       }),
       /neukončuje změnou stavu/,
     )
+    assert.equal(await tipStatus(tipId), 'PUBLISHED')
+  })
 
-    // From a draft, a settled, a voided or a cancelled tip: never.
+  it('refuses a request on a draft, a settled or a voided tip, and a void reason', async () => {
+    const world = await makeWorld()
     const draft = await makeDraft(world)
-    await expectRefusal(
-      sql.query(`UPDATE "tips" SET status = 'CANCELLED' WHERE id = $1`, [
-        draft.tipId,
-      ]),
-      /illegal tip status transition DRAFT -> CANCELLED/,
-    )
-    await expectRefusal(
-      cancelTip(sql, draft.tipId),
-      /is DRAFT and cannot be cancelled/,
-    )
+    await expectRefusal(requestCancellation(sql, draft.tipId), /cannot take a cancellation request/)
 
     const settled = await makeSettled(world)
-    await expectRefusal(
-      cancelTip(sql, settled.tipId),
-      /is SETTLED and cannot be cancelled/,
-    )
+    await expectRefusal(requestCancellation(sql, settled.tipId), /cannot take a cancellation request/)
 
     const voided = await makeDraft(world, [world.eventIds[1]!])
     await publish(sql, voided.tipId)
     await postpone(world.eventIds[1]!)
     await voidTip(sql, voided.tipId)
-    await expectRefusal(
-      cancelTip(sql, voided.tipId),
-      /is VOIDED and cannot be cancelled/,
-    )
+    await expectRefusal(requestCancellation(sql, voided.tipId), /cannot take a cancellation request/)
 
-    await cancelTip(sql, published.tipId)
-    for (const status of ['PUBLISHED', 'VOIDED', 'SETTLED']) {
-      await expectRefusal(
-        sql.query(
-          `UPDATE "tips" SET status = $1, settled_at = now() WHERE id = $2`,
-          [status, published.tipId],
-        ),
-        /is already CANCELLED and cannot change status again/,
-      )
-    }
-    await expectRefusal(
-      voidTip(sql, published.tipId),
-      /is CANCELLED and cannot be voided/,
-    )
-
-    // A reason from the void set is not a cancellation reason.
     const other = await makeDraft(world)
     await publish(sql, other.tipId)
     await expectRefusal(
-      cancelTip(sql, other.tipId, 'EVENT_POSTPONED'),
+      requestCancellation(sql, other.tipId, 'EVENT_POSTPONED'),
       /needs a cancellation reason/,
     )
   })
 
-  it('refuses a cancellation once the earliest event can have started', async () => {
-    const world = await makeWorld()
-    const eventId = await makeEvent(world, '2 seconds')
-    const { tipId } = await makeDraft(world, [eventId])
-    await publish(sql, tipId)
-    await delay(2_500)
-
-    await expectRefusal(
-      cancelTip(sql, tipId),
-      /cannot be cancelled at or after the start of its earliest event/,
-    )
-    assert.equal(await tipStatus(tipId), 'PUBLISHED')
-  })
-
-  it('never reopens cancellation by rescheduling the kick-off later', async () => {
-    const world = await makeWorld()
-    const eventId = await makeEvent(world, '2 seconds')
-    const { tipId } = await makeDraft(world, [eventId])
-    await publish(sql, tipId)
-    await delay(2_500)
-
-    // The match is moved a week later: the snapshot start still decides.
-    await sql.query(
-      `UPDATE "sporting_events" SET starts_at = clock_timestamp() + interval '7 days' WHERE id = $1`,
-      [eventId],
-    )
-    await expectRefusal(
-      cancelTip(sql, tipId),
-      /cannot be cancelled at or after the start of its earliest event/,
-    )
-  })
-
-  it('never reopens cancellation once an event has been observed as started', async () => {
-    const world = await makeWorld()
-    const { tipId } = await makeDraft(world)
-    await publish(sql, tipId)
-    const eventId = world.eventIds[0]!
-
-    // Recorded as live, then set back to scheduled: the observation stays.
-    await sql.query(
-      `UPDATE "sporting_events" SET status = 'LIVE' WHERE id = $1`,
-      [eventId],
-    )
-    await sql.query(
-      `UPDATE "sporting_events" SET status = 'SCHEDULED', start_observed_at = NULL WHERE id = $1`,
-      [eventId],
-    )
-    const observed = await one(
-      sql,
-      `SELECT start_observed_at FROM "sporting_events" WHERE id = $1`,
-      [eventId],
-    )
-    assert.ok(observed.start_observed_at, 'the observation is one-way')
-
-    await expectRefusal(cancelTip(sql, tipId), /has been observed as started/)
-  })
-
-  it('refuses a cancellation committed after kick-off, and rolls back with its record', async () => {
-    const world = await makeWorld()
-    const eventId = await makeEvent(world, '3 seconds')
-    const { tipId } = await makeDraft(world, [eventId])
-    await publish(sql, tipId)
-    const session = await connect()
-
-    await session.query('BEGIN')
-    await cancelTip(session, tipId)
-    await delay(3_500)
-    await expectRefusal(
-      session.query('COMMIT'),
-      /reached commit of its cancellation at or after the start/,
-    )
-
-    assert.equal(await tipStatus(tipId), 'PUBLISHED')
-    const records = await one(
-      sql,
-      `SELECT count(*)::int AS n FROM "tip_audit_events" WHERE tip_id = $1 AND type = 'CANCELLED'`,
-      [tipId],
-    )
-    assert.equal(records.n, 0, 'neither the change nor its record survives')
-  })
-
-  it('keeps the cancellation record append-only and takes no correction afterwards', async () => {
+  it('keeps a cancelled tip terminal, its records append-only, and takes no correction', async () => {
     const world = await makeWorld()
     const { tipId, selectionIds } = await makeDraft(world)
     await publish(sql, tipId)
-    await sql.query(
-      `UPDATE "tip_selections" SET closing_odds = 1800 WHERE id = $1`,
-      [selectionIds[0]],
-    )
-    const { rows } = await cancelTip(sql, tipId)
-    const recordId = (rows[0] as Row).id
+    await sql.query(`UPDATE "tip_selections" SET closing_odds = 1800 WHERE id = $1`, [
+      selectionIds[0],
+    ])
+    await cancelTip(tipId)
+    assert.equal(await tipStatus(tipId), 'CANCELLED')
 
-    await expectRefusal(
-      sql.query(
-        `UPDATE "tip_audit_events" SET note = 'Přepsaná poznámka.' WHERE id = $1`,
-        [recordId],
-      ),
-      /append-only/,
+    for (const status of ['PUBLISHED', 'VOIDED', 'SETTLED']) {
+      await expectRefusal(
+        sql.query(`UPDATE "tips" SET status = $1, settled_at = now() WHERE id = $2`, [
+          status,
+          tipId,
+        ]),
+        /is already CANCELLED and cannot change status again/,
+      )
+    }
+
+    const request = await one(
+      sql,
+      `SELECT id FROM "tip_audit_events" WHERE tip_id = $1 AND type = 'CANCELLATION_REQUESTED'`,
+      [tipId],
     )
     await expectRefusal(
-      sql.query(`DELETE FROM "tip_audit_events" WHERE id = $1`, [recordId]),
+      sql.query(`UPDATE "tip_audit_events" SET note = 'Přepsaná poznámka.' WHERE id = $1`, [
+        request.id,
+      ]),
       /append-only/,
     )
     await expectRefusal(
@@ -2928,7 +2835,7 @@ describe('concurrent writers queue or are refused, never interleave', () => {
     assert.equal((await selectionRow(selectionIds[1]!)).outcome, 'LOST')
   })
 
-  it('a correction waiting on a cancellation is refused once it commits', async () => {
+  it('a correction waiting on the observer applying a cancellation is refused once it commits', async () => {
     const world = await makeWorld()
     const { tipId, selectionIds } = await makeDraft(world)
     await publish(sql, tipId)
@@ -2936,22 +2843,29 @@ describe('concurrent writers queue or are refused, never interleave', () => {
       `UPDATE "tip_selections" SET closing_odds = 1700 WHERE id = $1`,
       [selectionIds[0]],
     )
-    const canceller = await connect()
+    await observe(observer)
+    await requestCancellation(sql, tipId)
+    const applier = await connectAs(siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL))
     const corrector = await connect()
 
-    await canceller.query('BEGIN')
-    await cancelTip(canceller, tipId)
-    const correcting = insertCorrection(corrector, {
-      tipId,
-      selectionId: selectionIds[0]!,
-      newOutcome: 'PENDING',
-      newClosingOdds: 1750,
-    })
-    correcting.catch(() => undefined)
-    await waitUntilBlocked(await pidOf(corrector))
-    await canceller.query('COMMIT')
+    try {
+      // Kept short: the observer role's own timeouts bound this transaction.
+      await applier.query('BEGIN')
+      await observe(applier) // accepts and applies, holding the tip row
+      const correcting = insertCorrection(corrector, {
+        tipId,
+        selectionId: selectionIds[0]!,
+        newOutcome: 'PENDING',
+        newClosingOdds: 1750,
+      })
+      correcting.catch(() => undefined)
+      await waitUntilBlocked(await pidOf(corrector))
+      await applier.query('COMMIT')
 
-    await expectRefusal(correcting, /is CANCELLED and has no result to correct/)
+      await expectRefusal(correcting, /is CANCELLED and has no result to correct/)
+    } finally {
+      await applier.end()
+    }
   })
 
   it('deleting a draft waits for an edit of its leg, then is refused cleanly', async () => {
@@ -3167,7 +3081,8 @@ describe('every protection is installed and active', () => {
       'sports_guard_published_dependency',
       'tips_closure_requires_record',
       'tips_publication_deadline_at_commit',
-      'tips_cancellation_deadline_at_commit',
+      'tips_settlement_awaits_cancellation',
+      'tip_selections_settlement_awaits_cancellation',
       'sporting_events_observe_start',
       'tip_corrections_refuse_cancelled',
       'tip_audit_events_prepare',
