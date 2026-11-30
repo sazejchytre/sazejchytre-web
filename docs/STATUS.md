@@ -7,8 +7,8 @@ The state of each individual task lives in GitHub Issues
 primary source. Details of unfixed security findings are never written here
 (see `docs/SECURITY.md`, "Disclosure").
 
-Last updated: 2026-11-30 (morning, after the owner approved D-005) by the project-management agent (Claude).
-Integration branch: `rebuild/v2` @ `cd904b4`. Baseline commit: `main` @ `466c542` (2026-11-06, "perf(fonts): outlined marks,
+Last updated: 2026-11-30 (late morning, after the owner approved D-018 to D-022) by the project-management agent (Claude).
+Integration branch: `rebuild/v2` @ `bd448b5`. Baseline commit: `main` @ `466c542` (2026-11-06, "perf(fonts): outlined marks,
 variable Inter, and a smaller preload set").
 
 Every result below was produced by running the command on 2026-11-27 in a
@@ -52,32 +52,34 @@ in a browser, with the reload, the database row and the formatting verified,
 and the database suite passed 121 of 121. Every SC-003 acceptance criterion is
 met.
 
-## Sprint 2 status, 2026-11-30 (morning)
+## Sprint 2 status, 2026-11-30 (late morning)
 
 State taken from GitHub on 2026-11-30 morning. Task state itself stays in the
 issues. Every PR below is green in GitHub Actions; the Vercel status on each
 is the old preview deployment and does not belong to repository CI.
 
-| Package      | State                                                                                                                                                                                                                                                                                                                                                             |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SC-022 (#27) | **Partly complete.** PR #32 merged as `d356c72`. Issue stays open until SC-024 (#29) verifies its fixture-exclusion criterion (D-016).                                                                                                                                                                                                                            |
-| SC-017 (#22) | PR #20 head is `a4aece9`. Two reviews on 2026-11-29 ended in **changes requested**, both against `52f97db`, not against the current head. The author has pushed since, so **no reviewer has seen `a4aece9`**. Not approved. Details of the findings stay with the owner. Staging and production verification are open.                                            |
-| SC-019 (#24) | PR #33 head is `32a8298`. The review on 2026-11-29 at 19:28 UTC ended in **changes requested** against `e9638d8`, not against the current head. The author has pushed since, so **no reviewer has seen `32a8298`**. Not approved. This also settles the earlier ambiguity about the interrupted session.                                                          |
-| SC-023 (#28) | PR #35 at `50f1bdd` (Claude Code), CI green, database suite 158 of 158 reported by the author. A **private orchestrator review has already raised blocking findings**; they stay with the owner and are not written here. **No formal GitHub review has been submitted.** Not approved. Design points are proposed as D-018 to D-021 and are not approved either. |
-| SC-005 (#5)  | **D-005 approved by the owner on 2026-11-30**: the published V3 artifact is the binding visual direction and the overnight prototype is rejected as a reference. PR #21 is open with two superseded proposals and is reworked to reproduce the artifact. The detailed handoff is private and stays out of this repository.                                        |
-| SC-018 (#23) | not started. Must follow the merge of PR #20 (shared `src/lib/env.ts`).                                                                                                                                                                                                                                                                                           |
-| SC-024 (#29) | not started. Starts after PR #35 is merged. Carries the fixture-exclusion criterion.                                                                                                                                                                                                                                                                              |
-| SC-026 (#31) | not started. Waits on PR #20, SC-018 and PR #33.                                                                                                                                                                                                                                                                                                                  |
-| SC-006 (#6)  | not started. Holds every homepage change beyond the SC-005 preview route. Depends on SC-005.                                                                                                                                                                                                                                                                      |
+| Package      | State                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SC-022 (#27) | **Partly complete.** PR #32 merged as `d356c72`. Issue stays open until SC-024 (#29) verifies its fixture-exclusion criterion (D-016).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| SC-017 (#22) | PR #20 head is `a4aece9`. **Incomplete verification, not approved.** The review that ran against the corrected head was interrupted before it finished and has no verdict. What it did report: the production build succeeded, the database suite passed 128 of 128, 224 active triggers were verified, the dependency audit passed, the two historical verification blockers no longer reproduce against the corrected command-line tool, and the integration trial succeeded. Runtime verification and the final verdict are missing, so the PR is not approved and does not merge. Staging and production verification are open.                                                                                                                      |
+| SC-019 (#24) | PR #33 head is `32a8298`. The review on 2026-11-29 at 19:28 UTC ended in **changes requested** against `e9638d8`, not against the current head. The author has pushed since, so **no reviewer has seen `32a8298`**. Not approved. This also settles the earlier ambiguity about the interrupted session.                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| SC-023 (#28) | PR #35 at `50f1bdd` has **blocking findings** from a private review; they stay with the owner. The owner approved **D-018** (conditional), **D-019** (immutable publication snapshots, replacing the blanket locking the PR implements today, with four named file exceptions), **D-020** (diagnostics with a required read-only command), **D-021**, and **D-022 with amendments** including the void discipline, the commit-delay defence, the three-role database model (approved) and the fixture resolution. The diagnostic-script ownership exception is approved. Extra acceptance tests: configurable timeouts, deadline enforcement, complete rollback chain. The work stays in PR #35, split into reviewable commits rather than separate PRs. |
+| SC-005 (#5)  | D-005 approved on 2026-11-30. PR #36 merged as `bd448b5`. Implementation is running in its own worktree against the approved artifact. The detailed handoff is private and stays out of this repository.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| SC-018 (#23) | not started. Must follow the merge of PR #20 (shared `src/lib/env.ts`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| SC-024 (#29) | not started. Starts after PR #35 is merged. Carries the fixture-exclusion criterion.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| SC-026 (#31) | not started. Waits on PR #20, SC-018 and PR #33.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| SC-006 (#6)  | not started. Holds every homepage change beyond the SC-005 preview route. Depends on SC-005.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
-**No security PR is currently approved for merge.** PR #20, PR #33 and PR #35
-each have open findings or a head no reviewer has seen, so none of them is
-ready for the owner.
+**No security PR is currently approved for merge.** PR #20 has incomplete
+verification, PR #33 has a head no reviewer has seen, and PR #35 has open
+blocking findings. None of them is ready for the owner, and with Codex
+unavailable until 2026-12-04 none of them can be finished by its usual
+reviewer either.
 
 The public launch target of 2026-11-30 is today and is **not met**. The site
 stays private under D-012. Open blockers: corrections and reviews on PR #20
-and PR #33, the first review of PR #35, owner decisions D-018 to D-021,
-SC-018, SC-024, SC-026, SC-015 (operator details, which also unblock the
+and PR #33, the corrections and first review of PR #35 (Codex
+back on 2026-12-04 19:53 or a human reviewer named by the owner), SC-018, SC-024, SC-026, SC-015 (operator details, which also unblock the
 footer), SC-009 and SC-016.
 
 Agents:
@@ -91,17 +93,27 @@ Agents:
 
 ### Review queue and order of work
 
-Codex is the only independent reviewer, and Claude Code authored PRs #20, #33
-and #35, so every one of them waits on Codex. The queue is ordered by what
-each merge unlocks and by how little each review costs.
+**Codex has exhausted its usage limit until 2026-12-04 19:53.** The owner
+accepted **D-023**, the temporary substitute reviewer. A substitute review is
+preparatory for the security packages and never authorizes their merge, so
+SC-017, SC-018, SC-019, SC-023 and SC-026 wait for Codex or for a human
+reviewer the owner names. **No security verification is waived because
+Codex is away.**
+
+Claude Code authored PRs #20, #33 and #35, so none of them can be reviewed by
+its author. The queue below is the order for when a reviewer is available
+again; until then it is the order of preparation.
 
 1. **PR #20, review of the unreviewed delta** `52f97db..a4aece9`, with every
    open finding from the two 2026-11-29 rounds checked against it. Smallest
    review. Its merge unlocks SC-018, and through it SC-026.
-2. **PR #35 (SC-023), formal review.** The largest: migrations, triggers and
-   the concurrency tests. The private orchestrator findings go to the reviewer
-   as the starting point rather than being rediscovered. Its merge unlocks
-   SC-024, the other launch chain, and needs D-018 to D-021 decided first.
+2. **PR #35 (SC-023), formal review, after the corrections land.** The
+   largest: migrations, triggers and the concurrency tests. The private
+   findings go to the reviewer as the starting point rather than being
+   rediscovered. Reviewing it before the corrections would waste the budget,
+   because the author is changing the same files now. Its merge unlocks
+   SC-024, the other launch chain. D-019 and D-022 have to be settled first,
+   since both change what the code must do.
 3. **PR #33, review of the unreviewed delta** `e9638d8..32a8298`, against the
    findings of the 2026-11-29 round. SC-026 does not start before SC-018 is
    done, so this can wait without delaying it.
