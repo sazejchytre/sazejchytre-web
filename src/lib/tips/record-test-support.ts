@@ -59,11 +59,16 @@ export const connectAs = async (url: string): Promise<pg.Client> => {
   return client
 }
 
-/** Take the shared lock; the returned client holds it until it ends. */
+/**
+ * Take the shared lock; the returned client holds it until it ends. The
+ * wait can be as long as another file's whole run, so this one session
+ * lifts the runtime role's statement timeout before it waits.
+ */
 export const holdRecordTestLock = async (
   runtimeUrl: string,
 ): Promise<pg.Client> => {
   const client = await connectAs(runtimeUrl)
+  await client.query('SET statement_timeout = 0')
   await client.query('SELECT pg_advisory_lock($1)', [RECORD_TEST_LOCK])
   return client
 }

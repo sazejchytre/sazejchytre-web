@@ -20,6 +20,7 @@ import config from '@/payload.config'
 import { env } from '@/lib/env'
 import { openDisposableDatabase } from '@/lib/testing/disposable-database'
 import { requestCancellation } from '@/lib/tips/immutability'
+import { trackRecord } from '@/lib/tips/settlement'
 import {
   RecordMaintenanceError,
   loadAllSettledTips,
@@ -478,6 +479,12 @@ describe('the observer function and publication verdicts', () => {
     assert.ok(!projection.includes(body), 'no analysis body')
     assert.ok(!projection.includes(await slugOf(tipId)), 'no slug of a non-valid record')
     assert.ok((await loadRecordCounts({ payload })).late >= 1)
+
+    // T15: a non-valid record moves no figure, even once it settles as a win.
+    const figures = trackRecord(await loadAllSettledTips({ payload }))
+    await sql.query(SETTLE_LEG, [tipId])
+    await sql.query(SETTLE_TIP, [tipId])
+    assert.deepEqual(trackRecord(await loadAllSettledTips({ payload })), figures)
   })
 
   it('records LATE NOT_DETERMINED when the last run before the commit started before the deadline (T2)', async () => {

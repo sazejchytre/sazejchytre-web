@@ -279,10 +279,11 @@ describe('observer health', () => {
     )
     const locker = new pg.Client({ connectionString: env.DATABASE_URL })
     await locker.connect()
+    await locker.query('BEGIN')
+    await locker.query(`SELECT 1 FROM "tips" WHERE id = $1 FOR NO KEY UPDATE`, [tip])
+    // Only now the runs: the first one must already find the tip locked.
     const beat = startHeartbeat(observer!, 500)
     try {
-      await locker.query('BEGIN')
-      await locker.query(`SELECT 1 FROM "tips" WHERE id = $1 FOR NO KEY UPDATE`, [tip])
       await delay(5_000)
       const backlog = await health(owner)
       assert.equal(backlog.exit, 12, JSON.stringify(backlog.findings))
