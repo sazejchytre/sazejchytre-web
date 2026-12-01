@@ -555,31 +555,37 @@ docker run --rm --network host --memory 256m \
 docker stats --no-stream sazejchytre-staging-app-1
 ```
 
-### VPS, as reported by the owner (planning only)
+### VPS baseline, verified by the owner on the server
 
-Before the upgrade (2026-12-01): 2 vCPU, 3.8 GiB RAM with 2.5 GiB used and
-1.3 GiB available, swap partly in use, 40 GB disk with 16 GB available, the
-existing container workloads using ≈ 0.7 GiB, about 11 GB of image storage,
-no OOM event in seven days.
+**Current baseline (after the upgrade and reboot, verified at OS level on
+2026-12-01 11:31 CET):** 2 vCPU, 7.8 GiB usable RAM with 2.0 GiB used and
+**5.7 GiB available**, 2.2 GiB swap unused, 59 GiB filesystem with 22 GiB used
+and **35 GiB available**, Debian 13. The existing container workloads use
+≈ 0.85 GiB and are healthy, and there are no failed system units.
 
-The provider has confirmed an upgrade to **8 GB RAM and 60 GB disk, 2 vCPU**.
-**Not verified at operating-system level yet.** The planning assumption
-until it is: about 5.3 GiB available RAM (8 GB minus today's 2.5 GiB used)
-and about 36 GB free disk (16 GB plus the added 20 GB, if the filesystem has
-been grown, which also needs checking).
+Before the upgrade (for reference): 3.8 GiB RAM with 1.3 GiB available,
+swap partly in use, 40 GB disk with 16 GB available.
+
+These are the server **without** sazejchytre.cz. Its own consumption there
+is not measured until the first staging deploy.
 
 ### Headroom against the configured limits
 
 Limits: production 768 MiB, staging 640 MiB (provisional, generous against
 the measured ≈ 240 MiB peak because the real history render is unmeasured).
+"Left" is the server's available memory minus the limits, i.e. the worst
+case where every container sits at its limit.
 
-| Scenario (by limit, worst case)                 | Needs   | Before upgrade (1.3 GiB) | After upgrade (≈ 5.3 GiB, unverified) |
-| ----------------------------------------------- | ------- | ------------------------ | ------------------------------------- |
-| Production alone                                | 768 MiB | fits, ≈ 0.5 GiB left     | fits                                  |
-| Production + staging                            | 1.4 GiB | does not fit             | fits, ≈ 3.9 GiB left                  |
-| Production deploy overlap (old + new)           | 1.5 GiB | does not fit             | fits                                  |
-| Both environments + a production deploy overlap | 2.1 GiB | does not fit             | fits, ≈ 3.2 GiB left                  |
-| + migrator during a migration (768 MiB limit)   | 2.9 GiB | does not fit             | fits, ≈ 2.4 GiB left                  |
+| Scenario (by limit, worst case)                 | Needs   | Before upgrade (1.3 GiB) | Verified baseline (5.7 GiB) |
+| ----------------------------------------------- | ------- | ------------------------ | --------------------------- |
+| Production alone                                | 768 MiB | fits, ≈ 0.5 GiB left     | fits, ≈ 4.9 GiB left        |
+| Production + staging                            | 1.4 GiB | does not fit             | fits, ≈ 4.3 GiB left        |
+| Production deploy overlap (old + new)           | 1.5 GiB | does not fit             | fits, ≈ 4.2 GiB left        |
+| Both environments + a production deploy overlap | 2.1 GiB | does not fit             | fits, ≈ 3.6 GiB left        |
+| + migrator during a migration (768 MiB limit)   | 2.9 GiB | does not fit             | fits, ≈ 2.8 GiB left        |
+
+Disk: 35 GiB available against a worst case of a few GiB for this
+deployment (below).
 
 Disk per environment: the current image plus `KEEP_RELEASES` rollback images
 share their base layers, so each additional release costs ≈ 81 MB; a
@@ -587,12 +593,13 @@ migration adds ≈ 1.5 GB for its duration; the backup image ≈ 0.8 GB once.
 Logs are capped at 10 MB × 3–5 files per container. `deploy.sh` refuses to
 pull with less than 3 GB free.
 
-**Headroom conclusion (for `docs/LAUNCH-CHECKLIST.md` once verified):** on the
-pre-upgrade server only production alone fits, by its limit, with about
-0.5 GiB to spare and no room for staging or a preflight overlap; on the
-upgraded server as the provider describes it, both environments, a deploy
-overlap and a migration fit together with more than 2 GiB to spare, which
-is to be confirmed by running the two read-only scripts below on the server.
+**Headroom conclusion (for `docs/LAUNCH-CHECKLIST.md`):** on the verified
+upgraded server (5.7 GiB available, 35 GiB disk free), both environments, a
+production deploy overlap and a migration fit together at their hard limits
+with about 2.8 GiB of memory to spare, so capacity is not expected to block
+the launch. That conclusion holds only once the first staging deploy has
+confirmed sazejchytre.cz's own memory and CPU under a real history load,
+which is still unmeasured.
 
 ### Verification on the server (owner, read-only)
 
