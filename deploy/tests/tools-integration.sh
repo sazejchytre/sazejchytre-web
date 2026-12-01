@@ -55,10 +55,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public, auth TO sc_
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public, auth TO sc_runtime;
 GRANT SELECT ON ALL TABLES IN SCHEMA public, auth TO backup_ro;
 GRANT SELECT ON ALL SEQUENCES IN SCHEMA public, auth TO backup_ro;
-INSERT INTO public.sports (key, name, updated_at, created_at)
-  SELECT 'SPORT_' || g, 'Synthetic ' || g, now(), now() FROM generate_series(1, 7) g;
 SQL
-[[ $? -eq 0 ]] || echo "note: synthetic rows not inserted (schema differs); row-count checks use the migration table"
 
 echo "== role-check"
 printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_runtime runpw)" "$(url sc_migrator migpw)" >"$W/roles-ok.env"
@@ -109,7 +106,6 @@ expect_fail "edited manifest with the original signature refused" "does not veri
 
 # Forged backup: an attacker with bucket access and the public age key makes
 # its own archive and manifest and signs with its own key.
-psql_owner -c "INSERT INTO public.sports (key, name, updated_at, created_at) VALUES ('FORGED', 'forged', now(), now())" >/dev/null 2>&1 || true
 expect_pass "attacker-style backup written (signed with the attacker's key)" backup "$W/attacker"
 S2="$(fetch)"
 expect_fail "forged backup signed by another key refused" "does not verify" \

@@ -73,30 +73,28 @@ cmd_backup() {
   sha_file="$(mktemp)"
   manifest="$(mktemp)"
 
-  # One REPEATABLE READ snapshot, exported and held open by this session for
-  # the inventory AND pg_dump, so the counts describe exactly the archive.
-  coproc PSQL { psql "$BACKUP_DATABASE_URL" -XAtq -v ON_ERROR_STOP=1 2>&1; }
-  printf 'begin transaction isolation level repeatable read read only;\nselect pg_export_snapshot();\n' >&"${PSQL[1]}"
-  read -r -t 30 snap <&"${PSQL[0]}" || die "could not open a snapshot"
-  [[ "$snap" == BEGIN ]] && read -r -t 30 snap <&"${PSQL[0]}"
-  [[ "$snap" =~ ^[0-9A-F-]+$ ]] || die "could not export a snapshot"
-  printf '%s\nselect %s;\n' "$INVENTORY_SQL" "'__inventory_end__'" >&"${PSQL[1]}"
-  local line inventory="" complete=0
-  while read -r -t 300 line <&"${PSQL[0]}"; do
-    [[ "$line" == __inventory_end__ ]] && { complete=1; break; }
-    [[ "$line" == ERROR:* ]] && die "inventory query failed"
-    inventory+="$line"$'\n'
-  done
-  ((complete == 1)) || die "inventory incomplete (query failed or timed out)"
+  # One REPEATABLE READ snapshot held open by ONE psql session: the inventory
+  # is written from it (\o), its id is exported (\gset) and pg_dump runs
+  # inside the open transaction (\!) with --snapshot, so the counts describe
+  # exactly the archive. The dump pipeline writes its own exit status.
+  local inv=/tmp/inventory.txt status=/tmp/dump.status script=/tmp/backup.sql
+  export SC_OBJECT="$object" SC_SHA_FILE="$sha_file" SC_STATUS="$status"
+  {
+    printf '%s\n' '\set ON_ERROR_STOP 1'
+    printf '%s\n' 'begin transaction isolation level repeatable read read only;'
+    printf '%s\n' 'select pg_export_snapshot() as snap \gset'
+    printf '%s\n' "\o $inv"
+    printf '%s\n' "$INVENTORY_SQL"
+    printf '%s\n' '\o'
+    printf '%s\n' '\setenv SC_SNAPSHOT :snap'
+    printf '%s\n' '\! /usr/local/bin/sc-backup-tool __dump'
+    printf '%s\n' 'commit;'
+  } >"$script"
+  psql "$BACKUP_DATABASE_URL" -XAtq -f "$script" || die "snapshot session failed"
+  [[ "$(cat "$status" 2>/dev/null)" == 0 ]] || die "pg_dump | age | upload failed (status $(cat "$status" 2>/dev/null || echo none))"
+  grep -q '^migration_head=' "$inv" && grep -q '^table=' "$inv" || die "inventory incomplete"
+  snap="$(cat /tmp/snapshot.id 2>/dev/null || echo unknown)"
   server_version="$(psql "$BACKUP_DATABASE_URL" -XAtqc 'show server_version' 2>/dev/null || echo unknown)"
-
-  pg_dump --format=custom --compress=6 --no-password --snapshot="$snap" "$BACKUP_DATABASE_URL" |
-    age --encrypt --recipient "$AGE_RECIPIENT" |
-    tee >(sha256sum | awk '{print $1}' >"$sha_file") |
-    rclone rcat --s3-upload-cutoff 64M "backup:${R2_BACKUP_BUCKET}/${object}"
-  printf 'commit;\n' >&"${PSQL[1]}"
-  exec {PSQL[1]}>&-
-  wait "$PSQL_PID" 2>/dev/null || true
 
   local waited=0
   while [[ ! -s "$sha_file" && $waited -lt 20 ]]; do sleep 0.5; waited=$((waited + 1)); done
@@ -110,7 +108,7 @@ cmd_backup() {
     printf 'started=%s\nfinished=%s\npg_dump=%s\nserver=%s\nencryption=age\nrecipient=%s\nsnapshot=%s\n' \
       "$started" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(pg_dump --version | awk '{print $3}')" \
       "$server_version" "$AGE_RECIPIENT" "$snap"
-    printf '%s' "$inventory"
+    cat "$inv"
   } >"$manifest"
 
   # Upload order: archive, manifest, signature. Only an archive whose signed
@@ -125,6 +123,20 @@ cmd_backup() {
     echo "backup ok: $object ($size bytes), manifest NOT signed"
   fi
   grep -E '^(migration_head|migration_count)=' "$manifest"
+}
+
+
+# Internal: run by psql's \! inside the open snapshot transaction.
+cmd_dump() {
+  require BACKUP_DATABASE_URL AGE_RECIPIENT R2_BACKUP_BUCKET SC_SNAPSHOT SC_OBJECT SC_SHA_FILE SC_STATUS
+  configure_remote
+  printf '%s' "$SC_SNAPSHOT" >/tmp/snapshot.id
+  set +e
+  pg_dump --format=custom --compress=6 --no-password --snapshot="$SC_SNAPSHOT" "$BACKUP_DATABASE_URL" |
+    age --encrypt --recipient "$AGE_RECIPIENT" |
+    tee >(sha256sum | awk '{print $1}' >"$SC_SHA_FILE") |
+    rclone rcat --s3-upload-cutoff 64M "backup:${R2_BACKUP_BUCKET}/${SC_OBJECT}"
+  echo $? >"$SC_STATUS"
 }
 
 # verify_manifest <manifest> <sig> <allowed signers> <environment>
@@ -276,6 +288,7 @@ cmd_list_incomplete() {
 
 case "${1:-help}" in
   backup) shift; cmd_backup "$@" ;;
+  __dump) shift; cmd_dump "$@" ;;
   restore-check) shift; cmd_restore_check "$@" ;;
   role-check) shift; cmd_role_check "$@" ;;
   backup-ref-check) shift; cmd_backup_ref_check "$@" ;;
