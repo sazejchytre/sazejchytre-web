@@ -8,8 +8,14 @@
 #
 # Checks: migrations run from the migrator image; /healthz, /, /historie and
 # the /admin login page answer; a cron route refuses a missing bearer and
-# accepts the right one. Measures: idle memory, memory under a short load of
-# /historie, and the behaviour at a deliberately low memory limit.
+# accepts the right one. Measures idle memory and the behaviour at a low
+# memory limit.
+#
+# ERROR-PATH LOAD ONLY. In a production build `/` and `/historie` answer 500
+# until the operator identity is filled in (SC-015), so the load figures this
+# script prints measure the data queries plus the error page, NOT a successful
+# render. They are not application capacity. For the HTTP 200 path use
+# deploy/smoke/synthetic-smoke.sh.
 
 set -Eeuo pipefail
 cd "$(dirname "$0")"
@@ -109,7 +115,7 @@ else
   echo "ok    ISR revalidation of /sitemap.xml wrote its cache"
 fi
 
-echo "== memory"
+echo "== memory (ERROR-PATH load test: / and /historie answer 500 until SC-015; not capacity)"
 sleep 20
 echo "idle after warm-up requests: $(mem)"
 load_measured "$BASE/historie" "${SMOKE_REQUESTS:-300}" "${SMOKE_CONCURRENCY:-10}"

@@ -521,32 +521,58 @@ measured on the VPS by the owner, and planning assumptions.
 
 ### Measured locally (2026-12-01, disposable Docker Desktop environment)
 
-Image built from this branch, `deploy/smoke/smoke.sh`, PostgreSQL 17 on
-tmpfs, placeholder configuration, empty database, one container limited to
-768 MiB / 1 CPU.
+Images built from this branch, PostgreSQL 17 on tmpfs, placeholder
+configuration, one application container limited to 768 MiB and **1 CPU**.
+Not the VPS: the VPS has 2 vCPU shared with other workloads.
 
-| Measurement                                                 | Result                                                                                                                                                    |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime image, uncompressed / compressed (download)         | 417–438 MB / ≈ 99 MiB; per-release layers ≈ 81 MB                                                                                                         |
-| Migrator image (pulled only for `--migrate`, removed after) | 1.53 GB / ≈ 266 MiB                                                                                                                                       |
-| Backup image                                                | 758 MB / ≈ 179 MiB                                                                                                                                        |
-| Time to healthy after start                                 | 3–5 s                                                                                                                                                     |
-| Idle memory after warm-up                                   | ≈ 130 MiB                                                                                                                                                 |
-| 300 requests of `/historie`, 10 concurrent                  | max ≈ 222 MiB (`docker stats`), cgroup peak 237–239 MiB                                                                                                   |
-| Two containers at once (deploy overlap)                     | ≈ 156 + 104 MiB                                                                                                                                           |
-| Limit 192 MiB, 300 requests, 20 concurrent                  | stayed up at ≈ 168 MiB, no OOM, latency p95 ≈ 0.9 s                                                                                                       |
-| Limit 128 MiB (heap 96 MB), 400 requests, 30 concurrent     | V8 heap exhausted, process exited and was restarted twice by Docker, requests failed during restarts; no kernel OOM kill, no effect outside the container |
-| Graceful stop (SIGTERM, idle)                               | < 1 s                                                                                                                                                     |
+**Images and lifecycle**
 
-**Limits of these numbers.** In a production build `/` and `/historie`
-answer 500 until the operator identity is filled in (SC-015): the history
-page runs all of its database queries and then refuses to render. The load
-figures therefore cover the data path and the error page, **not the full
-render of the history table**, and the database was empty. The real
-`/historie` render under a real track record is **not measured** and has to
-be measured on staging once SC-015 lands, on the server, through the
-loopback port (so the proxy's basic-auth gate is not in the way), with no
-Node.js installed on the host:
+| Measurement                                                 | Result                                            |
+| ----------------------------------------------------------- | ------------------------------------------------- |
+| Runtime image, uncompressed / compressed (download)         | 417–438 MB / ≈ 99 MiB; per-release layers ≈ 81 MB |
+| Migrator image (pulled only for `--migrate`, removed after) | 1.53 GB / ≈ 266 MiB                               |
+| Backup image                                                | 758 MB / ≈ 179 MiB                                |
+| Time to healthy after start                                 | 3–9 s                                             |
+| Idle memory after warm-up                                   | ≈ 130 MiB                                         |
+| Graceful stop (SIGTERM, idle)                               | < 1 s                                             |
+
+**Successful render, HTTP 200** (`deploy/smoke/synthetic-smoke.sh`): a
+throwaway build whose operator identity is synthetic (the repository's
+`operator.ts` and its validation are unchanged), a disposable fixture
+database filled by the project's own `seed:tips` (15 synthetic tips, 19
+events; `/historie` is a 133 kB page with 15 rows).
+
+| Load (all answers 200 unless stated)              | Throughput, latency                                                              | Memory (`docker stats` max / cgroup peak)   | CPU               |
+| ------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------- | ----------------- |
+| `/historie` 300 requests, 10 concurrent           | 13.5 req/s, p50 0.70 s, p95 1.31 s                                               | 283 MiB                                     | ≈ 1 CPU saturated |
+| `/historie` 1000 requests, 20 concurrent          | 17.1 req/s, p50 1.13 s, p95 1.63 s                                               | 320 MiB                                     | ≈ 1 CPU saturated |
+| `/` 300 requests, 10 concurrent                   | 23.5 req/s, p95 0.78 s                                                           | 321 MiB                                     | ≈ 1 CPU saturated |
+| `/tipy/<slug>` 300 requests, 10 concurrent        | 30.6 req/s, p95 0.55 s                                                           | 306 MiB; cgroup peak after all runs 351 MiB | ≈ 1 CPU saturated |
+| Deploy overlap after the load                     | running ≈ 221 MiB + new ≈ 103 MiB                                                | —                                           | —                 |
+| Limit 256 MiB (heap 160 MB), `/historie` 600 × 20 | 580 × 200, **20 failed**; one V8 heap exhaustion and restart, no kernel OOM kill | 229 MiB                                     | —                 |
+
+Reading: rendering is **CPU-bound** (one CPU saturated at 13–17 history
+pages per second); memory stays near 350 MiB at the peak, so the 768 MiB and
+640 MiB limits leave room, and 256 MiB is too little. With 15 tips this
+is a lower bound: a longer track record makes `/historie` heavier, and the
+VPS's two vCPUs are shared.
+
+**Error-path load test only, not capacity** (`deploy/smoke/smoke.sh`, empty
+database, the image built from the repository as is): in a production build
+`/` and `/historie` answer **HTTP 500** until the operator identity is filled
+in (SC-015). These runs measured the data queries plus the error page:
+
+| Error-path measurement (HTTP 500)          | Result                                                 |
+| ------------------------------------------ | ------------------------------------------------------ |
+| `/historie` 300 requests, 10 concurrent    | max ≈ 222 MiB, cgroup peak 237–239 MiB                 |
+| Two containers at once                     | ≈ 156 + 104 MiB                                        |
+| Limit 192 MiB, 300 requests, 20 concurrent | stayed up at ≈ 168 MiB, no OOM                         |
+| Limit 128 MiB (heap 96 MB), 30 concurrent  | V8 heap exhausted, restarted twice, no kernel OOM kill |
+
+**Still not measured:** the render with a realistic track-record size, and
+anything on the VPS itself. Measure on staging after the first deploy, on
+the server, through the loopback port (the proxy's basic-auth gate is then
+not in the way), with no Node.js installed on the host:
 
 ```bash
 docker run --rm --network host --memory 256m \
@@ -569,8 +595,8 @@ is not measured until the first staging deploy.
 
 ### Headroom against the configured limits
 
-Limits: production 768 MiB, staging 640 MiB (provisional, generous against
-the measured ≈ 240 MiB peak because the real history render is unmeasured).
+Limits: production 768 MiB, staging 640 MiB (provisional; the HTTP 200 peak
+measured locally is ≈ 350 MiB with 15 synthetic tips).
 "Left" is the server's available memory minus the limits, i.e. the worst
 case where every container sits at its limit.
 
@@ -596,8 +622,8 @@ upgraded server (5.7 GiB available, 35 GiB disk free), both environments, a
 production deploy overlap and a migration fit together at their hard limits
 with about 2.8 GiB of memory to spare, so capacity is not expected to block
 the launch. That conclusion holds only once the first staging deploy has
-confirmed sazejchytre.cz's own memory and CPU under a real history load,
-which is still unmeasured.
+confirmed sazejchytre.cz's own memory and CPU on the server; locally the
+render is CPU-bound, so CPU, not memory, is the first limit to watch.
 
 ### Verification on the server (owner, read-only)
 
@@ -649,8 +675,13 @@ docker build --target runner   -t sazejchytre-web:smoke \
   --build-arg NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_smoke_only_not_a_real_key_0000000 .
 docker build --target migrator -t sazejchytre-web:smoke-migrator .
 bash deploy/smoke/inspect-image.sh sazejchytre-web:smoke
-bash deploy/smoke/smoke.sh
+bash deploy/smoke/smoke.sh            # contract checks; its load figures are ERROR-PATH only
+bash deploy/smoke/synthetic-smoke.sh  # HTTP 200 render and load, synthetic operator and data
 ```
 
 The smoke test uses a tmpfs PostgreSQL and placeholder configuration
 (`deploy/smoke/smoke.env`), and removes everything it started.
+`synthetic-smoke.sh` additionally builds a local, never-pushed image from a
+throwaway copy of the source with a synthetic operator identity, and seeds a
+disposable fixture database with the project's synthetic tips; see the
+header of the script for why that keeps SC-015's validation intact.
