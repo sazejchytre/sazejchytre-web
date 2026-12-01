@@ -214,5 +214,21 @@
     "agent": "Claude Code",
     "phase": "A",
     "deps": ["SC-023", "SC-019", "SC-026", "SC-016"]
+  },
+  {
+    "id": "SC-028",
+    "title": "Dependency hotfix: cross-spawn 7.1.2 (GHSA-ghv9-86vm-4v8m)",
+    "prio": "P0",
+    "agent": "Claude Code",
+    "phase": "A",
+    "deps": ["SC-003"]
+  },
+  {
+    "id": "SC-029",
+    "title": "Dependency maintenance: cross-spawn protection, fast-uri, minimatch, Next.js bundled dependency",
+    "prio": "P2",
+    "agent": "Claude Code",
+    "phase": "A",
+    "deps": ["SC-028", "SC-005", "SC-026"]
   }
 ]
