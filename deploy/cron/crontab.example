@@ -1,0 +1,24 @@
+# sazejchytre.cz — host schedule for the deploy user (crontab -e), or the
+# same lines entered in VPS Centrum's cron UI. NOT ACTIVE until the owner
+# installs it; see deploy/README.md, "Cutover from Vercel Cron".
+#
+# Times are UTC, matching vercel.json. If the host's cron runs in local time,
+# keep CRON_TZ=UTC (supported by Debian's cron) or convert the hours.
+#
+# APPLICATION JOBS ONLY. The D-025 publication observer runs as pg_cron
+# inside Neon and is deliberately absent from this file.
+CRON_TZ=UTC
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# --- production --------------------------------------------------------------
+17 3 * * *  /srv/sazejchytre/production/cron/run-job.sh /srv/sazejchytre/production sweep-lockouts
+23 * * * *  /srv/sazejchytre/production/cron/run-job.sh /srv/sazejchytre/production retry-document-delivery
+
+# Nightly encrypted database backup to R2 (deploy/backup/backup.sh).
+41 2 * * *  /srv/sazejchytre/production/backup/backup.sh /srv/sazejchytre/production
+
+# --- staging -----------------------------------------------------------------
+# Same jobs against the staging database, offset so the two never overlap.
+47 3 * * *  /srv/sazejchytre/staging/cron/run-job.sh /srv/sazejchytre/staging sweep-lockouts
+53 * * * *  /srv/sazejchytre/staging/cron/run-job.sh /srv/sazejchytre/staging retry-document-delivery
