@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Test stub of id: the real id, except that the rootful `docker` group is
+# hidden (CI runners are in it) unless $FAKE/in_docker_group exists, and that
+# $FAKE/as_root makes -u print 0.
+real=/usr/bin/id; [[ -x "$real" ]] || real="$(command -v -p id)"
+F="${FAKE:-/nonexistent}"
+case "${1:-}" in
+  -u) [[ -e "$F/as_root" ]] && { echo 0; exit 0; } ;;
+  -nG)
+    g="$("$real" -nG | tr ' ' '\n' | grep -vx docker | tr '\n' ' ')"
+    [[ -e "$F/in_docker_group" ]] && g="$g docker"
+    echo "$g"; exit 0 ;;
+esac
+exec "$real" "$@"

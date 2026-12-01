@@ -50,6 +50,39 @@ fi
 mode="$(stat -c '%a' "$ENV_DIR/backup.env")"
 [[ "$mode" == 600 || "$mode" == 400 ]] || { log "FAILED: backup.env must be mode 600 (is $mode)"; exit 1; }
 
+# The test remote can never be reached from here: neither the env file nor
+# this script's own (inherited) environment may carry rclone configuration or
+# test switches. docker run only passes --env-file and the explicit -e below,
+# and both are checked. backup.env is the WRITER file: the reader pair lives
+# in backup-reader.env (deploy.sh, restore drills), never here.
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(RCLONE_|SC_BACKUP_TEST_)' "$ENV_DIR/backup.env"; then
+  log "FAILED: backup.env must not contain RCLONE_* or SC_BACKUP_TEST_* settings"
+  exit 1
+fi
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?R2_BACKUP_READ_' "$ENV_DIR/backup.env"; then
+  log "FAILED: backup.env must not hold the reader credentials (they belong in backup-reader.env)"
+  exit 1
+fi
+for v in $(compgen -e); do
+  case "$v" in
+    RCLONE_* | SC_BACKUP_TEST_*)
+      log "FAILED: $v is set in the host environment; refusing to run a backup with test or rclone settings"
+      exit 1
+      ;;
+  esac
+done
+
+# Host isolation (as deploy.sh): this environment's own Unix user and its own
+# rootless Docker daemon, never the rootful `docker` group.
+uid="$(id -u)"
+deploy_user="$(conf_value DEPLOY_USER "$ENV_DIR/deploy.conf")"
+fail_iso() { log "FAILED: host isolation: $1"; alert "host isolation"; exit 1; }
+((uid != 0)) || fail_iso "refusing to run as root"
+[[ -n "$deploy_user" && "$(id -un)" == "$deploy_user" ]] || fail_iso "this environment belongs to '${deploy_user:-<unset>}'"
+[[ " $(id -nG) " != *" docker "* ]] || fail_iso "user is in the rootful docker group"
+[[ "${DOCKER_HOST:-}" == "unix:///run/user/${uid}/docker.sock" ]] || fail_iso "DOCKER_HOST is not this user's rootless socket"
+[[ " $(docker info --format '{{range .SecurityOptions}}{{.}} {{end}}' 2>/dev/null) " == *" name=rootless "* ]] || fail_iso "the Docker daemon is not rootless"
+
 # Shared hold on the environment lock: never during a deploy or a recovery
 # stop. MAINTENANCE checked after the lock (D-025: during a recovery nothing
 # reads or writes on the application's behalf, and an archive of a database

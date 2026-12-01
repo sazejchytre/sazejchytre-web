@@ -8,9 +8,16 @@
 #                     database restore-verify.sh created, compare
 #   role-check        runtime (and migration) database roles (D-025 section 8)
 #   backup-ref-check  is <environment>/<stamp> a signed, recent, complete backup
-#   list-incomplete   archives without a signed manifest (interrupted runs)
+#                     (signature, recomputed archive SHA-256, provider time)
+#   verify-archive    the same verification, printing a hash-chained record
+#                     (the core of the independent verifier, D3)
+#   list-incomplete   archives without a signed manifest; exit 3 if any
+#   fetch             download a backup for restore-verify.sh (reader)
+#   remote-config     print the endpoint/bucket a role would use, no secrets
 #
-# Configuration arrives as environment variables; secrets never on argv.
+# `backup` uses the WRITER credentials, every other remote command the READER
+# credentials. Configuration arrives as environment variables; secrets never
+# on argv, never in messages.
 set -Eeuo pipefail
 umask 077
 
@@ -18,18 +25,78 @@ die() { echo "sc-backup-tool: $*" >&2; exit 1; }
 require() { local n; for n in "$@"; do [[ -n "${!n:-}" ]] || die "$n is not set"; done; }
 SIG_NAMESPACE=sazejchytre-backup
 
+# ---------------------------------------------------------------------------
+# R2 remote. Built ONLY here, from validated parts; nothing in the
+# environment may describe, redirect or reconfigure it.
+#
+#   writer (backup only)       R2_BACKUP_ACCESS_KEY_ID, R2_BACKUP_SECRET_ACCESS_KEY        Object Read & Write
+#   reader (everything else)   R2_BACKUP_READ_ACCESS_KEY_ID, R2_BACKUP_READ_SECRET_ACCESS_KEY  Object Read only
+#
+# The role follows the COMMAND, never the variables present: a reader command
+# never uses the writer pair even when it is there.
+#
+# Test remote (a local directory, deploy/tests only): exactly
+# SC_BACKUP_TEST_REMOTE=1 with RCLONE_CONFIG_BACKUP_TYPE=local and
+# SC_BACKUP_TEST_ROOT under /remote. The host scripts refuse to pass any of
+# these, so a production run cannot be switched to it.
+#
+# The bucket lock is an external control: nothing here deletes objects, and
+# nothing here relies on a deletion failing.
+REMOTE=""
+R2_HOST=""
 configure_remote() {
-  if [[ -z "${RCLONE_CONFIG_BACKUP_TYPE:-}" ]]; then
-    require R2_BACKUP_ACCOUNT_ID R2_BACKUP_ACCESS_KEY_ID R2_BACKUP_SECRET_ACCESS_KEY
+  local role="$1" prefix="$2" v test=0
+  if [[ -n "${SC_BACKUP_TEST_REMOTE+x}" ]]; then
+    [[ "$SC_BACKUP_TEST_REMOTE" == 1 ]] || die "SC_BACKUP_TEST_REMOTE may only be 1 (tests)"
+    test=1
+  fi
+  for v in $(compgen -e); do
+    [[ "$v" == RCLONE_* ]] || continue
+    ((test)) && [[ "$v" == RCLONE_CONFIG_BACKUP_TYPE ]] && continue
+    die "foreign rclone configuration in the environment ($v)"
+  done
+  if ((test)); then
+    [[ "${RCLONE_CONFIG_BACKUP_TYPE:-}" == local ]] || die "the test remote must be RCLONE_CONFIG_BACKUP_TYPE=local"
+    [[ "${SC_BACKUP_TEST_ROOT:-}" =~ ^/remote(/[a-z0-9_-]+)*$ ]] || die "SC_BACKUP_TEST_ROOT must be a path under /remote"
+  else
+    [[ -z "${SC_BACKUP_TEST_ROOT+x}" ]] || die "SC_BACKUP_TEST_ROOT is only valid with the test remote"
+  fi
+
+  [[ "$prefix" =~ ^(staging|production)$ ]] || die "environment prefix must be staging or production"
+  [[ "${R2_BACKUP_ACCOUNT_ID:-}" =~ ^[0-9a-f]{32}$ ]] || die "R2_BACKUP_ACCOUNT_ID must be 32 lowercase hex characters"
+  case "${R2_BACKUP_JURISDICTION-}" in
+    default) R2_HOST="${R2_BACKUP_ACCOUNT_ID}.r2.cloudflarestorage.com" ;;
+    eu) R2_HOST="${R2_BACKUP_ACCOUNT_ID}.eu.r2.cloudflarestorage.com" ;;
+    *) die "R2_BACKUP_JURISDICTION must be exactly default or eu" ;;
+  esac
+  [[ "$R2_HOST" =~ ^[0-9a-f]{32}(\.eu)?\.r2\.cloudflarestorage\.com$ ]] || die "invalid R2 endpoint"
+  [[ "${R2_BACKUP_BUCKET:-}" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] || die "R2_BACKUP_BUCKET is not a valid bucket name"
+  [[ "$R2_BACKUP_BUCKET" == *"-${prefix}-"* ]] || die "R2_BACKUP_BUCKET does not belong to the $prefix environment"
+
+  local id_var secret_var
+  case "$role" in
+    writer) id_var=R2_BACKUP_ACCESS_KEY_ID secret_var=R2_BACKUP_SECRET_ACCESS_KEY ;;
+    reader) id_var=R2_BACKUP_READ_ACCESS_KEY_ID secret_var=R2_BACKUP_READ_SECRET_ACCESS_KEY ;;
+    *) die "internal: unknown credential role" ;;
+  esac
+  [[ -n "${!id_var:-}" && -n "${!secret_var:-}" ]] || die "the $role credentials ($id_var, $secret_var) are required for this command"
+
+  export RCLONE_CONFIG=/dev/null
+  if ((test)); then
+    REMOTE="backup:${SC_BACKUP_TEST_ROOT}/${R2_BACKUP_BUCKET}"
+  else
     export RCLONE_CONFIG_BACKUP_TYPE=s3
     export RCLONE_CONFIG_BACKUP_PROVIDER=Cloudflare
-    export RCLONE_CONFIG_BACKUP_ACCESS_KEY_ID="$R2_BACKUP_ACCESS_KEY_ID"
-    export RCLONE_CONFIG_BACKUP_SECRET_ACCESS_KEY="$R2_BACKUP_SECRET_ACCESS_KEY"
-    export RCLONE_CONFIG_BACKUP_ENDPOINT="https://${R2_BACKUP_ACCOUNT_ID}.r2.cloudflarestorage.com"
+    export RCLONE_CONFIG_BACKUP_ACCESS_KEY_ID="${!id_var}"
+    export RCLONE_CONFIG_BACKUP_SECRET_ACCESS_KEY="${!secret_var}"
+    export RCLONE_CONFIG_BACKUP_ENDPOINT="https://${R2_HOST}"
     export RCLONE_CONFIG_BACKUP_REGION=auto
     export RCLONE_CONFIG_BACKUP_NO_CHECK_BUCKET=true
+    REMOTE="backup:${R2_BACKUP_BUCKET}"
   fi
-  export RCLONE_CONFIG=/dev/null
+  # The other pair, and the raw values, are not needed any further.
+  unset R2_BACKUP_ACCESS_KEY_ID R2_BACKUP_SECRET_ACCESS_KEY R2_BACKUP_READ_ACCESS_KEY_ID R2_BACKUP_READ_SECRET_ACCESS_KEY
+  export SC_REMOTE="$REMOTE"
 }
 
 # Inventory of the database as seen by the current transaction: migration
@@ -54,8 +121,8 @@ select 'trigger=' || c.relnamespace::regnamespace::text || '.' || c.relname::tex
 cmd_backup() {
   require BACKUP_DATABASE_URL AGE_RECIPIENT R2_BACKUP_BUCKET BACKUP_PREFIX
   [[ "$AGE_RECIPIENT" == age1* ]] || die "AGE_RECIPIENT must be an age public key (age1...)"
-  [[ "$BACKUP_PREFIX" =~ ^[a-z0-9-]+$ ]] || die "BACKUP_PREFIX must be [a-z0-9-]+"
-  configure_remote
+  [[ "$BACKUP_PREFIX" =~ ^(staging|production)$ ]] || die "BACKUP_PREFIX must be staging or production"
+  configure_remote writer "$BACKUP_PREFIX"
 
   local key=""
   if [[ "${BACKUP_SIGNING_KEY_STDIN:-0}" == 1 ]]; then
@@ -99,7 +166,7 @@ cmd_backup() {
   local waited=0
   while [[ ! -s "$sha_file" && $waited -lt 20 ]]; do sleep 0.5; waited=$((waited + 1)); done
   [[ -s "$sha_file" ]] || die "checksum missing"
-  size="$(rclone lsjson "backup:${R2_BACKUP_BUCKET}/${object}" | sed -n 's/.*"Size":\([0-9]*\).*/\1/p' | head -n 1)"
+  size="$(rclone lsjson "$REMOTE/${object}" | sed -n 's/.*"Size":\([0-9]*\).*/\1/p' | head -n 1)"
   [[ -n "$size" && "$size" -gt 0 ]] || die "uploaded object not found or empty: $object"
 
   {
@@ -113,10 +180,10 @@ cmd_backup() {
 
   # Upload order: archive, manifest, signature. Only an archive whose signed
   # manifest exists is a backup; anything else is an interrupted run.
-  rclone rcat "backup:${R2_BACKUP_BUCKET}/${base}.manifest" <"$manifest"
+  rclone rcat "$REMOTE/${base}.manifest" <"$manifest"
   if [[ -n "$key" ]]; then
     ssh-keygen -Y sign -q -f "$key" -n "$SIG_NAMESPACE" "$manifest" >/dev/null
-    rclone rcat "backup:${R2_BACKUP_BUCKET}/${base}.manifest.sig" <"$manifest.sig"
+    rclone rcat "$REMOTE/${base}.manifest.sig" <"$manifest.sig"
     rm -f "$key"
     echo "backup ok: $object ($size bytes), manifest signed"
   else
@@ -128,14 +195,14 @@ cmd_backup() {
 
 # Internal: run by psql's \! inside the open snapshot transaction.
 cmd_dump() {
-  require BACKUP_DATABASE_URL AGE_RECIPIENT R2_BACKUP_BUCKET SC_SNAPSHOT SC_OBJECT SC_SHA_FILE SC_STATUS
-  configure_remote
+  # Inherits the remote that configure_remote built in cmd_backup (writer).
+  require BACKUP_DATABASE_URL AGE_RECIPIENT SC_REMOTE SC_SNAPSHOT SC_OBJECT SC_SHA_FILE SC_STATUS
   printf '%s' "$SC_SNAPSHOT" >/tmp/snapshot.id
   set +e
   pg_dump --format=custom --compress=6 --no-password --snapshot="$SC_SNAPSHOT" "$BACKUP_DATABASE_URL" |
     age --encrypt --recipient "$AGE_RECIPIENT" |
     tee >(sha256sum | awk '{print $1}' >"$SC_SHA_FILE") |
-    rclone rcat --s3-upload-cutoff 64M "backup:${R2_BACKUP_BUCKET}/${SC_OBJECT}"
+    rclone rcat --s3-upload-cutoff 64M "${SC_REMOTE}/${SC_OBJECT}"
   echo $? >"$SC_STATUS"
 }
 
@@ -255,36 +322,118 @@ cmd_role_check() {
   echo "role check ok"
 }
 
-cmd_backup_ref_check() {
-  require BACKUP_REF MAX_BACKUP_AGE_MINUTES BACKUP_ALLOWED_SIGNERS R2_BACKUP_BUCKET
-  configure_remote
-  local env="${BACKUP_REF%%/*}" m s signers finished age_min obj size
-  m="$(mktemp)"; s="$(mktemp)"; signers="$(mktemp)"
-  printf '%s' "$BACKUP_ALLOWED_SIGNERS" | base64 -d >"$signers" || die "BACKUP_ALLOWED_SIGNERS is not base64"
-  rclone cat "backup:${R2_BACKUP_BUCKET}/${BACKUP_REF}.manifest" >"$m" 2>/dev/null || die "manifest not found"
-  rclone cat "backup:${R2_BACKUP_BUCKET}/${BACKUP_REF}.manifest.sig" >"$s" 2>/dev/null || die "manifest signature not found"
-  verify_manifest "$m" "$s" "$signers" "$env"
-  obj="$(mval object "$m")"
-  [[ "$obj" == "${BACKUP_REF}.dump.age" ]] || die "manifest names another object"
-  size="$(rclone lsjson "backup:${R2_BACKUP_BUCKET}/${obj}" | sed -n 's/.*"Size":\([0-9]*\).*/\1/p' | head -n 1)"
-  [[ "$size" == "$(mval bytes "$m")" ]] || die "archive size differs from the signed manifest"
-  finished="$(mval finished "$m")"
-  age_min=$((($(date -u +%s) - $(date -u -d "$finished" +%s)) / 60))
-  ((age_min >= 0 && age_min <= MAX_BACKUP_AGE_MINUTES)) ||
-    die "backup is $age_min minutes old (limit $MAX_BACKUP_AGE_MINUTES)"
-  echo "ok    $BACKUP_REF: signed manifest, archive present ($size bytes), $age_min minutes old, migration head $(mval migration_head "$m")"
+# ref_parts <environment>/<stamp>: validates and splits a backup reference.
+REF_ENV="" REF_STAMP=""
+ref_parts() {
+  [[ "${1:-}" =~ ^(staging|production)/([0-9]{8}T[0-9]{6}Z)$ ]] || die "backup reference must be <staging|production>/<UTC stamp>"
+  REF_ENV="${BASH_REMATCH[1]}" REF_STAMP="${BASH_REMATCH[2]}"
 }
 
+modtime() { rclone lsjson "$1" 2>/dev/null | sed -n 's/.*"ModTime":"\([^"]*\)".*/\1/p' | head -n 1; }
+size_of() { rclone lsjson "$1" 2>/dev/null | sed -n 's/.*"Size":\([0-9]*\).*/\1/p' | head -n 1; }
+
+# verify_ref: the core of backup-ref-check and of the independent verifier
+# (D3). Reader credentials only. Verifies the signature against the OWNER's
+# allowed signers, then recomputes the archive's real SHA-256 from the bytes
+# in the bucket (not only its size), and compares the provider's
+# LastModified with the host-declared time. Prints one record line.
+verify_ref() {
+  require BACKUP_REF BACKUP_ALLOWED_SIGNERS
+  ref_parts "$BACKUP_REF"
+  configure_remote reader "$REF_ENV"
+  local m s signers obj size actual mt_manifest mt_archive finished drift tol
+  m="$(mktemp)"; s="$(mktemp)"; signers="$(mktemp)"
+  printf '%s' "$BACKUP_ALLOWED_SIGNERS" | base64 -d >"$signers" 2>/dev/null || die "BACKUP_ALLOWED_SIGNERS is not base64"
+  rclone cat "$REMOTE/${BACKUP_REF}.manifest" >"$m" 2>/dev/null || die "manifest not found"
+  rclone cat "$REMOTE/${BACKUP_REF}.manifest.sig" >"$s" 2>/dev/null || die "manifest signature not found"
+  verify_manifest "$m" "$s" "$signers" "$REF_ENV"
+  obj="$(mval object "$m")"
+  [[ "$obj" == "${BACKUP_REF}.dump.age" ]] || die "manifest names another object"
+  size="$(size_of "$REMOTE/${obj}")"
+  [[ -n "$size" && "$size" == "$(mval bytes "$m")" ]] || die "archive missing or its size differs from the signed manifest"
+  actual="$(rclone cat "$REMOTE/${obj}" 2>/dev/null | sha256sum | awk '{print $1}')" || die "could not read the archive to recompute its SHA-256"
+  [[ "$actual" == "$(mval sha256 "$m")" ]] || die "archive SHA-256 differs from the signed manifest"
+  mt_manifest="$(modtime "$REMOTE/${BACKUP_REF}.manifest")"
+  mt_archive="$(modtime "$REMOTE/${obj}")"
+  [[ -n "$mt_manifest" && -n "$mt_archive" ]] || die "no provider modification time"
+  finished="$(mval finished "$m")"
+  tol=$((${BACKUP_TIME_TOLERANCE_MINUTES:-15} * 60))
+  drift=$(($(date -u -d "$mt_manifest" +%s) - $(date -u -d "$finished" +%s)))
+  ((drift >= -tol && drift <= tol)) || die "provider time of the manifest disagrees with its declared time by ${drift} s"
+  VERIFIED_MANIFEST_MTIME="$mt_manifest"
+  local prev="${VERIFIER_PREV_RECORD_SHA256:-none}" record
+  record="environment=$REF_ENV stamp=$REF_STAMP object=$obj sha256=$actual bytes=$size manifest_sha256=$(sha256sum "$m" | awk '{print $1}') manifest_modtime=$mt_manifest archive_modtime=$mt_archive observed=$(date -u +%Y-%m-%dT%H:%M:%SZ) signature=ok migration_head=$(mval migration_head "$m") prev=$prev"
+  printf 'record %s record_sha256=%s\n' "$record" "$(printf '%s' "$record" | sha256sum | awk '{print $1}')"
+}
+
+cmd_verify_archive() { verify_ref; }
+
+cmd_backup_ref_check() {
+  require MAX_BACKUP_AGE_MINUTES
+  verify_ref
+  local age_min
+  age_min=$((($(date -u +%s) - $(date -u -d "$VERIFIED_MANIFEST_MTIME" +%s)) / 60))
+  ((age_min >= 0 && age_min <= MAX_BACKUP_AGE_MINUTES)) ||
+    die "backup is $age_min minutes old by the provider's clock (limit $MAX_BACKUP_AGE_MINUTES)"
+  echo "ok    $BACKUP_REF: signed manifest, archive SHA-256 recomputed and equal, $age_min minutes old (provider time)"
+}
+
+# Archives without a signed manifest: keys only, non-zero exit if any.
 cmd_list_incomplete() {
-  require R2_BACKUP_BUCKET BACKUP_PREFIX
-  configure_remote
-  local names
-  names="$(rclone lsf "backup:${R2_BACKUP_BUCKET}/${BACKUP_PREFIX}/")"
-  grep '\.dump\.age$' <<<"$names" | while read -r a; do
+  require BACKUP_PREFIX
+  configure_remote reader "$BACKUP_PREFIX"
+  local names a b found=0
+  names="$(rclone lsf "$REMOTE/${BACKUP_PREFIX}/" 2>/dev/null)" || die "cannot list ${BACKUP_PREFIX}/"
+  while read -r a; do
+    [[ "$a" == *.dump.age ]] || continue
     b="${a%.dump.age}"
-    grep -qx "$b.manifest" <<<"$names" && grep -qx "$b.manifest.sig" <<<"$names" || echo "incomplete: ${BACKUP_PREFIX}/$a"
+    if ! grep -qx "$b.manifest" <<<"$names" || ! grep -qx "$b.manifest.sig" <<<"$names"; then
+      echo "incomplete: ${BACKUP_PREFIX}/$a"
+      found=1
+    fi
+  done <<<"$names"
+  ((found == 0)) || exit 3
+  echo "no incomplete archives under ${BACKUP_PREFIX}/"
+}
+
+# Download a backup for restore-verify.sh with the READER pair: a tar of
+# backup.dump.age, backup.manifest, backup.manifest.sig on stdout.
+cmd_fetch() {
+  require BACKUP_REF
+  ref_parts "$BACKUP_REF"
+  configure_remote reader "$REF_ENV"
+  local w=/work
+  rclone cat "$REMOTE/${BACKUP_REF}.dump.age" >$w/backup.dump.age 2>/dev/null || die "archive not found"
+  rclone cat "$REMOTE/${BACKUP_REF}.manifest" >$w/backup.manifest 2>/dev/null || die "manifest not found"
+  rclone cat "$REMOTE/${BACKUP_REF}.manifest.sig" >$w/backup.manifest.sig 2>/dev/null || rm -f $w/backup.manifest.sig
+  tar -C $w -cf - backup.dump.age backup.manifest $([[ -f $w/backup.manifest.sig ]] && echo backup.manifest.sig)
+}
+
+# Prints the remote a command would use (B1/B2): no credential values.
+cmd_remote_config() {
+  local role="${1:-}" prefix="${BACKUP_PREFIX:-}"
+  configure_remote "$role" "$prefix"
+  printf 'role=%s endpoint=https://%s bucket=%s jurisdiction=%s remote=%s\n' "$role" "$R2_HOST" "$R2_BACKUP_BUCKET" \
+    "$R2_BACKUP_JURISDICTION" "$([[ "${SC_BACKUP_TEST_REMOTE:-}" == 1 ]] && echo test-local || echo r2)"
+}
+
+# Configuration injection guard, for every command. Variables that would
+# silently change where data goes or whom TLS trusts are refused outright:
+# TLS trust (SSL_CERT_*), proxies, AWS SDK settings, libpq settings (PG*:
+# e.g. PGOPTIONS, PGSSLMODE). RCLONE_* is handled by configure_remote.
+guard_environment() {
+  local v
+  for v in $(compgen -e); do
+    case "$v" in
+      # Set by the postgres base image itself; not read by libpq.
+      PGDATA | PG_MAJOR | PG_VERSION | PG_SHA256) ;;
+      SSL_CERT_FILE | SSL_CERT_DIR | HTTP_PROXY | HTTPS_PROXY | ALL_PROXY | NO_PROXY | \
+        http_proxy | https_proxy | all_proxy | no_proxy | AWS_* | PG*)
+        die "refusing: $v is set in the environment (configuration injection)" ;;
+    esac
   done
 }
+guard_environment
 
 case "${1:-help}" in
   backup) shift; cmd_backup "$@" ;;
@@ -292,6 +441,9 @@ case "${1:-help}" in
   restore-check) shift; cmd_restore_check "$@" ;;
   role-check) shift; cmd_role_check "$@" ;;
   backup-ref-check) shift; cmd_backup_ref_check "$@" ;;
+  verify-archive) shift; cmd_verify_archive "$@" ;;
   list-incomplete) shift; cmd_list_incomplete "$@" ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  fetch) shift; cmd_fetch "$@" ;;
+  remote-config) shift; cmd_remote_config "$@" ;;
+  *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

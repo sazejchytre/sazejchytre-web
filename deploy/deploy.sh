@@ -150,7 +150,7 @@ load_conf() {
   for key in DEPLOY_ENVIRONMENT COMPOSE_PROJECT_NAME APP_PORT IMAGE_REPOSITORY \
     TOOLS_REPOSITORY APP_MEM_LIMIT APP_NODE_HEAP_MB APP_CPUS HEALTH_TIMEOUT_SECONDS \
     PREFLIGHT_CANDIDATE KEEP_RELEASES MIN_FREE_DISK_MB TRUSTED_SOURCE_REFS \
-    MAX_BACKUP_AGE_MINUTES RECOVERY_RECONCILIATION_VERIFIER; do
+    MAX_BACKUP_AGE_MINUTES RECOVERY_RECONCILIATION_VERIFIER DEPLOY_USER; do
     printf -v "$key" '%s' "$(env_value "$key" "$CONF")"
   done
   [[ "$DEPLOY_ENVIRONMENT" =~ ^(staging|production)$ ]] ||
@@ -222,6 +222,38 @@ check_engine() {
   composev="${composev#v}"
   version_ge "${composev%%[-+]*}" "$MIN_COMPOSE" ||
     die "Docker Compose ${composev:-?} is older than $MIN_COMPOSE (env_file 'required' needs it)"
+  check_isolation
+}
+
+# Host isolation (F8, rootless architecture). Each environment runs under its
+# OWN Unix user with its OWN rootless Docker daemon. Membership of the rootful
+# `docker` group is root on the host, so it is refused, as is any daemon that
+# does not report itself rootless. There is deliberately no rootful fallback:
+# a host that is not set up this way cannot deploy (deploy/README.md, "Host
+# isolation").
+check_isolation() {
+  local uid user groups expected sock info opts mem cpu pids cg mode
+  uid="$(id -u)"
+  user="$(id -un)"
+  ((uid != 0)) || die "refusing to run as root"
+  [[ -n "${DEPLOY_USER:-}" && "$user" == "$DEPLOY_USER" ]] ||
+    die "this environment belongs to the Unix user '${DEPLOY_USER:-<unset>}', not '$user'"
+  groups=" $(id -nG) "
+  [[ "$groups" != *" docker "* ]] || die "user $user is in the rootful 'docker' group (root-equivalent); remove it"
+  expected="unix:///run/user/${uid}/docker.sock"
+  [[ "${DOCKER_HOST:-}" == "$expected" ]] || die "DOCKER_HOST must be this user's rootless socket ($expected)"
+  sock="${expected#unix://}"
+  if [[ -e "$sock" ]]; then
+    [[ "$(stat -c %u "$sock")" == "$uid" ]] || die "the Docker socket $sock is not owned by $user"
+  fi
+  info="$(d info --format '{{range .SecurityOptions}}{{.}} {{end}}|{{.MemoryLimit}}|{{.CPUCfsQuota}}|{{.PidsLimit}}|{{.CgroupVersion}}' 2>/dev/null || true)"
+  IFS='|' read -r opts mem cpu pids cg <<<"$info"
+  [[ " $opts " == *" name=rootless "* ]] || die "the Docker daemon is not rootless"
+  [[ "$mem" == true && "$cpu" == true && "$pids" == true && "$cg" == 2 ]] ||
+    die "the rootless daemon lacks cgroup v2 delegation for memory, CPU and PIDs limits"
+  mode="$(stat -c '%a' "$DIR")"
+  [[ "$mode" == 700 && "$(stat -c %u "$DIR")" == "$uid" ]] ||
+    die "$DIR must be owned by $user with mode 700 (other environments must not read it)"
 }
 
 validate_tag() {
@@ -522,15 +554,24 @@ check_roles() {
 
 check_backup_ref() {
   # check_backup_ref <tools image> <environment>/<stamp>
-  local tools="$1" ref="$2" envfile
+  # READER credentials only (backup-reader.env). The writer pair, rclone
+  # settings and test switches never reach the tools container from here: only
+  # an allowlist of keys is copied.
+  local tools="$1" ref="$2" envfile key value rf="$DIR/backup-reader.env"
   [[ "$ref" =~ ^(staging|production)/[0-9]{8}T[0-9]{6}Z$ ]] ||
     die "--backup-ref must be <environment>/<UTC stamp> of a backup.sh manifest"
   [[ "${ref%%/*}" == "$DEPLOY_ENVIRONMENT" ]] || die "--backup-ref belongs to another environment"
-  [[ -f "$DIR/backup.env" ]] || die "missing $DIR/backup.env (needed to verify the backup reference)"
-  check_secret_file "$DIR/backup.env"
+  [[ -f "$rf" ]] || die "missing $rf (reader credentials, needed to verify the backup reference)"
+  check_secret_file "$rf"
+  grep -Eq '^(R2_BACKUP_ACCESS_KEY_ID|R2_BACKUP_SECRET_ACCESS_KEY|RCLONE_[A-Z0-9_]*|SC_BACKUP_TEST_[A-Z0-9_]*)=' "$rf" &&
+    die "$rf may hold only the reader credentials (no writer pair, no rclone or test settings)"
   [[ -f "$DIR/backup-allowed-signers" ]] || die "missing $DIR/backup-allowed-signers (backup signing is not configured)"
   secret_tmp envfile
-  cat "$DIR/backup.env" >"$envfile"
+  for key in R2_BACKUP_ACCOUNT_ID R2_BACKUP_JURISDICTION R2_BACKUP_BUCKET R2_BACKUP_READ_ACCESS_KEY_ID R2_BACKUP_READ_SECRET_ACCESS_KEY; do
+    value="$(env_value "$key" "$rf")"
+    [[ -n "$value" ]] || die "$rf lacks $key"
+    printf '%s=%s\n' "$key" "$value" >>"$envfile"
+  done
   printf 'BACKUP_REF=%s\nMAX_BACKUP_AGE_MINUTES=%s\nBACKUP_ALLOWED_SIGNERS=%s\n' "$ref" "$MAX_BACKUP_AGE_MINUTES" \
     "$(base64 -w0 <"$DIR/backup-allowed-signers")" >>"$envfile"
   run_tools "$tools" "$envfile" backup-ref-check 2>&1 | sed 's/^/  backup| /' >&2 ||
@@ -777,6 +818,7 @@ cmd_migrate_status() {
   validate_tag "$tag"
   [[ -f "$MIGRATE_ENV" ]] || die "migrate-status needs $MIGRATE_ENV (migration role)"
   check_app_env
+  check_engine
   secret_tmp rel
   verify_release "$tag" "$rel"
   pull_digest "$(release_value migrator "$rel")"
@@ -849,6 +891,7 @@ cmd_reconcile() {
   lock_exclusive 5
   assert_not_frozen "reconcile after recovery is part of the recovery procedure"
   check_app_env
+  check_engine
   local current running
   current="$(current_release || true)"
   running="$(running_image)"
@@ -894,6 +937,7 @@ cmd_stop() {
       atomic_write "$MAINTENANCE_FLAG"
   fi
   lock_exclusive 900
+  check_isolation
   remove_ephemeral_containers
   compose stop app || die "could not stop the application; MAINTENANCE stays set"
   printf '%s stop-recovery %s - migrated=no\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(current_release || echo none)" >>"$STATE_DIR/history"
@@ -929,6 +973,7 @@ cmd_resume() {
   "$RECOVERY_RECONCILIATION_VERIFIER" "$signoff" 9>&- ||
     die "reconciliation verifier refused the sign-off; the freeze stays"
   check_app_env
+  check_engine
   APP_IMAGE="$current" compose up -d --no-deps app
   if healthy_now; then
     printf '%s resume %s %s migrated=no signoff=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$current" "$tag" "$(sha256sum "$signoff" | cut -c1-16)" >>"$STATE_DIR/history"

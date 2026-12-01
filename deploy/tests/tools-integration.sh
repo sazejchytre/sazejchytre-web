@@ -34,7 +34,7 @@ tools() { docker run --rm --network "$NET" --read-only --tmpfs /tmp:rw,size=16m 
 echo "== disposable database with the real schema"
 docker network create "$NET" >/dev/null
 docker volume create "$VOL" >/dev/null
-docker run --rm -v "$VOL:/remote" --entrypoint sh "$PG" -c 'mkdir -p /remote/bucket && chown -R 65534:65534 /remote' >/dev/null
+docker run --rm -v "$VOL:/remote" --entrypoint sh "$PG" -c 'mkdir -p /remote/sc-staging-backups && chown -R 65534:65534 /remote' >/dev/null
 docker run -d --name "$DB" --network "$NET" -e POSTGRES_USER=sc_owner -e POSTGRES_PASSWORD=ownerpw -e POSTGRES_DB=postgres \
   --tmpfs /var/lib/postgresql/data:rw,size=512m --memory 512m "$PG" >/dev/null
 for _ in $(seq 1 60); do docker exec "$DB" pg_isready -U sc_owner >/dev/null 2>&1 && break; sleep 1; done; sleep 2
@@ -88,14 +88,25 @@ ssh-keygen -q -t ed25519 -N '' -C attacker -f "$W/attacker" >/dev/null
 printf 'sazejchytre-backup-staging namespaces="sazejchytre-backup" %s\n' "$(cut -d' ' -f1,2 "$W/attacker.pub")" >"$W/allowed-attacker"
 docker run --rm --entrypoint age-keygen "$TOOLS" 2>/dev/null >"$W/age.key"
 AGE_PUB="$(grep -o 'age1[0-9a-z]*' "$W/age.key" | head -n 1)"
-printf 'BACKUP_DATABASE_URL=%s\nAGE_RECIPIENT=%s\nR2_BACKUP_BUCKET=/remote/bucket\nBACKUP_PREFIX=staging\nRCLONE_CONFIG_BACKUP_TYPE=local\nBACKUP_SIGNING_KEY_STDIN=1\n' \
-  "$(url backup_ro bkpw)" "$AGE_PUB" >"$W/backup.env"
+
+# Test remote (B7): the only way the tools image accepts a local directory.
+ACCT=0123456789abcdef0123456789abcdef
+BUCKET=sc-staging-backups
+MARK=TESTMARK-credential-value-must-never-be-printed
+common() { printf 'R2_BACKUP_ACCOUNT_ID=%s\nR2_BACKUP_JURISDICTION=eu\nR2_BACKUP_BUCKET=%s\nSC_BACKUP_TEST_REMOTE=1\nRCLONE_CONFIG_BACKUP_TYPE=local\nSC_BACKUP_TEST_ROOT=/remote\n' "$ACCT" "$BUCKET"; }
+writer_pair() { printf 'R2_BACKUP_ACCESS_KEY_ID=writer-id-%s\nR2_BACKUP_SECRET_ACCESS_KEY=writer-secret-%s\n' "$MARK" "$MARK"; }
+reader_pair() { printf 'R2_BACKUP_READ_ACCESS_KEY_ID=reader-id-%s\nR2_BACKUP_READ_SECRET_ACCESS_KEY=reader-secret-%s\n' "$MARK" "$MARK"; }
+{ common; writer_pair; printf 'BACKUP_DATABASE_URL=%s\nAGE_RECIPIENT=%s\nBACKUP_PREFIX=staging\nBACKUP_SIGNING_KEY_STDIN=1\n' "$(url backup_ro bkpw)" "$AGE_PUB"; } >"$W/backup.env"
+{ common; reader_pair; } >"$W/reader.env"
+{ common; writer_pair; } >"$W/writer-only.env"
 backup() { docker run --rm -i --network "$NET" -v "$VOL:/remote" --env-file "$W/backup.env" --read-only --tmpfs /tmp:rw,size=32m --cap-drop ALL "$TOOLS" backup <"$1"; }
-expect_pass "signed backup written" backup "$W/sign"
-fetch() { # fetch the newest backup files into $W/<name>.*
+tc() { docker run --rm -v "$VOL:/remote" --read-only --tmpfs /tmp:rw,size=16m --tmpfs /work:rw,size=64m,uid=65534,gid=65534 --cap-drop ALL "$@"; }
+expect_pass "signed backup written (writer credentials)" backup "$W/sign"
+BASE="/remote/$BUCKET/staging"
+fetch() { # the newest backup files into $W/<stamp>.*
   local stamp
-  stamp="$(docker run --rm -v "$VOL:/remote" --entrypoint sh "$TOOLS" -c 'ls /remote/bucket/staging | sed -n "s/\.dump\.age$//p" | sort | tail -n 1')"
-  docker run --rm -v "$VOL:/remote" --entrypoint sh "$TOOLS" -c "cd /remote/bucket/staging && tar -cf - $stamp.*" | tar -C "$W" -xf -
+  stamp="$(docker run --rm -v "$VOL:/remote" --entrypoint sh "$TOOLS" -c "ls $BASE | sed -n 's/\.dump\.age\$//p' | sort | tail -n 1")"
+  docker run --rm -v "$VOL:/remote" --entrypoint sh "$TOOLS" -c "cd $BASE && tar -cf - $stamp.*" | tar -C "$W" -xf -
   printf '%s' "$stamp"
 }
 S1="$(fetch)"
@@ -107,7 +118,7 @@ RV() { bash "$REPO/deploy/backup/restore-verify.sh" --environment staging --iden
 args=(--archive "$W/$S1.dump.age" --manifest "$W/$S1.manifest" --signature "$W/$S1.manifest.sig")
 HEAD="$(sed -n 's/^migration_head=//p' "$W/$S1.manifest")"
 
-echo "== restore-verify"
+echo "== restore-verify (B14: F9 controls unchanged)"
 expect_pass "signed, complete backup restores and matches its inventory" RV "${args[@]}" --signers "$W/allowed" --expected-migration-head "$HEAD"
 expect_fail "missing signature refused" "signed manifest is required" RV --archive "$W/$S1.dump.age" --manifest "$W/$S1.manifest" --signers "$W/allowed"
 expect_fail "manifest verified against another signer refused" "does not verify" RV "${args[@]}" --signers "$W/allowed-attacker"
@@ -119,13 +130,28 @@ expect_fail "edited inventory (unsigned) refused by the inventory comparison" "d
   RV --archive "$W/$S1.dump.age" --manifest "$W/edited.manifest" --allow-unsigned
 expect_fail "edited manifest with the original signature refused" "does not verify" \
   RV --archive "$W/$S1.dump.age" --manifest "$W/edited.manifest" --signature "$W/$S1.manifest.sig" --signers "$W/allowed"
-
-# Forged backup: an attacker with bucket access and the public age key makes
-# its own archive and manifest and signs with its own key.
 expect_pass "attacker-style backup written (signed with the attacker's key)" backup "$W/attacker"
 S2="$(fetch)"
 expect_fail "forged backup signed by another key refused" "does not verify" \
   RV --archive "$W/$S2.dump.age" --manifest "$W/$S2.manifest" --signature "$W/$S2.manifest.sig" --signers "$W/allowed"
+
+echo "== B11: restore downloads with the reader credentials only"
+mkdir -p "$W/wrap"; REAL_DOCKER="$(command -v docker)"; export REAL_DOCKER LOG="$W/docker-calls.log"
+cat >"$W/wrap/docker" <<'WRAP'
+#!/usr/bin/env bash
+{ printf 'ARGS'; printf ' %q' "$@"; echo; prev=""; for a in "$@"; do [[ "$prev" == --env-file ]] && { echo "ENVFILE $a"; cat "$a"; }; prev="$a"; done; } >>"$LOG"
+exec "$REAL_DOCKER" "$@"
+WRAP
+chmod +x "$W/wrap/docker"
+out="$(PATH="$W/wrap:$PATH" RESTORE_TEST_VOLUME="$VOL" RV --fetch "staging/$S1" --reader-env "$W/reader.env" --signers "$W/allowed" --expected-migration-head "$HEAD" 2>&1)"
+grep -q 'restore-check ok' <<<"$out" && grep -q 'fetched staging/' <<<"$out" && ok "fetch with the reader pair, then verified restore" || ko "restore via fetch" "$out"
+grep -q 'reader-id-' "$LOG" && ok "B11 control: the call log captures env files" || ko "B11 control" "$(head -n 5 "$LOG")"
+grep -Eq 'R2_BACKUP_ACCESS_KEY_ID|R2_BACKUP_SECRET_ACCESS_KEY|writer-(id|secret)-' "$LOG" && ko "B11 writer credentials reached a container" || ok "B11 no container received writer credentials"
+expect_fail "B11 reader env containing the writer pair refused" "contains the writer credentials" \
+  env RESTORE_TEST_VOLUME="$VOL" bash "$REPO/deploy/backup/restore-verify.sh" --environment staging --identity "$W/age.key" --tools-image "$TOOLS" \
+  --fetch "staging/$S1" --reader-env "$W/backup.env" --signers "$W/allowed"
+expect_fail "test remote in a reader env refused without an explicit test volume" "rclone or test settings" \
+  RV --fetch "staging/$S1" --reader-env "$W/reader.env" --signers "$W/allowed"
 
 echo "== integrity triggers"
 psql_owner -c 'ALTER TABLE public.tips DISABLE TRIGGER tips_immutable_after_publication'
@@ -135,15 +161,67 @@ expect_fail "disabled integrity trigger refused at restore" "missing or not enab
   RV --archive "$W/$S3.dump.age" --manifest "$W/$S3.manifest" --signature "$W/$S3.manifest.sig" --signers "$W/allowed"
 psql_owner -c 'ALTER TABLE public.tips ENABLE TRIGGER tips_immutable_after_publication'
 
-echo "== backup-ref-check and incomplete objects"
-ref_env() { printf 'R2_BACKUP_BUCKET=/remote/bucket\nRCLONE_CONFIG_BACKUP_TYPE=local\nBACKUP_REF=%s\nMAX_BACKUP_AGE_MINUTES=%s\nBACKUP_ALLOWED_SIGNERS=%s\n' "$1" "$2" "$(base64 -w0 <"$3")" >"$W/ref.env"; }
-refcheck() { docker run --rm -v "$VOL:/remote" --env-file "$W/ref.env" --read-only --tmpfs /tmp:rw,size=16m --cap-drop ALL "$TOOLS" backup-ref-check; }
-ref_env "staging/$S1" 120 "$W/allowed"; expect_pass "signed recent backup reference accepted" refcheck
-ref_env "staging/$S2" 120 "$W/allowed"; expect_fail "backup reference signed by another key refused" "does not verify" refcheck
-ref_env "staging/20200101T000000Z" 120 "$W/allowed"; expect_fail "unknown backup reference refused" "manifest not found" refcheck
-docker run --rm -v "$VOL:/remote" --entrypoint sh "$TOOLS" -c 'printf x > /remote/bucket/staging/20200101T000000Z.dump.age'
-out="$(docker run --rm -v "$VOL:/remote" -e R2_BACKUP_BUCKET=/remote/bucket -e BACKUP_PREFIX=staging -e RCLONE_CONFIG_BACKUP_TYPE=local --read-only --tmpfs /tmp:rw,size=16m "$TOOLS" list-incomplete 2>&1)"
-grep -q 'incomplete: staging/20200101T000000Z.dump.age' <<<"$out" && ok "archive without a signed manifest listed as incomplete" || ko "list-incomplete" "$out"
+echo "== backup-ref-check: signature, real SHA-256, provider time"
+SIGNERS64="$(base64 -w0 <"$W/allowed")"
+refcheck() { tc --env-file "$W/reader.env" -e BACKUP_REF="$1" -e MAX_BACKUP_AGE_MINUTES="${2:-120}" -e BACKUP_ALLOWED_SIGNERS="${3:-$SIGNERS64}" "$TOOLS" backup-ref-check; }
+expect_pass "signed recent backup reference accepted (reader)" refcheck "staging/$S1"
+expect_fail "backup reference signed by another key refused" "does not verify" refcheck "staging/$S2"
+expect_fail "unknown backup reference refused" "manifest not found" refcheck "staging/20200101T000000Z"
+out="$(tc --env-file "$W/reader.env" -e BACKUP_REF="staging/$S1" -e BACKUP_ALLOWED_SIGNERS="$SIGNERS64" -e VERIFIER_PREV_RECORD_SHA256=abc123 "$TOOLS" verify-archive 2>&1)"
+rec="$(sed -n 's/^record \(.*\) record_sha256=[0-9a-f]*$/\1/p' <<<"$out")"; rsha="$(sed -n 's/.* record_sha256=\([0-9a-f]*\)$/\1/p' <<<"$out")"
+[[ -n "$rec" && "$(printf '%s' "$rec" | sha256sum | cut -d' ' -f1)" == "$rsha" ]] && grep -q 'prev=abc123' <<<"$rec" &&
+  grep -q "sha256=$(sha256sum "$W/$S1.dump.age" | cut -d' ' -f1)" <<<"$rec" && ok "verify-archive: recomputed SHA-256 and hash-chained record" || ko "verify-archive record" "$out"
+# Same size, different bytes: only a real SHA-256 notices (size check alone would pass).
+docker run --rm -v "$VOL:/remote" --entrypoint sh "$TOOLS" -c "cp $BASE/$S1.dump.age /tmp/a && printf 'x' | dd of=/tmp/a bs=1 seek=300 conv=notrunc 2>/dev/null && cat /tmp/a > $BASE/$S1.dump.age" >/dev/null
+expect_fail "archive altered in the bucket (same size) refused by its real SHA-256" "SHA-256 differs" refcheck "staging/$S1"
+docker run --rm -v "$VOL:/remote" --entrypoint sh "$TOOLS" -c "touch -d '2020-01-01 00:00:00' $BASE/$S3.manifest" >/dev/null
+expect_fail "provider time disagreeing with the declared time refused" "provider time of the manifest disagrees" refcheck "staging/$S3"
+
+echo "== B1-B6, B9, B10, B12, B15: remote configuration"
+B15="$W/b15.log"; : >"$B15"
+rc() { tc "$@" "$TOOLS" remote-config "${ROLE:-reader}" 2>&1 | tee -a "$B15"; return "${PIPESTATUS[0]}"; }
+cfg_ok() { local name="$1" pat="$2"; shift 2; local out; if out="$(rc "$@")" && grep -Eq "$pat" <<<"$out"; then ok "$name"; else ko "$name" "$out"; fi; }
+cfg_fail() { local name="$1" pat="$2"; shift 2; local out; if out="$(rc "$@")"; then ko "$name (unexpectedly accepted)" "$out"; elif grep -Eq "$pat" <<<"$out"; then ok "$name"; else ko "$name (wrong reason)" "$out"; fi; }
+P=(-e BACKUP_PREFIX=staging)
+cfg_ok "B1 jurisdiction eu: endpoint with .eu." "endpoint=https://$ACCT\.eu\.r2\.cloudflarestorage\.com " --env-file "$W/reader.env" "${P[@]}"
+cfg_ok "B2 jurisdiction default: endpoint without .eu." "endpoint=https://$ACCT\.r2\.cloudflarestorage\.com " --env-file "$W/reader.env" -e R2_BACKUP_JURISDICTION=default "${P[@]}"
+for j in fedramp EU " eu" "eu " ""; do cfg_fail "B3 jurisdiction '$j' refused" "R2_BACKUP_JURISDICTION must be" --env-file "$W/reader.env" -e "R2_BACKUP_JURISDICTION=$j" "${P[@]}"; done
+grep -v '^R2_BACKUP_JURISDICTION=' "$W/reader.env" >"$W/nojur.env"
+cfg_fail "B3 missing jurisdiction refused" "R2_BACKUP_JURISDICTION must be" --env-file "$W/nojur.env" "${P[@]}"
+for a in 0123456789ABCDEF0123456789ABCDEF 0123456789abcdef0123456789abcde 0123456789abcdef0123456789abcdef0 ci "0123456789abcdef0123456789abcde." \
+  "0123456789abcdef0123456789abcd/x" "0123456789abcdef0123456789abcd@x" "0123456789abcdef0123456789abcd:x" "0123456789abcdef 123456789abcdef"; do
+  cfg_fail "B4 account id '$a' refused" "R2_BACKUP_ACCOUNT_ID must be" --env-file "$W/reader.env" -e "R2_BACKUP_ACCOUNT_ID=$a" "${P[@]}"
+done
+cfg_fail "B5 RCLONE_CONFIG_BACKUP_TYPE=s3 refused even with the test switch" "must be RCLONE_CONFIG_BACKUP_TYPE=local" --env-file "$W/reader.env" -e RCLONE_CONFIG_BACKUP_TYPE=s3 "${P[@]}"
+cfg_fail "B5 foreign rclone setting refused" "foreign rclone configuration" --env-file "$W/reader.env" -e RCLONE_CONFIG_BACKUP_ENDPOINT=https://elsewhere.invalid "${P[@]}"
+cfg_fail "B5 RCLONE_CONFIG path refused" "foreign rclone configuration" --env-file "$W/reader.env" -e RCLONE_CONFIG=/tmp/x "${P[@]}"
+grep -v '^SC_BACKUP_TEST_REMOTE=' "$W/reader.env" >"$W/notest.env"
+cfg_fail "B6 local remote without SC_BACKUP_TEST_REMOTE refused" "foreign rclone configuration" --env-file "$W/notest.env" "${P[@]}"
+cfg_fail "B6 SC_BACKUP_TEST_REMOTE other than 1 refused" "may only be 1" --env-file "$W/reader.env" -e SC_BACKUP_TEST_REMOTE=true "${P[@]}"
+for inj in PGOPTIONS=-csession_replication_role=replica PGSSLMODE=disable PGHOST=elsewhere.invalid SSL_CERT_FILE=/tmp/evil.pem HTTPS_PROXY=http://proxy.invalid:3128 AWS_ENDPOINT_URL=https://elsewhere.invalid; do
+  cfg_fail "injection guard: ${inj%%=*} refused" "configuration injection" --env-file "$W/reader.env" -e "$inj" "${P[@]}"
+done
+cfg_fail "B12 bucket of another environment refused" "does not belong to the staging environment" --env-file "$W/reader.env" -e R2_BACKUP_BUCKET=sc-production-backups "${P[@]}"
+cfg_fail "B12 invalid bucket name refused" "not a valid bucket name" --env-file "$W/reader.env" -e R2_BACKUP_BUCKET=SC_Staging_Backups "${P[@]}"
+cfg_fail "B9 reader role without the reader pair (writer only) refused" "reader credentials" --env-file "$W/writer-only.env" "${P[@]}"
+ROLE=writer cfg_fail "B10 writer role without the writer pair refused" "writer credentials" --env-file "$W/reader.env" "${P[@]}"
+expect_fail "B9 backup-ref-check with only the writer pair refused" "reader credentials" \
+  tc --env-file "$W/writer-only.env" -e BACKUP_REF="staging/$S2" -e MAX_BACKUP_AGE_MINUTES=120 -e BACKUP_ALLOWED_SIGNERS="$SIGNERS64" "$TOOLS" backup-ref-check
+expect_fail "B9 list-incomplete with only the writer pair refused" "reader credentials" tc --env-file "$W/writer-only.env" "${P[@]}" "$TOOLS" list-incomplete
+{ common; reader_pair; printf 'BACKUP_DATABASE_URL=%s\nAGE_RECIPIENT=%s\nBACKUP_PREFIX=staging\n' "$(url backup_ro bkpw)" "$AGE_PUB"; } >"$W/backup-reader-only.env"
+expect_fail "B10 backup with only the reader pair refused" "writer credentials" \
+  docker run --rm --network "$NET" -v "$VOL:/remote" --env-file "$W/backup-reader-only.env" --read-only --tmpfs /tmp:rw,size=32m --cap-drop ALL "$TOOLS" backup
+grep -q "$MARK" "$B15" && ko "B15 a credential value appeared in an error message" "$(grep "$MARK" "$B15" | head -n 3)" || ok "B15 no credential value in any configuration message"
+
+echo "== B13: incomplete objects"
+docker run --rm -v "$VOL:/remote" --entrypoint sh "$TOOLS" -c "printf 'secret-content-x' > $BASE/20200101T000000Z.dump.age"
+out="$(tc --env-file "$W/reader.env" "${P[@]}" "$TOOLS" list-incomplete 2>&1)"; code=$?
+[[ $code -ne 0 ]] && grep -q 'incomplete: staging/20200101T000000Z.dump.age' <<<"$out" && ! grep -q 'secret-content' <<<"$out" &&
+  ok "B13 incomplete archive: non-zero exit ($code), key listed, no content" || ko "B13 list-incomplete" "exit=$code $out"
+
+echo "== image environment"
+envkeys="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$TOOLS" | cut -d= -f1)"
+grep -Eq '^(RCLONE_|SC_BACKUP_TEST_)' <<<"$envkeys" && ko "tools image defines rclone or test settings" "$envkeys" || ok "tools image defines no rclone or test settings"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

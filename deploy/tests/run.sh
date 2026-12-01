@@ -42,6 +42,10 @@ new_env() { # new_env <staging|production>
   sed -e 's/^MIN_FREE_DISK_MB=.*//' -e 's/^HEALTH_TIMEOUT_SECONDS=.*/HEALTH_TIMEOUT_SECONDS=9/' \
     "$REPO/deploy/environments/$1.conf" >$E/deploy.conf
   printf 'MIN_FREE_DISK_MB=1\n' >>$E/deploy.conf
+  # Rootless isolation as on the server: own user, own socket, dir mode 700.
+  sed -i "s/^DEPLOY_USER=.*/DEPLOY_USER=$(id -un)/" $E/deploy.conf
+  chmod 700 $E
+  export DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"
   cat >$E/app.env <<EOF
 NEXT_PUBLIC_SERVER_URL=https://$1.example.invalid
 STRIPE_SECRET_KEY=$SECRET_MARK
@@ -150,11 +154,22 @@ ls $E/state/.tmp.* >/dev/null 2>&1 && ko "F3 temporary credential file left behi
 new_env production; publish "$SHA_A"; printf 'DATABASE_URL=postgresql://sc_migrator:pw@db.invalid:5432/app\n' >$E/migrate.env; chmod 600 $E/migrate.env
 out="$(D deploy "$SHA_A-production" --migrate --backward-compatible --confirm "$SHA_A-production")"; expect_refused "F3 production migration without --backup-ref refused" "backup-ref" "$out"
 out="$(D deploy "$SHA_A-production" --migrate --backward-compatible --backup-ref anything --confirm "$SHA_A-production")"; expect_refused "F3 arbitrary --backup-ref string refused" "backup-ref must be" "$out"
-out="$(D deploy "$SHA_A-production" --migrate --backward-compatible --backup-ref production/20261201T010000Z --confirm "$SHA_A-production")"; expect_refused "F3 backup reference without backup signing configured refused" "backup.env|allowed-signers" "$out"
-printf 'BACKUP_IMAGE=x\nR2_BACKUP_BUCKET=b\n' >$E/backup.env; chmod 600 $E/backup.env; echo 'k ssh-ed25519 AAAA' >$E/backup-allowed-signers
+out="$(D deploy "$SHA_A-production" --migrate --backward-compatible --backup-ref production/20261201T010000Z --confirm "$SHA_A-production")"; expect_refused "F3 backup reference without backup signing configured refused" "backup-reader.env|allowed-signers" "$out"
+ACCT=0123456789abcdef0123456789abcdef
+reader_env() { printf 'R2_BACKUP_ACCOUNT_ID=%s\nR2_BACKUP_JURISDICTION=eu\nR2_BACKUP_BUCKET=sc-production-backups\nR2_BACKUP_READ_ACCESS_KEY_ID=reader-id\nR2_BACKUP_READ_SECRET_ACCESS_KEY=reader-secret\n' "$ACCT" >$E/backup-reader.env; chmod 600 $E/backup-reader.env; }
+echo 'k ssh-ed25519 AAAA' >$E/backup-allowed-signers
+for extra in 'R2_BACKUP_ACCESS_KEY_ID=writer-id' 'R2_BACKUP_SECRET_ACCESS_KEY=writer-secret' 'RCLONE_CONFIG_BACKUP_TYPE=local' 'SC_BACKUP_TEST_REMOTE=1'; do
+  reader_env; printf '%s\n' "$extra" >>$E/backup-reader.env
+  out="$(D deploy "$SHA_A-production" --migrate --backward-compatible --backup-ref production/20261201T010000Z --confirm "$SHA_A-production")"
+  expect_refused "B9/B8 backup-reader.env with ${extra%%=*} refused" "may hold only the reader credentials" "$out"
+done
+reader_env
 out="$(D deploy "$SHA_A-production" --migrate --backward-compatible --backup-ref production/20261201T010000Z --confirm "$SHA_A-production")"; expect_refused "F3 unverifiable backup reference refused" "not a verified, recent backup" "$out"
 touch $FAKE/backupref_ok
 out="$(D deploy "$SHA_A-production" --migrate --backward-compatible --backup-ref production/20261201T010000Z --confirm "$SHA_A-production")"; expect_ok "F3 verified backup reference accepted" "release accepted" "$out"
+keys="$(grep '^backup-ref-check:' $FAKE/run-envkeys.log | tail -n 1)"
+grep -q 'R2_BACKUP_READ_ACCESS_KEY_ID' <<<"$keys" && ! grep -Eq 'R2_BACKUP_ACCESS_KEY_ID|R2_BACKUP_SECRET_ACCESS_KEY|RCLONE_|SC_BACKUP_TEST_' <<<"$keys" &&
+  ok "B9 deploy passes only the reader pair to backup-ref-check" || ko "B9 backup-ref-check environment" "$keys"
 
 echo "== P3 migration status assertion"
 new_env staging; publish "$SHA_A"; printf 'DATABASE_URL=postgresql://sc_migrator:pw@db.invalid:5432/app\n' >$E/migrate.env; chmod 600 $E/migrate.env
@@ -258,6 +273,59 @@ new_env staging; publish "$SHA_A"; echo "" >"$FAKE/registry/$(app_hex "$SHA_A").
 out="$(D deploy "$SHA_A-staging" --no-migrate)"; expect_refused "P3 empty public-server-url label refused" "public-server-url" "$out"
 new_env staging; publish "$SHA_A"; touch $FAKE/port_busy
 out="$(D deploy "$SHA_A-staging" --no-migrate)"; expect_refused "P3 port held by another process refused" "in use by something other" "$out"
+
+
+echo "== B8 host backup.sh: no test or rclone settings, not even inherited"
+new_env staging; publish "$SHA_A"; D deploy "$SHA_A-staging" --no-migrate >/dev/null
+TOOLS_DIGEST="$(sed -n 's/^tools=//p' $E/state/current-release)"
+good_backup_env() { printf 'BACKUP_IMAGE=%s\nR2_BACKUP_ACCOUNT_ID=0123456789abcdef0123456789abcdef\nR2_BACKUP_JURISDICTION=eu\nR2_BACKUP_BUCKET=sc-staging-backups\nR2_BACKUP_ACCESS_KEY_ID=writer-id\nR2_BACKUP_SECRET_ACCESS_KEY=writer-secret\n' "$TOOLS_DIGEST" >$E/backup.env; chmod 600 $E/backup.env; }
+runs() { grep -c '^backup:' $FAKE/run-envkeys.log 2>/dev/null || true; }
+for extra in 'RCLONE_CONFIG_BACKUP_TYPE=local' 'SC_BACKUP_TEST_REMOTE=1' 'SC_BACKUP_TEST_ROOT=/remote' 'export RCLONE_CONFIG=/tmp/x' 'R2_BACKUP_READ_ACCESS_KEY_ID=reader-id'; do
+  good_backup_env; printf '%s\n' "$extra" >>$E/backup.env; before="$(runs)"
+  out="$(cd $E && bash backup/backup.sh $E; tail -n 1 logs/backup.log)"
+  [[ "$(runs)" == "$before" ]] && grep -q 'FAILED' <<<"$out" && ok "B8 backup.env with '${extra%%=*}' refused before any container" || ko "B8 backup.env ${extra%%=*}" "$out"
+done
+for inherited in 'SC_BACKUP_TEST_REMOTE=1' 'RCLONE_CONFIG_BACKUP_TYPE=local' 'SC_BACKUP_TEST_ROOT=/remote' 'RCLONE_CONFIG_BACKUP_ENDPOINT=https://elsewhere.invalid'; do
+  good_backup_env; before="$(runs)"
+  out="$(cd $E && env "$inherited" bash backup/backup.sh $E; tail -n 1 logs/backup.log)"
+  [[ "$(runs)" == "$before" ]] && grep -q 'host environment' <<<"$out" && ok "B8 inherited host ${inherited%%=*} refused (production run cannot switch to the test remote)" || ko "B8 inherited ${inherited%%=*}" "$out"
+done
+good_backup_env; before="$(runs)"
+out="$(cd $E && bash backup/backup.sh $E; tail -n 1 logs/backup.log)"
+keys="$(grep '^backup:' $FAKE/run-envkeys.log | tail -n 1)"
+[[ "$(runs)" != "$before" ]] && grep -q 'backup ok' <<<"$out" && ! grep -Eq 'RCLONE_|SC_BACKUP_TEST_|R2_BACKUP_READ_' <<<"$keys" &&
+  ok "B8 control: a clean writer backup.env runs, container gets no test, rclone or reader settings" || ko "B8 control" "$out | $keys"
+
+
+
+echo "== F8 host isolation (rootless architecture)"
+iso() { # iso <name> <pattern> <setup...>: deploy must refuse
+  local name="$1" pat="$2"; shift 2
+  new_env staging; publish "$SHA_A"; "$@"
+  local out; out="$(D deploy "$SHA_A-staging" --no-migrate)"
+  expect_refused "F8 $name refused" "$pat" "$out"
+  [[ ! -s $FAKE/app.image ]] && ok "F8 $name: nothing started" || ko "F8 $name: a container was started"
+}
+iso "rootful daemon" "not rootless" touch $FAKE/rootful
+iso "rootless daemon without cgroup delegation" "cgroup v2 delegation" touch $FAKE/no_delegation
+iso "DOCKER_HOST on the rootful socket" "rootless socket" export DOCKER_HOST=unix:///var/run/docker.sock
+iso "unset DOCKER_HOST" "rootless socket" unset DOCKER_HOST
+iso "another environment's user" "belongs to the Unix user" sed -i 's/^DEPLOY_USER=.*/DEPLOY_USER=sc-other/' $E/deploy.conf
+iso "member of the rootful docker group" "rootful 'docker' group" touch $FAKE/in_docker_group
+iso "running as root" "refusing to run as root" touch $FAKE/as_root
+iso "environment directory readable by others" "mode 700" chmod 750 $E
+new_env staging; publish "$SHA_A"; D deploy "$SHA_A-staging" --no-migrate >/dev/null; touch $FAKE/rootful
+out="$(D stop --recovery)"
+[[ -e $E/MAINTENANCE ]] && grep -q 'not rootless' <<<"$out" && ok "F8 stop --recovery on a broken host: refused, but the freeze is already set" || ko "F8 stop on broken host" "$out"
+new_env staging; publish "$SHA_A"; D deploy "$SHA_A-staging" --no-migrate >/dev/null
+printf 'BACKUP_IMAGE=%s\n' "$(sed -n 's/^tools=//p' $E/state/current-release)" >$E/backup.env; chmod 600 $E/backup.env
+for knob in rootful in_docker_group as_root; do
+  rm -f $FAKE/rootful $FAKE/in_docker_group $FAKE/as_root; touch "$FAKE/$knob"; before="$(grep -c '^backup:' $FAKE/run-envkeys.log 2>/dev/null || true)"
+  out="$(cd $E && bash backup/backup.sh $E; tail -n 1 logs/backup.log)"
+  [[ "$(grep -c '^backup:' $FAKE/run-envkeys.log 2>/dev/null || true)" == "$before" ]] && grep -q 'host isolation' <<<"$out" &&
+    ok "F8 backup.sh refuses ($knob) before any container" || ko "F8 backup.sh $knob" "$out"
+done
+rm -f $FAKE/rootful $FAKE/in_docker_group $FAKE/as_root
 
 echo "== F7/F9 backup image is the verified release's tools image"
 new_env staging; publish "$SHA_A"; D deploy "$SHA_A-staging" --no-migrate >/dev/null

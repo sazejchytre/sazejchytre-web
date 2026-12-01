@@ -8,7 +8,7 @@
 #   $FAKE/local/<hex>            image present locally
 #   $FAKE/app.image|app.running  the compose `app` container
 #   $FAKE/bad/<hex>              image never becomes healthy
-#   knobs: engine, composev, pause_up, pause_run, roles_fail, backupref_ok,
+#   knobs: engine, composev, pause_up, pause_run, roles_fail, backupref_ok, rootful, no_delegation,
 #          migrate_fail, migrate_status, oneoff/<name>
 set -u
 F="${FAKE:?}"
@@ -48,7 +48,19 @@ compose_env_json() {
 
 case "${1:-}" in
   version) cat "$F/engine" 2>/dev/null || echo 29.0.0 ;;
-  info) echo /tmp ;;
+  info)
+    # knobs: rootful (no name=rootless), no_delegation (no cgroup limits)
+    if [[ "$*" == *SecurityOptions* ]]; then
+      opts="name=seccomp,profile=builtin name=rootless name=cgroupns"
+      [[ -e "$F/rootful" ]] && opts="name=seccomp,profile=builtin name=cgroupns"
+      if [[ "$*" == *MemoryLimit* ]]; then
+        if [[ -e "$F/no_delegation" ]]; then echo "$opts |false|false|true|2"; else echo "$opts |true|true|true|2"; fi
+      else
+        echo "$opts "
+      fi
+    else
+      echo /tmp
+    fi ;;
   pull)
     shift; [[ "${1:-}" == --quiet ]] && shift
     ref="$1"
@@ -127,6 +139,20 @@ case "${1:-}" in
   run)
     shift
     img=""; for a in "$@"; do [[ "$a" == *@sha256:* ]] && img="$a"; done
+    # Record the NAMES (never values) of every variable a container would get.
+    keys="" prev=""
+    for a in "$@"; do
+      if [[ "$prev" == --env-file && -f "$a" ]]; then keys+=" $(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$a" | tr '\n' ' ')"; fi
+      if [[ "$prev" == -e ]]; then keys+=" ${a%%=*}"; fi
+      prev="$a"
+    done
+    cmdname="other"
+    for a in "$@"; do case "$a" in role-check | backup-ref-check | backup | fetch) cmdname="$a" ;; esac; done
+    echo "$cmdname:$keys" >>"$F/run-envkeys.log"
+    if [[ " $* " == *" backup-ref-check "* ]] && grep -Eq ' (R2_BACKUP_ACCESS_KEY_ID|R2_BACKUP_SECRET_ACCESS_KEY|RCLONE_[A-Z_]*|SC_BACKUP_TEST_[A-Z_]*)( |$)' <<<"$keys "; then
+      echo "stub: writer, rclone or test settings passed to backup-ref-check"; exit 1
+    fi
+    [[ "$cmdname" == backup ]] && { echo "backup ok (stub)"; exit 0; }
     if [[ " $* " == *" role-check "* ]]; then
       echo "role-check (stub)"; [[ -e "$F/roles_fail" ]] && { echo "FAIL runtime owns objects"; exit 1; }; exit 0
     fi

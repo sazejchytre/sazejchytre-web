@@ -143,41 +143,61 @@ all refs; staging limited to `rebuild/v2`; reviewers and variables pending):
 ## One-time setup: server
 
 Owner, as root, after reading this section **and** [Host isolation](#host-isolation).
-Requirements, all checked by `deploy.sh` on every run: **Docker Engine ≥ 28.0**
-(older engines expose `127.0.0.1` ports to hosts on the same L2 segment),
-**Docker Compose ≥ 2.24**, the **GitHub CLI (`gh`)** with the read-only token
-above, `curl`, `ss` (iproute2), `flock` (util-linux).
+Nothing here has been run on the server. Requirements, all checked by
+`deploy.sh` on every run: **Docker Engine ≥ 28.0**, **Docker Compose ≥ 2.24**,
+rootless Docker with cgroup v2 delegation, the **GitHub CLI (`gh`)** with the
+read-only token above, `curl`, `ss` (iproute2), `flock` (util-linux).
 
 Server identifiers, the other workloads on it and their ports are kept out of
 this public repository, as `docs/DEPLOYMENT.md` requires; they are in the
 owner's private notes.
 
 ```bash
-# 1. A deploy user (see "Host isolation" before choosing docker-group membership).
-adduser --system --group --home /srv/sazejchytre --shell /bin/bash sazejchytre
-usermod -aG docker sazejchytre
+# 1. Packages for rootless Docker (the rootful daemon and its users are left as they are).
+apt-get install docker-ce-rootless-extras uidmap slirp4netns dbus-user-session
 
-# 2. Layout. One directory per environment, nothing shared but the scripts.
-install -d -o sazejchytre -g sazejchytre -m 750 /srv/sazejchytre/{staging,production}
+# 2. cgroup v2 delegation, so memory/CPU/PID limits work for rootless containers.
+mkdir -p /etc/systemd/system/user@.service.d
+printf '[Service]\nDelegate=cpu cpuset io memory pids\n' > /etc/systemd/system/user@.service.d/delegate.conf
+systemctl daemon-reload
+
+# 3. One Unix user per environment, NOT in the docker group, with its own subordinate ids.
+for env in staging production; do
+  adduser --disabled-password --gecos '' --home /srv/sazejchytre/$env sc-$env
+  chmod 700 /srv/sazejchytre/$env
+  loginctl enable-linger sc-$env
+done
+grep -E '^sc-(staging|production):' /etc/subuid /etc/subgid   # each needs its own range
 ```
 
-Then as the deploy user, from a checkout of the reviewed commit:
+Then **as each environment's user** (`machinectl shell sc-staging@` or a login
+shell, so that `XDG_RUNTIME_DIR` is set), from a checkout of the reviewed
+commit:
 
 ```bash
-for env in staging production; do
-  d=/srv/sazejchytre/$env
-  install -m 640 deploy/compose.yml            $d/compose.yml
-  install -m 640 deploy/environments/$env.conf $d/deploy.conf
-  install -m 750 deploy/deploy.sh              $d/deploy.sh
-  install -d -m 750 $d/cron $d/backup $d/monitor
-  install -m 750 deploy/cron/run-job.sh        $d/cron/run-job.sh
-  install -m 750 deploy/backup/backup.sh       $d/backup/backup.sh
-  install -m 750 deploy/monitor/check.sh       $d/monitor/check.sh
-  install -m 600 /dev/null                     $d/app.env      # runtime role only
-done
-# migrate.env (migration role) only when a migration is about to run; see "Database roles".
-# backup-signing.key + backup-allowed-signers: see "Backups".
+dockerd-rootless-setuptool.sh install            # per-user daemon, systemd --user unit
+systemctl --user enable --now docker
+export DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock
+docker info --format '{{.SecurityOptions}} {{.CgroupVersion}} {{.MemoryLimit}}'   # must show name=rootless, 2, true
+
+env=staging   # or production, as sc-production
+d=/srv/sazejchytre/$env
+install -m 600 deploy/compose.yml            $d/compose.yml
+install -m 600 deploy/environments/$env.conf $d/deploy.conf    # DEPLOY_USER=sc-$env
+install -m 700 deploy/deploy.sh              $d/deploy.sh
+install -d -m 700 $d/cron $d/backup $d/monitor
+install -m 700 deploy/cron/run-job.sh        $d/cron/run-job.sh
+install -m 700 deploy/backup/backup.sh       $d/backup/backup.sh
+install -m 700 deploy/monitor/check.sh       $d/monitor/check.sh
+install -m 600 /dev/null                     $d/app.env      # runtime role only
+# migrate.env (migration role) only while a migration runs; see "Database roles".
+# backup.env (writer), backup-reader.env (reader), backup-signing.key,
+# backup-allowed-signers: see "Backups".
 ```
+
+Each user's crontab sets `DOCKER_HOST=unix:///run/user/<uid>/docker.sock`
+and `XDG_RUNTIME_DIR=/run/user/<uid>` and holds only its own environment's
+lines (`deploy/cron/crontab.example`).
 
 Ports: **production `127.0.0.1:12001`, staging `127.0.0.1:12002`.** They
 must not collide with the ports of the server's other workloads.
@@ -185,26 +205,41 @@ Availability is verified, not assumed, in two places: before the first
 deploy by `sudo EXISTING_PORTS="<ports of the other workloads>" bash
 deploy/capacity/vps-network-check.sh 12001 12002`, and on every deploy by
 `deploy.sh` (the port must be free or held by this environment's own `app`).
+Rootless port publishing (rootlesskit) binds the same loopback address; the
+application then sees connections from rootlesskit's address, so the client
+address must come from the reverse proxy's overwritten header (SC-018) — to
+be verified on staging.
 
 Compose project names are `sazejchytre-production` and
 `sazejchytre-staging`. `deploy.sh` prunes only images of
 `ghcr.io/sazejchytre/sazejchytre-web` labelled for its own environment that
-are not a kept release; it never removes any other image.
+are not a kept release; it never removes any other image. Each rootless
+daemon has its own image store, so the two environments no longer share base
+layers (≈ 0.5 GB more disk in total).
 
 ## Host isolation
 
-**There is no isolation between staging, production and the other workloads
-in the layout above, and none must be assumed.** Membership of the `docker`
-group is root on the host: a member can read every container's environment
-(`docker inspect`), mount the host filesystem and act as any other user.
-Separate directories or separate Unix users that reach the same rootful
-daemon are not a boundary. Until the owner decides otherwise, **staging
-access is production access is root**, and only people trusted with
-production may operate staging.
+**Architecture: one Unix user and one rootless Docker daemon per
+environment** (F8). `deploy.sh` and `backup.sh` refuse to act unless:
 
-The options (rootless Docker per environment user, separate infrastructure
-for staging, or explicit acceptance) and a recommendation are a pending owner
-decision (F8). Nothing in this runbook installs or configures them.
+- they run as `DEPLOY_USER` from `deploy.conf` (`sc-staging` / `sc-production`), never as root;
+- that user is **not** in the rootful `docker` group (membership is root on the host);
+- `DOCKER_HOST` is exactly the user's rootless socket `unix:///run/user/<uid>/docker.sock` (and the socket, if present, is owned by the user);
+- the daemon reports `name=rootless` and cgroup v2 with memory, CPU-quota and PID limits available (otherwise `mem_limit`, `cpus`, `pids_limit` would be silently ignored);
+- the environment directory is owned by the user with mode 700.
+
+There is **no rootful fallback**: a host not set up this way cannot deploy.
+`stop --recovery` sets the freeze before these checks, so a misconfigured
+host stays frozen.
+
+What this boundary gives: the staging user (or a compromised staging
+container) cannot reach production's daemon, containers, environment files
+or secrets, and neither can operators of the other workloads unless they are
+root. What it does **not** give: protection from root on the host — anyone
+in the rootful `docker` group of the other workloads is root and can read
+everything. Moving staging to separate infrastructure remains the stronger
+alternative if the hosting provider cannot support rootless Docker with
+cgroup delegation (owner decision; private notes).
 
 ## Reverse proxy, TLS and private staging
 
@@ -586,17 +621,47 @@ bucket. Not executed against any real database in SC-009.
   who produced a backup**; the signature defeats a holder of the bucket token,
   not a holder of the server (who can sign).
 - **Completeness:** upload order is archive, manifest, signature. Only an
-  archive with a signed manifest is a backup; `sc-backup-tool
-list-incomplete` lists interrupted runs. `pipefail` makes a failed dump fail
-  the run.
+  archive with a signed manifest is a backup. `list-incomplete` (reader)
+  prints the keys of archives without a signed manifest and exits non-zero
+  when there are any. What to do then: check `logs/backup.log` for the
+  failed run, run a fresh backup, and leave the orphan alone (it is locked
+  and expires with the lifecycle; it is never used for a restore because it
+  has no signed manifest). `pipefail` makes a failed dump fail the run.
+- **Bucket and endpoint:** one private bucket per environment whose name
+  contains `-<environment>-` (e.g. `…-staging-backups`); the tools refuse a
+  bucket of the other environment. The endpoint is never configured as a URL:
+  it is built from `R2_BACKUP_ACCOUNT_ID` (32 lowercase hex) and
+  `R2_BACKUP_JURISDICTION` (exactly `default` or `eu`; an `eu` bucket is only
+  reachable through `https://<account>.eu.r2.cloudflarestorage.com`). Missing
+  or malformed values fail before any transfer.
+- **Two credentials, chosen by the command:** the **writer** pair (Object Read
+  & Write, `backup.env`) is used only by `backup`; the **reader** pair (Object
+  Read only, `backup-reader.env`) by `backup-ref-check`, `verify-archive`,
+  `list-incomplete` and the restore download. A reader command never uses the
+  writer pair, even if present; `backup.sh` refuses a `backup.env` that holds
+  the reader pair, `deploy.sh` and `restore-verify.sh` refuse a reader file
+  that holds the writer pair, and no restore container ever receives writer
+  credentials.
+- **No foreign rclone configuration:** the tools refuse any `RCLONE_*`
+  variable in their environment. The only exception is the test remote of
+  `deploy/tests` (a local directory: `SC_BACKUP_TEST_REMOTE=1` together with
+  `RCLONE_CONFIG_BACKUP_TYPE=local`); `backup.sh` refuses `RCLONE_*` or
+  `SC_BACKUP_TEST_*` both in `backup.env` and in its own inherited
+  environment, so a production run cannot be switched to it.
+- **Bucket lock is an external control** (SC-016: staging bucket in the `eu`
+  jurisdiction, lock 30 days, lifecycle deletion after 35 days, abort
+  incomplete multipart uploads after 1 day). Nothing in this deployment
+  deletes backup objects or relies on a deletion failing. Anything uploaded
+  stays for 30 days — restore drills must not upload large test files.
+  Lock rules are changed only by the owner, in the dashboard, while no
+  backup runs (a new rule also blocks completing an earlier multipart
+  upload).
 - **Image:** `BACKUP_IMAGE` in `backup.env` must be the tools digest of the
   currently deployed, verified release (`state/current-release`); otherwise
   `backup.sh` refuses. It skips while a deploy or a recovery holds the lock.
-- **Retention and deletion protection: SC-016** configures the bucket: R2
-  lifecycle (delete after 30 days) and an R2 bucket lock (no delete or
-  overwrite for 30 days) on the backup prefix, so a stolen server token
-  cannot destroy or replace existing history. Until then this is a
-  documented requirement, not an enforced control.
+- **Retention and deletion protection (SC-016):** the staging bucket exists
+  with the rules above; the production bucket is not created yet. A stolen
+  server token cannot destroy or replace history inside the lock period.
 
 Setup (owner): bucket and token in Cloudflare (SC-016), read-only role in
 Neon, an age key pair and an Ed25519 signing key pair on the owner's machine:
@@ -612,15 +677,21 @@ printf 'sazejchytre-backup-production namespaces="sazejchytre-backup" %s\n' \
 
 ### Restore verification
 
-On the owner's machine (has the age private key and Docker), never on the VPS:
+On the owner's machine (has the age private key and Docker), never on the VPS.
+Download with the **reader** credentials (a `backup-reader.env` holding only
+the reader pair, account, jurisdiction and bucket; ideally a reader token
+with an expiry, made for the drill):
 
 ```bash
-bash deploy/backup/restore-verify.sh --environment production \
-  --archive <stamp>.dump.age --manifest <stamp>.manifest --signature <stamp>.manifest.sig \
+bash deploy/backup/restore-verify.sh --environment staging \
+  --fetch staging/<stamp> --reader-env backup-reader.env \
   --identity sazejchytre-backup.age --signers allowed_signers \
   --tools-image ghcr.io/sazejchytre/sazejchytre-backup@sha256:<digest> \
   --expected-migration-head <newest migration of the deployed release>
 ```
+
+(Files already downloaded can be given with `--archive`, `--manifest`,
+`--signature` instead of `--fetch`.)
 
 It refuses an unsigned or badly signed manifest, checks size and SHA-256,
 restores into its own throwaway PostgreSQL (internal network, tmpfs,
@@ -633,6 +704,41 @@ other than expected. Once SC-023 has landed, set
 `RESTORE_REQUIRED_D025_TABLES` to its evidence tables. `pg_cron` objects and
 missing Neon roles are the only tolerated restore messages; policies or
 grants that name such roles are therefore not reproduced locally.
+
+### Archive verification and the independent verifier
+
+`backup-ref-check` (used by `deploy.sh --backup-ref`) and `verify-archive`
+verify a backup with the reader credentials only: the manifest signature
+against the owner's allowed signers, the **real SHA-256 of the archive**
+recomputed from its bytes in the bucket (a matching size alone is not
+accepted), and the provider's `LastModified` of the manifest against the
+time the host declared (15 minutes tolerance). The age limit of
+`--backup-ref` is measured with the provider's clock, not the host's.
+
+The server signs its own backups, so these checks cannot detect a backup
+host that is fully compromised. **Requirement (owner decision pending, not
+provisioned): an independent verifier** — the "pull" model:
+
+- runs outside this server, in an independently administered account, with
+  its own read-only token and its own copy of the owner's allowed signers;
+  nothing on the server can write to its log;
+- after each expected backup window runs `verify-archive` for every new
+  backup (signature, **recomputed SHA-256 of the archive**, provider times)
+  and appends the printed record to a hash-chained log
+  (`VERIFIER_PREV_RECORD_SHA256` = previous record's hash);
+- alerts when no signed backup arrived in the window, a signature or hash
+  fails, provider and declared times disagree, or an archive stays without a
+  signed manifest for more than 24 hours;
+- is itself watched by an **independent watchdog**: the verifier emits a
+  heartbeat on every run, and something other than the verifier and other
+  than this server (a dead-man service or the owner's scheduled check)
+  alerts when the heartbeat is missing. A silent verifier must not look like
+  a healthy one.
+
+**E-mail is only a notification channel**, from the verifier as from the
+server: it proves nothing about integrity, is not guaranteed to arrive, and
+a compromised host can send anything. After a host compromise at time T,
+only backups recorded by the verifier before T are trusted for a restore.
 
 ### Restore drill (before launch)
 
@@ -749,16 +855,25 @@ Payload output. Both run in the pull-request check.
 
 ## Open decisions and remaining assumptions
 
-- **Host isolation (F8):** none today; owner decision pending.
-- **Backup signing key model (F9):** implemented behind configuration,
-  pending owner approval; R2 lifecycle and bucket lock belong to SC-016.
+- **Host isolation (F8):** rootless Docker per environment user is
+  implemented in the scripts and required (no rootful fallback). Setting it up
+  on the server (packages, cgroup delegation, users) is an owner action, and
+  whether the hosting provider supports it is unverified; separate
+  infrastructure for staging remains the alternative.
+- **Backup signing key model (F9):** implemented, pending owner approval.
+- **Independent backup verifier (D3) and its watchdog:** required, designed,
+  not provisioned (owner decision); `verify-archive` is its verification core.
+- **Production backup bucket and backup tokens:** SC-016; the staging bucket
+  exists.
 - **Recovery resume:** fail-closed until SC-027 provides the reconciliation
   verifier.
 - **Capacity:** not accepted; history rendering is O(n) (SC-024 / SC-007).
 - **CI gate:** no release while `pnpm audit` fails (PR #42).
 - **Never exercised for real yet:** attestation creation and verification
-  against GitHub/Sigstore, GHCR publication, `gh` on the server, the role
-  check against Neon. The first staging release must show each.
+  against GitHub/Sigstore, GHCR publication, `gh` on the server, rootless
+  Docker on the server, the role check against Neon, R2 with real tokens
+  (jurisdiction endpoint, token scopes, lock). The first staging release and
+  the SC-016 staging smoke tests must show each.
 - **Trust anchors:** GitHub, Sigstore public-good, the protection of
-  `rebuild/v2` and of the environments, and the integrity of the server's
-  deploy user.
+  `rebuild/v2` and of the environments, the integrity of each environment's
+  Unix user, and root on the host.

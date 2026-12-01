@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 # Test stub of curl: answers 200 (or $FAKE/curl_code) and writes a small body.
+# Reads stdin only for `--config -` (how run-job.sh passes the bearer).
 F="${FAKE:?}"; echo "curl $*" >>"$F/calls.log"
-out=""; while (($#)); do case "$1" in --output|-o) out="$2"; shift ;; esac; shift; done
-cat >/dev/null 2>&1 <&0 || true
+out="" cfg=0
+while (($#)); do
+  case "$1" in
+    --output | -o) out="$2"; shift ;;
+    --config) [[ "$2" == - ]] && cfg=1; shift ;;
+  esac
+  shift
+done
+((cfg)) && cat >/dev/null
 [[ -n "$out" && "$out" != /dev/null ]] && printf '{"ok":true,"task":"stub"}' >"$out"
 cat "$F/curl_code" 2>/dev/null || printf 200
