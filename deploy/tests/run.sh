@@ -158,7 +158,7 @@ out="$(D deploy "$SHA_A-production" --migrate --backward-compatible --backup-ref
 
 echo "== P3 migration status assertion"
 new_env staging; publish "$SHA_A"; printf 'DATABASE_URL=postgresql://sc_migrator:pw@db.invalid:5432/app\n' >$E/migrate.env; chmod 600 $E/migrate.env
-printf '| Ran | Name | Batch |\n| Yes | a | 1 |\n| No | b |  |\n' >$FAKE/migrate_status
+printf 'WARN: No email adapter provided.\n| Ran | Name | Batch |\n| Yes | 20261015_201500_tip_immutability_triggers | 1 |\n| No | 20261201_000000_pending_example |  |\n' >$FAKE/migrate_status
 out="$(D deploy "$SHA_A-staging" --migrate --backward-compatible)"; expect_refused "P3 migrate exit 0 with pending migrations afterwards refused" "pending or unreadable" "$out"
 [[ -s $FAKE/app.image ]] && ko "P3 release must not start" || ok "P3 release not started"
 

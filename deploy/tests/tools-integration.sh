@@ -57,6 +57,21 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public, auth TO backup_ro;
 GRANT SELECT ON ALL SEQUENCES IN SCHEMA public, auth TO backup_ro;
 SQL
 
+
+echo "== migrate:status verdict on the real Payload output"
+eval "$(sed -n '/^migrate_status_verdict() {$/,/^}$/p' "$REPO/deploy/deploy.sh")"
+status_out() { docker run --rm --network "$NET" --env-file "$REPO/deploy/smoke/smoke.env" -e DATABASE_URL="$(url sc_migrator migpw)" \
+  --read-only --tmpfs /tmp:rw,size=64m "$MIGRATOR" node node_modules/payload/bin.js migrate:status 2>&1; }
+out="$(status_out)"; migrate_status_verdict <<<"$out"; rc=$?
+[[ $rc == 0 ]] && ok "fully migrated database: verdict clean" || ko "verdict on a fully migrated database ($rc)" "$out"
+psql_owner -c "DELETE FROM public.payload_migrations WHERE name = (SELECT max(name) FROM public.payload_migrations)" >/dev/null
+out="$(status_out)"; migrate_status_verdict <<<"$out"; rc=$?
+[[ $rc == 1 ]] && ok "one migration not recorded: verdict pending" || ko "verdict with a pending migration ($rc)" "$out"
+docker run --rm --network "$NET" --env-file "$REPO/deploy/smoke/smoke.env" -e DATABASE_URL="$(url sc_migrator migpw)" \
+  --read-only --tmpfs /tmp:rw,size=64m "$MIGRATOR" >/dev/null 2>&1
+out="$(status_out)"; migrate_status_verdict <<<"$out"; rc=$?
+[[ $rc == 0 ]] && ok "re-applied: verdict clean again" || ko "verdict after re-applying ($rc)" "$out"
+
 echo "== role-check"
 printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_runtime runpw)" "$(url sc_migrator migpw)" >"$W/roles-ok.env"
 expect_pass "separated runtime and migration roles accepted" tools --env-file "$W/roles-ok.env" "$TOOLS" role-check

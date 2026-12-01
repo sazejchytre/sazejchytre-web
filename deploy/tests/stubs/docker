@@ -104,7 +104,7 @@ case "${1:-}" in
       run)
         echo "migrate ${MIGRATOR_IMAGE:-} ${*:2}" >>"$F/migrate.log"
         if [[ "$*" == *migrate:status* ]]; then
-          cat "$F/migrate_status" 2>/dev/null || printf '| Ran | Name | Batch |\n| Yes | 20261105_111540_step_6_public_site | 1 |\n'
+          cat "$F/migrate_status" 2>/dev/null || printf 'WARN: No email adapter provided.\n| Ran | Name | Batch |\n| Yes | 20261105_111540_step_6_public_site | 1 |\n'
         else
           [[ -e "$F/migrate_fail" ]] && exit 1
         fi ;;

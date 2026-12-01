@@ -635,16 +635,27 @@ prune_images() {
 # ---------------------------------------------------------------------------
 # migrations
 
+# migrate_status_verdict: reads Payload's `migrate:status` output on stdin.
+# Exit 0 = every migration ran, 1 = at least one pending, 2 = unreadable.
+# Only rows naming a migration (YYYYMMDD_HHMMSS_name) count: other output,
+# such as "WARN: No email adapter provided", must not decide anything. The
+# table may use ASCII or box-drawing borders. Every migration row must say
+# "Yes"; one saying "No" is pending; no migration row at all is unreadable.
+migrate_status_verdict() {
+  local rows
+  rows="$(grep -E '[0-9]{8}_[0-9]{6}_[A-Za-z0-9_]+' || true)"
+  [[ -n "$rows" ]] || return 2
+  grep -Eq '(^|[^[:alnum:]])No([^[:alnum:]]|$)' <<<"$rows" && return 1
+  grep -Evq '(^|[^[:alnum:]])Yes([^[:alnum:]]|$)' <<<"$rows" && return 2
+  return 0
+}
+
 migrate_status_clean() {
-  # Payload prints one row per migration with Ran = Yes/No. Any "No" (or an
-  # unreadable table) is a pending migration.
   local migrator="$1" out
   out="$(MIGRATOR_IMAGE="$migrator" compose --profile migrate run --rm -T migrate \
     node node_modules/payload/bin.js migrate:status 2>&1)" || return 2
   printf '%s\n' "$out" | sed 's/^/  status| /' >&2
-  grep -Eq '\bYes\b' <<<"$out" || return 2
-  grep -Eq '\|[[:space:]]*No[[:space:]]*\||[[:space:]]No[[:space:]]*$' <<<"$out" && return 1
-  return 0
+  migrate_status_verdict <<<"$out"
 }
 
 run_migrations() {
