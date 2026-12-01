@@ -1,0 +1,3 @@
+# Build context of the backup image: only entrypoint.sh is needed.
+*
+!entrypoint.sh
