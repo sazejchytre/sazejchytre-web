@@ -448,11 +448,16 @@ The owner's alert step turns exits 10 to 13 and 16 into a notification
    `RECONCILED` for `PUBLICATION_EVIDENCE` with the comparison output as the
    evidence and the comparison exit in `comparison_exit` (0 after the
    re-apply).
-5. Billing task: accounts from the backup branch with sessions invalidated;
-   Stripe events replayed from the restore point by event id; Fakturoid by
-   external id, no number reused. Record `RECONCILED` for `ACCOUNTS`,
-   `SUBSCRIPTIONS`, `PAYMENTS` and `INVOICES`, each naming the billing
-   task's report.
+5. Billing reconciliation (SC-027, D-025 section 9): accounts from the
+   backup branch with sessions invalidated, keeping the newer security state
+   (lockouts, consumed backup codes, revoked credentials and disabled
+   accounts never move back; a consumed MFA credential is never
+   reactivated); Stripe events replayed from the restore point by event id,
+   proven unable to create a duplicate invoice, send an unintended email or
+   cause another external side effect; Fakturoid by external id, no number
+   reused; absence of provider activity proven, not assumed. Record
+   `RECONCILED` for `ACCOUNTS`, `SUBSCRIPTIONS`, `PAYMENTS` and `INVOICES`,
+   each naming that task's report.
 6. `--mode=recovery` exits 0. Record `SIGNED_OFF`, then clear
    `writes_frozen`. The settings trigger refuses the clear unless a
    RESTORE_STARTED entry follows the latest FREEZE_SET, all five areas are
@@ -467,7 +472,8 @@ cannot be guarded by a trigger, so the owner could re-enable `LOGIN` early;
 the freeze still keeps the record unwritable and the projection refusing.
 Billing tables are not covered by the freeze, which is why `NOLOGIN` is in
 the runbook. A restore cannot reach `SIGNED_OFF` before the billing
-reconciliation tool exists: that task is a launch prerequisite.
+reconciliation of SC-027 (#40) exists; its first stage is a prerequisite for
+the public launch.
 
 ## Migrations, rollback and existing data
 
