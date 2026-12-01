@@ -189,6 +189,8 @@ check_effective_config() {
 }
 
 check_app_env() {
+  # Isolation first: nothing is read or started on a host not set up for it.
+  check_isolation
   [[ -f "$APP_ENV" ]] || die "missing $APP_ENV"
   check_secret_file "$APP_ENV"
   [[ -f "$MIGRATE_ENV" ]] && check_secret_file "$MIGRATE_ENV"
@@ -222,7 +224,6 @@ check_engine() {
   composev="${composev#v}"
   version_ge "${composev%%[-+]*}" "$MIN_COMPOSE" ||
     die "Docker Compose ${composev:-?} is older than $MIN_COMPOSE (env_file 'required' needs it)"
-  check_isolation
 }
 
 # Host isolation (F8, rootless architecture). Each environment runs under its
