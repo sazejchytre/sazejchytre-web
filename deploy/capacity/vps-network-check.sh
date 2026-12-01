@@ -19,7 +19,9 @@ export LC_ALL=C
 
 PROD_PORT="${1:-12001}"
 STAGING_PORT="${2:-12002}"
-TENDEN_PORTS="10101 11002"
+# Loopback ports of the server's other workloads (owner's private notes;
+# deliberately not written into this public repository).
+EXISTING_PORTS="${EXISTING_PORTS:-}"
 status=0
 
 section() { printf '\n=== %s ===\n' "$*"; }
@@ -54,8 +56,9 @@ for port in "$PROD_PORT" "$STAGING_PORT"; do
     status=1
   fi
 done
-for port in $TENDEN_PORTS; do
-  [[ "$port" == "$PROD_PORT" || "$port" == "$STAGING_PORT" ]] && { echo "port $port belongs to Tenden: COLLISION"; status=1; }
+[[ -n "$EXISTING_PORTS" ]] || echo "EXISTING_PORTS not given: only live listeners were checked"
+for port in $EXISTING_PORTS; do
+  [[ "$port" == "$PROD_PORT" || "$port" == "$STAGING_PORT" ]] && { echo "port $port belongs to another workload: COLLISION"; status=1; }
 done
 echo "--- ports published by Docker containers"
 docker ps --format '{{.Names}}\t{{.Ports}}' 2>/dev/null || echo "docker not readable"

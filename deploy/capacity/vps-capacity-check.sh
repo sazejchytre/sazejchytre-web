@@ -11,8 +11,10 @@
 # PR (image size, container memory limit, idle RSS). Defaults are those
 # measurements; override them once the image changes.
 #
-# Paste the full output into the SC-009 issue. The numbers then go into
-# docs/LAUNCH-CHECKLIST.md with the headroom conclusion in one sentence.
+# The output names the server's processes, images and services: keep it in
+# the owner's private notes. Only the memory, disk and headroom figures go
+# into issue #9 and docs/LAUNCH-CHECKLIST.md, with the one-sentence headroom
+# conclusion (the repository and its issues are public).
 
 set -uo pipefail
 export LC_ALL=C

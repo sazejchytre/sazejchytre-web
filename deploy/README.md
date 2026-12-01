@@ -97,9 +97,13 @@ Until 1 and 2 are done, pushes to `rebuild/v2` produce a failed `Image` run
 
 ## One-time setup: server
 
-Owner, as root, after reading this section. Uses only Docker, Compose, cron,
-curl and flock, which the server already has (Docker 29.10.1, Compose 5.8.1;
-`vps-capacity-check.sh` confirms curl and flock).
+Owner, as root, after reading this section. Uses only Docker with the
+Compose plugin, cron, curl and flock, which the server already has
+(`vps-capacity-check.sh` prints their versions).
+
+Server identifiers, the other workloads on it and their ports are kept out of
+this public repository, as `docs/DEPLOYMENT.md` requires; they are in the
+owner's private notes.
 
 ```bash
 # 1. A deploy user that owns the deployment and may use Docker.
@@ -131,27 +135,27 @@ echo "$GHCR_READ_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
 Docker's credential file then lives in the deploy user's home, mode 600.
 
 Ports: **production `127.0.0.1:12001`, staging `127.0.0.1:12002`.** They do
-not collide with the existing Tenden applications (`127.0.0.1:10101`,
-`127.0.0.1:11002`, diagnostics of 2026-12-01). Availability is verified, not
-assumed, in two places:
+not collide with the ports of the existing workloads known on 2026-12-01.
+Availability is verified, not assumed, in two places:
 
-- before the first deploy, by the owner: `sudo bash
-deploy/capacity/vps-network-check.sh 12001 12002` (read-only, exits
-  non-zero on a collision);
+- before the first deploy, by the owner: `sudo EXISTING_PORTS="<ports of the
+other workloads>" bash deploy/capacity/vps-network-check.sh 12001 12002`
+  (read-only, exits non-zero on a collision);
 - on every deploy, by `deploy.sh`: the port must be free or held by this
   environment's own `app` container, otherwise nothing is started.
 
 Compose project names are `sazejchytre-production` and `sazejchytre-staging`,
-so `docker compose` commands never touch the Tenden projects. `deploy.sh`
-prunes only images of `ghcr.io/sazejchytre/sazejchytre-web` that are not a
-kept release; it never removes any other image.
+so `docker compose` commands never touch another project. `deploy.sh`
+prunes only images of `ghcr.io/sazejchytre/sazejchytre-web` labelled for its
+own environment that are not a kept release; it never removes any other
+image.
 
 ## Reverse proxy, TLS and private staging
 
-Reuse the reverse proxy the server already runs (nginx 1.26.3 in front,
-Apache 2.4.71 behind it, both managed through VPS Centrum), **the same way
-the existing Tenden deployments are published**: a domain or subdomain in VPS
-Centrum, Let's Encrypt from VPS Centrum, proxied to a loopback port. Do not
+Reuse the reverse proxy the server already runs (the hosting-managed web
+server stack administered through VPS Centrum), **the same way the existing
+container workloads on this server are published**: a domain or subdomain in
+VPS Centrum, Let's Encrypt from VPS Centrum, proxied to a loopback port. Do not
 edit hosting-managed configuration files by hand, and do not add a second
 proxy (no Coolify, no Traefik, no Caddy): Compose binds `127.0.0.1` only and
 expects the existing proxy in front.
@@ -209,28 +213,23 @@ regardless of the mode.
 
 ## Firewall assumptions
 
-What is known (owner diagnostics, 2026-12-01):
-
-- IPv4 and IPv6 `INPUT` policy is `ACCEPT`. The host rules cover Docker
-  forwarding and a hosting-managed WAF banlist; there is no general inbound
-  filter on the host.
-- PostgreSQL and several other host services listen on non-loopback
-  interfaces. Whether the hosting provider filters traffic in front of the
-  server is **unverified**.
+This deployment **assumes no host firewall protection at all**. The host's
+firewall state and whether the hosting provider filters traffic in front of
+the server are not recorded here (owner's private notes) and are treated as
+unverified until the procedure below has been run.
 
 What this deployment therefore relies on, and what it does not:
 
 - **The application is never exposed by a port.** Both containers publish on
-  `127.0.0.1` only. With an `ACCEPT` input policy this binding is the only
-  control, and Docker's published ports bypass host firewalls anyway, so
-  never change it to `0.0.0.0` or drop the address. `vps-network-check.sh`
-  lists any container published on all interfaces.
+  `127.0.0.1` only. That binding is the control, independent of any firewall,
+  and Docker's published ports bypass host firewalls anyway, so never change
+  it to `0.0.0.0` or drop the address. `vps-network-check.sh` lists any
+  container published on all interfaces.
 - The public path is the existing reverse proxy on 80/443. Nothing else needs
   to be reachable from outside for this deployment.
-- This deployment does not use the host's PostgreSQL (the database is Neon)
-  and changes **no firewall rule and no host service**. Hosting-managed nginx,
-  Apache, the database, mail, SSH and the WAF banlist are preserved as they
-  are.
+- This deployment does not use any database on the host (the database is
+  Neon) and changes **no firewall rule and no host service**. Hosting-managed
+  web servers, database, mail, SSH and WAF rules are preserved as they are.
 - Outbound: the containers need HTTPS to Neon, Upstash, R2, Stripe, Resend,
   Fakturoid, Turnstile and Ecomail; the server needs `ghcr.io`.
 
@@ -239,11 +238,14 @@ What this deployment therefore relies on, and what it does not:
 On the server, read-only, changes nothing:
 
 ```bash
-sudo bash deploy/capacity/vps-network-check.sh 12001 12002
+sudo EXISTING_PORTS="<ports of the other workloads>" \
+  bash deploy/capacity/vps-network-check.sh 12001 12002
 ```
 
-It lists non-loopback and loopback listeners with their processes, checks the
-two application ports for collisions (including the Tenden ports), lists
+Keep its output private (issue comments are public): it lists the server's
+services. It lists non-loopback and loopback listeners with their processes,
+checks the two application ports for collisions (including the other
+workloads' ports), lists
 container port publications, prints the `INPUT` and `DOCKER-USER` chains for
 IPv4 and IPv6 and the nftables tables, reports which hosting-managed services
 are active, and prints the exact probe commands for the next step.
@@ -256,8 +258,8 @@ nmap -6 -Pn -p <ports the script printed> <server-ipv6>
 ```
 
 Expected: 80, 443 and SSH open; 12001 and 12002 closed or filtered. Any other
-open port (the host PostgreSQL in particular) is a finding for the owner and
-the hosting provider. Closing it is a separate, owner-approved change through
+open port is a finding for the owner and the hosting provider, handled
+privately (`docs/SECURITY.md`, "Disclosure"). Closing it is a separate, owner-approved change through
 VPS Centrum or the provider, not part of SC-009, and is not a prerequisite for
 running this deployment's containers, which do not depend on it.
 
@@ -555,11 +557,10 @@ docker stats --no-stream sazejchytre-staging-app-1
 
 ### VPS, as reported by the owner (planning only)
 
-Before the upgrade (2026-12-01): Debian 13.8, 2 vCPU, 3.8 GiB RAM with
-2.5 GiB used and 1.3 GiB available, 2.2 GiB swap with 606 MiB used, 40 GB
-disk with 16 GB available, Tenden production and staging using ≈ 677 MiB in
-four containers, 30 images in ≈ 10.4 GB (containerd ≈ 11 GB), no OOM event
-in seven days.
+Before the upgrade (2026-12-01): 2 vCPU, 3.8 GiB RAM with 2.5 GiB used and
+1.3 GiB available, swap partly in use, 40 GB disk with 16 GB available, the
+existing container workloads using ≈ 0.7 GiB, about 11 GB of image storage,
+no OOM event in seven days.
 
 The provider has confirmed an upgrade to **8 GB RAM and 60 GB disk, 2 vCPU**.
 **Not verified at operating-system level yet.** The planning assumption
@@ -597,17 +598,19 @@ is to be confirmed by running the two read-only scripts below on the server.
 
 ```bash
 bash deploy/capacity/vps-capacity-check.sh 438 768 130
-sudo bash deploy/capacity/vps-network-check.sh 12001 12002
+sudo EXISTING_PORTS="<ports of the other workloads>" \
+  bash deploy/capacity/vps-network-check.sh 12001 12002
 ```
 
 `vps-capacity-check.sh` reports RAM, swap, memory pressure, recent OOM
 kills, top processes, disk (including Docker's root), Docker and Compose
 versions, live container usage, log options, the two ports and a computed
-headroom for the four scenarios above. Run it once after the upgrade with
-both Tenden environments running, and once more after the first staging
-deploy, with the staging container under the load command above. Paste the
-output into issue #9; the numbers and the one-sentence conclusion then go
-into `docs/LAUNCH-CHECKLIST.md`.
+headroom for the scenarios above. Run it once after the upgrade with the
+existing workloads running, and once more after the first staging deploy,
+with the staging container under the load command above. Both outputs name
+the server's processes and services: keep them in the owner's private notes,
+and put only the memory, disk and headroom figures into issue #9 and
+`docs/LAUNCH-CHECKLIST.md`, with the one-sentence conclusion.
 
 If the measured headroom is thin, the options for the owner are, in order of
 cost: run staging only when needed (`docker compose stop`); lower the limits
