@@ -11,8 +11,11 @@
  *
  * Known limit: until hydration, a visitor with a stored light preference
  * gets the server's dark-default name ("Přepnout na světlý režim") on a page
- * that is already light. Hydration corrects it. Fixing it earlier would give
- * the head script a second job, which the theme rules (handoff 6.15) forbid.
+ * that is already light. Hydration corrects it. A stylesheet-only remedy
+ * exists (two visually hidden names inside the button, switched by the theme
+ * attribute), but it replaces `aria-label`, which is how the approved
+ * behaviour names this toggle (handoff 6.15), so it is the owner's decision.
+ * The head script would not change either way.
  *
  * Clicking writes the attribute and the stored preference. Nothing animates.
  */

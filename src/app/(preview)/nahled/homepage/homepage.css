@@ -447,6 +447,29 @@ html:has(.v3) {
   color: var(--ink);
 }
 
+/* Narrow columns only (derived: the artifact draws 390). At 36px the widest
+   headline word needs a 320px column; a narrower one would push it past the
+   gutter and the `overflow-x: clip` on `.v3` would cut it off (WCAG 1.4.10
+   reflow). Below 320px the headline scales with its column instead, keeping
+   the 36/38 ratio. The condition is the column, not the viewport, because a
+   classic scrollbar narrows the column without narrowing the viewport. With
+   no scrollbar this means viewports below 368px; at both reference widths
+   nothing here applies. `reflow.test.ts` measures the rendered text. */
+@media (max-width: 47.9375rem) {
+  /* Mobile band only: containment must not touch the desktop grid, whose
+     text column takes its width from the headline. */
+  .v3-hero__text {
+    container: v3-headline / inline-size;
+  }
+}
+
+@container v3-headline (max-width: 319.98px) {
+  .v3-h1 {
+    font-size: calc(100cqi / 9.2);
+    line-height: calc(38 / 36);
+  }
+}
+
 .v3-accent {
   color: var(--accent);
 }
