@@ -272,7 +272,7 @@ new_env staging; publish "$SHA_A"; printf 'DATABASE_URL=postgresql://sc_migrator
 D deploy "$SHA_A-staging" --no-migrate >/dev/null; D stop --recovery >/dev/null
 out="$(D migrate-status "$SHA_A-staging")"; expect_refused "L1 migrate-status refused during a recovery freeze" "MAINTENANCE" "$out"
 new_env staging; publish "$SHA_A"; printf 'DATABASE_URL=postgresql://sc_migrator:pw@db.invalid:5432/app\n' >$E/migrate.env; chmod 600 $E/migrate.env
-( exec 9>$E/state/ops.lock; flock 9; sleep 8 ) & holder=$!; sleep 1
+mkdir -p $E/state; ( exec 9>$E/state/ops.lock; flock 9; sleep 8 ) & holder=$!; sleep 1
 out="$(D migrate-status "$SHA_A-staging")"; wait "$holder"
 expect_refused "L1 migrate-status refused while another operation holds the lock" "holds the environment lock" "$out"
 
