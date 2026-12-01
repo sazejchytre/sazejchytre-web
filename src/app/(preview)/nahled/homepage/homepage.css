@@ -873,17 +873,19 @@ html:has(.v3) {
   height: 16px;
 }
 
-/* KPIs. Mobile: a 2 by 2 grid of bordered tiles, no captions. */
+/* KPIs. Mobile: bordered tiles two by two, no captions. A tile whose value
+   needs more than half the row (wide fallback fonts, widened text) takes a
+   row of its own, so the value is neither split nor pushed past the page. */
 .v3-kpis {
-  display: grid;
-  /* The tracks may be narrower than their longest value, so that it wraps
-     rather than widening the grid past the page. */
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   margin: 0;
 }
 
 .v3-kpi {
+  flex: 1 1 calc(50% - 6px);
+  max-width: 100%;
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 16px;
@@ -925,6 +927,7 @@ html:has(.v3) {
   }
 
   .v3-kpis {
+    display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 0;
     padding-top: 8px;

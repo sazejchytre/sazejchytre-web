@@ -274,6 +274,14 @@ describe('text spacing overrides lose no content (WCAG 1.4.12)', () => {
       summarise(fallback.pairs, (pair) => pair.normal.split),
       [],
     )
+    // The wide font is wider than any real fallback, so the largest figures
+    // may have to wrap in it. A tile can make room instead, and must.
+    assert.deepEqual(
+      summarise(wide.pairs, (pair) =>
+        pair.normal.split.filter((entry) => entry.startsWith('.v3-kpi')),
+      ),
+      [],
+    )
   })
 
   it('clips, spills and overlaps nothing with the override', () => {
