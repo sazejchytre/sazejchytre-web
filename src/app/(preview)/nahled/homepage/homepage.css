@@ -547,6 +547,8 @@ html:has(.v3) {
 }
 
 .v3-dash__figure {
+  /* Lets a figure wider than the card wrap instead of overflowing it. */
+  min-width: 0;
   font: 800 52px/52px var(--font-display);
   letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
@@ -874,7 +876,9 @@ html:has(.v3) {
 /* KPIs. Mobile: a 2 by 2 grid of bordered tiles, no captions. */
 .v3-kpis {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* The tracks may be narrower than their longest value, so that it wraps
+     rather than widening the grid past the page. */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin: 0;
 }

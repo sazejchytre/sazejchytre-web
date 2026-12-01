@@ -19,7 +19,8 @@
  * from 320 to 390px and representative tablet and desktop widths, with and
  * without a classic scrollbar. The light theme (which changes no geometry)
  * and the open mobile navigation are checked at representative widths. The
- * fallback fonts and the focused skip link are checked too.
+ * fallback fonts, a wide fallback font and the focused skip link are checked
+ * too.
  *
  * Three injected faults (a clipping box, an overlap, a removed paragraph)
  * prove that each kind of check can fail.
@@ -51,6 +52,13 @@ const REPRESENTATIVE = [
 /** Fallback fonts are platform dependent; representative widths. */
 const FALLBACK_WIDTHS = [320, 344, 360, 368, 390, 768, 1024, 1280, 1440]
 const SKIP_LINK_WIDTHS = [320, 390, 1440]
+/**
+ * A font as wide as the widest platform fallback (Verdana, or DejaVu Sans on
+ * Linux), so that the layout's tolerance for wide fallbacks does not depend on
+ * which fonts a machine happens to have.
+ */
+const WIDE_FONT =
+  '.v3 *{font-family:Verdana,"DejaVu Sans",sans-serif!important}'
 /** The mobile navigation exists below this width. */
 const DESKTOP = 1280
 
@@ -90,7 +98,7 @@ doc.head.append(override, fault)
 const menu = doc.querySelector('.v3-menu')
 const state = (s, spaced, css = '') => {
   const edge = setViewport(s.width, s.theme, s.scrollbar)
-  override.textContent = spaced ? SPACING : ''
+  override.textContent = FONT + (spaced ? SPACING : '')
   fault.textContent = css
   menu.hidden = !s.menu
   doc.documentElement.getBoundingClientRect()
@@ -135,7 +143,7 @@ const skipLink = []
 for (const width of SKIP_LINK_WIDTHS) {
   for (const spaced of [false, true]) {
     const edge = setViewport(width, 'dark', false)
-    override.textContent = spaced ? SPACING : ''
+    override.textContent = FONT + (spaced ? SPACING : '')
     fault.textContent = ''
     frame.focus()
     link.focus()
@@ -194,13 +202,14 @@ const lost = ({ normal, spaced }: Pair): string[] => {
   ]
 }
 
-const run = async (webFonts: boolean, widths: number[]) =>
+const run = async (webFonts: boolean, widths: number[], font = '') =>
   measureInBrowser<Report>(
     await previewDocument({ webFonts }),
     {
       WIDTHS: widths,
       REPRESENTATIVE,
       SPACING,
+      FONT: font,
       FAULTS,
       DESKTOP,
       SKIP_LINK_WIDTHS,
@@ -211,10 +220,12 @@ const run = async (webFonts: boolean, widths: number[]) =>
 describe('text spacing overrides lose no content (WCAG 1.4.12)', () => {
   let web: Report
   let fallback: Report
+  let wide: Report
 
   before(async () => {
     web = await run(true, [...NARROW, ...WIDE])
     fallback = await run(false, FALLBACK_WIDTHS)
+    wide = await run(false, FALLBACK_WIDTHS, WIDE_FONT)
   })
 
   it('applies all four spacing values at once', () => {
@@ -254,6 +265,17 @@ describe('text spacing overrides lose no content (WCAG 1.4.12)', () => {
     )
   })
 
+  it('breaks no figure across lines without the override', () => {
+    assert.deepEqual(
+      summarise(web.pairs, (pair) => pair.normal.split),
+      [],
+    )
+    assert.deepEqual(
+      summarise(fallback.pairs, (pair) => pair.normal.split),
+      [],
+    )
+  })
+
   it('clips, spills and overlaps nothing with the override', () => {
     assert.deepEqual(
       summarise(web.pairs, (pair) => pair.spaced.problems),
@@ -280,6 +302,18 @@ describe('text spacing overrides lose no content (WCAG 1.4.12)', () => {
       [],
     )
     assert.deepEqual(summarise(fallback.pairs, lost), [])
+  })
+
+  it('holds with a wide fallback font, with and without the override', () => {
+    assert.deepEqual(
+      summarise(wide.pairs, (pair) => pair.normal.problems),
+      [],
+    )
+    assert.deepEqual(
+      summarise(wide.pairs, (pair) => pair.spaced.problems),
+      [],
+    )
+    assert.deepEqual(summarise(wide.pairs, lost), [])
   })
 
   it('keeps the focused skip link whole', () => {

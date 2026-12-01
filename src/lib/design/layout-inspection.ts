@@ -18,6 +18,9 @@
  *   - content loss is the caller's comparison: `text` and `controls` list
  *     what is visible, by document position, so two states can be compared.
  *
+ * `split` lists figures drawn over two lines. Under a user's override that
+ * can be the only way to keep one whole in view; without it, it is a fault.
+ *
  * A glyph box is taller than a tight line (the display headings set a line
  * height under 1.1), so vertical overshoot up to that difference, and
  * overlaps under a quarter of a line, are not problems.
@@ -31,6 +34,8 @@ export type Inspection = {
   controls: number[]
   /** Every character on the page, hidden or not. */
   content: string
+  /** Figures drawn over more than one line. */
+  split: string[]
 }
 
 /** Defines `inspect(edge)`; needs the harness helpers. */
@@ -52,6 +57,11 @@ const isBox = (style) =>
 const lineOutside = (r, leading, box) =>
   leading > 0 &&
   (r.top - leading < box.top - TOLERANCE || r.bottom + leading > box.bottom + TOLERANCE)
+
+// Numbers a reader compares; breaking one across lines misreads easily.
+const FIGURES =
+  '.v3-dash__figure, .v3-roi, .v3-dash__stat-value, .v3-metric__figure, ' +
+  '.v3-kpi__value, .v3-cell--odds, .v3-cell--profit, .v3-free__profit'
 
 const inspect = (edge) => {
   const problems = new Set()
@@ -143,6 +153,10 @@ const inspect = (edge) => {
     text: text.map((entry) => entry.index),
     controls: controls.map((entry) => entry.index),
     content: page.textContent,
+    split: [...page.querySelectorAll(FIGURES)]
+      .flatMap((element) => textNodes(element))
+      .filter((node) => new Set(boxes(node).map((r) => Math.round(r.top))).size > 1)
+      .map(labelOf),
   }
 }
 `
