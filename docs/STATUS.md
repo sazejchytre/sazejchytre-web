@@ -168,7 +168,7 @@ Stripe's approval is owner-reported, with the original pending verification.
 | ---- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1    | **Private staging for the client**                 | PR #42 approved and merged (CI is red without it); SC-017 (PR #20) verified and merged, for the private mode; SC-009 deployment configuration; SC-016 staging services; SC-015 operator details (a production build fails in the footer without them)                                                                                               |
 | 2    | **Registration and sign-in, on staging only**      | SC-018, then SC-021 (three PRs), with the Resend domain verified; SC-019 (PR #33) for the operator's administration                                                                                                                                                                                                                                 |
-| 3    | **Test-mode checkout and subscription management** | the open D-006 decisions; SC-008 and SC-014 in parallel (the account subscription view is SC-014's); SC-025; SC-011 for the leak tests; then the SC-010 test-mode run                                                                                                                                                                               |
+| 3    | **Test-mode checkout and subscription management** | SC-008 and SC-025 (backend contract, reservation and allocation schema) in parallel; then SC-014 (UI on the contract); SC-011 for the leak tests; then the SC-010 test-mode run                                                                                                                                                                     |
 | 4    | **Production payments**                            | the A1 gates (PR #35 with D-025, SC-024, SC-026, SC-027 stage 1, SC-012, SC-013, the D-025 Neon prerequisites); SC-021 for accounts; SC-010, SC-025, SC-011, SC-012 for Phase B (CSP included), SC-027 stage 3; the verified Stripe confirmation; Fakturoid live checked by the accountant; subscription terms reviewed; the owner enables payments |
 
 **Parallel lanes.** No two lanes share an owned file.
@@ -177,7 +177,7 @@ Stripe's approval is owner-reported, with the original pending verification.
 - **Administration:** PR #33, then SC-026.
 - **Record:** PR #35 (D-025), SC-024, then SC-027 stage 1.
 - **Deployment:** SC-009 and SC-011, starting now.
-- **Payments:** SC-008 and SC-014 now; SC-025 when Codex returns (2026-12-04); then SC-010.
+- **Payments:** SC-008 now and SC-025 when Codex returns (2026-12-04), then SC-014, then SC-010.
 
 **Deferred until after paid launch** (cosmetic or low risk, not a gate):
 
@@ -194,10 +194,8 @@ Stripe's approval is owner-reported, with the original pending verification.
 2. SC-015 operator details.
 3. SC-016 staging services, Stripe test-mode keys, a separate Fakturoid test account and the VPS.
 4. The original Stripe confirmation and its conditions, kept privately.
-5. The D-006 open items: founding limit, eligibility, grace period.
-6. The reservation-table ownership question (SC-014 or SC-025).
-7. A reviewer for the queue until Codex returns (D-023).
-8. A legal review of the subscription terms: withdrawal right, cancellation, price retention.
+5. A reviewer for the queue until Codex returns (D-023).
+6. A legal review of the subscription terms: withdrawal right, cancellation, price retention.
 
 ## Check results on `main`
 

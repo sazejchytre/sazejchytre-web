@@ -50,8 +50,10 @@ One subscription, one entitlement level, two monthly prices.
 - **Not in the MVP:** annual billing, trials, further tiers, coupons and gift
   subscriptions.
 - **Stripe:** one product with two recurring monthly prices.
-- **Pending:** the founding-member limit and eligibility, and the grace period
-  for failed payments (D-006 point 7).
+- **Founding members:** at most 100, and only a new customer's first
+  subscription. A paid allocation is never released, while an abandoned
+  unpaid checkout releases its reservation.
+- **Zero-day grace period:** no unpaid access while payments are retried.
 - **Obsolete:** the seeded plans Start, Pro and Insider and their yearly prices
   in `src/seed/billing.ts`. They are replaced in SC-014 and are never sold.
 

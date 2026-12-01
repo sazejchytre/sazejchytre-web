@@ -94,7 +94,7 @@ contents of the mobile navigation panel, the destinations of every link, and
 the tablet band's exact arrangement, which is derived rather than designed and
 is reviewed from screenshots at 768, 1024 and 1279 px.
 
-## D-006 · 2026-12-01 · Accepted (owner), with open items
+## D-006 · 2026-12-01 · Accepted (owner)
 
 **One subscription, two monthly prices.** Confirmed by the client and the
 owner on 2026-12-01. It replaces the entry of 2026-11-27 and the seeded Start,
@@ -103,7 +103,8 @@ Pro and Insider plans with their yearly prices, which are obsolete.
 1. **Product.**
    - One subscription product with one entitlement level.
    - **Standard price: 399 CZK a month. Founding-member price: 299 CZK a
-     month.** Both give identical access.
+     month**, for at most **100 founding members**. Both give identical
+     access.
    - Monthly recurring billing.
    - Cancellation at any time, with access until the paid billing period ends.
    - **An existing subscriber keeps the original price while the subscription
@@ -122,39 +123,47 @@ Pro and Insider plans with their yearly prices, which are obsolete.
      the checkout itself. A price id, an amount or a product id sent by the
      client is never used. The allowed price ids come from server-side
      configuration only.
-   - **The founding-member limit cannot be exceeded,** concurrent checkouts
-     included:
+   - **Eligibility.** Only a new customer buying a first subscription
+     qualifies: a customer account that has never had a subscription of any
+     kind, in any state. The server checks this before reserving.
+   - **The limit of 100 cannot be exceeded,** concurrent checkouts included:
      - a place is reserved atomically, under a database constraint or lock,
        before a checkout session is created;
-     - a reservation expires with the session and is released on failure;
-     - it becomes permanent only on a confirmed payment;
-     - provider events are checked against the reservation. A founding-price
-       subscription without a valid reservation is reported to the owner and
-       never counted silently.
+     - **an allocation that was paid for is consumed permanently.** It is
+       never released, not after a cancellation, not after a failed payment
+       and not after the subscription ends;
+     - **an abandoned or expired unpaid reservation is released safely.** The
+       reservation outlives its checkout session, and it is released only once
+       the provider has reported the session as expired or failed, or once its
+       own expiry has passed beyond the session's. A release is idempotent;
+     - provider events are checked against the allocation. A founding-price
+       payment without a valid reservation, or one arriving after its release,
+       is reported to the owner and never counted silently beyond the limit.
    - **The agreed price is retained.**
      - A subscription keeps its price for its whole life and is never migrated.
      - Subscription management, the provider's customer portal included, cannot
        switch between the two prices.
-     - A new subscription after the old one has ended follows the eligibility
-       in force at that time.
+     - A new subscription after the old one has ended is not a first
+       subscription, so it is at the standard price.
    - **Cancellation.** It takes effect at the end of the period and can be
      revoked until then. Access lasts to the end of the period. An immediate
      termination, by refund or by the operator, has its own documented effect
      on access and invoicing.
-   - **Failed payments, retries and recovery.** The provider's retry schedule
-     applies, and each state has documented behaviour:
-     - a payment recovered within the retries leaves the subscription
-       uninterrupted, and the price is retained;
-     - once retries are exhausted the subscription ends, access ends and the
-       retained price lapses;
-     - access while a payment is past due follows the grace-period policy, which
-       is open (point 7).
+   - **Failed payments, retries and recovery. Zero-day grace period.** Access
+     ends exactly when the paid period ends. Each state has documented
+     behaviour:
+     - while a payment is past due, the provider may keep retrying, and **no
+       unpaid access is granted**;
+     - a payment recovered within the retries restores access from that
+       moment, the subscription stays uninterrupted and its price is retained;
+     - once the retries are exhausted the subscription ends, the retained price
+       lapses, and the founding allocation stays consumed.
    - **Entitlement and invoicing follow the actual paid subscription.**
      - Access is derived from our own database, from confirmed payment events.
      - Each paid period produces exactly one accounting document with the amount
        actually paid, 299 or 399 CZK, under the operator's VAT status.
      - Replays and recovery never duplicate a document (SC-025, SC-027).
-   - **Recovery.** After a restore, the founding-member count and the
+   - **Recovery.** After a restore, the consumed allocations and the open
      reservations are reconciled against the provider (SC-027 stage 3). New
      founding-member checkouts stay closed until that is done.
    - **Presentation.** The founding offer is stated factually. No countdown and
@@ -165,13 +174,25 @@ Pro and Insider plans with their yearly prices, which are obsolete.
    owner-reported approval. Before live payments, the original written
    confirmation and any conditions it carries must be verified and kept in
    private documentation. Test-mode work does not wait for that.
-7. **Open, for the owner:**
-   - **The founding-member limit.** 100 is recommended and not approved.
-   - **Eligibility:** who qualifies and until when, whether one place per
-     person, and whether a place freed by a cancellation returns.
-   - **The grace period for failed payments.**
-   - **Legal presentation of the founding price and the withdrawal-right
-     consent for digital content,** both for legal review.
+7. **Decided by the owner on 2026-12-01:**
+   - the limit of 100 founding members;
+   - eligibility for first subscriptions only;
+   - permanently consumed allocations and safely released unpaid reservations;
+   - the zero-day grace period.
+8. **Ownership, without a cycle:**
+   - **SC-025** owns the reservation and allocation schema and the billing
+     backend contract: eligibility, price selection, reservation, checkout
+     creation with the server-chosen price, and consumption and release from
+     provider events. It is verified with database tests and the fake provider
+     adapter.
+   - **SC-014** owns the checkout and account UI, and uses that contract only.
+   - **SC-010** verifies both end to end in the provider's test mode.
+
+   The order is SC-025, then SC-014, then SC-010. SC-025 no longer waits for
+   SC-010.
+
+9. **Still open, for legal review:** the presentation of the founding price
+   and the withdrawal-right consent for digital content.
 
 ## D-007 · 2026-11-27 · Proposed
 
