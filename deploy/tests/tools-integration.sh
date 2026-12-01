@@ -80,6 +80,40 @@ printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_migrator
 expect_fail "runtime = migration role (schema owner) refused" "owns no table|same role" tools --env-file "$W/roles-same.env" "$TOOLS" role-check
 printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_member mempw)" "$(url sc_migrator migpw)" >"$W/roles-member.env"
 expect_fail "runtime that is a member of the migration role refused" "owns no table|member of the migration role" tools --env-file "$W/roles-member.env" "$TOOLS" role-check
+# M4: NOINHERIT membership still allows SET ROLE, so it counts.
+psql_owner <<'SQL'
+CREATE ROLE sc_tableowner NOLOGIN;
+CREATE TABLE public.sc_probe (id int);
+ALTER TABLE public.sc_probe OWNER TO sc_tableowner;
+CREATE ROLE sc_noinherit LOGIN PASSWORD 'nipw' NOINHERIT IN ROLE sc_tableowner;
+CREATE ROLE sc_srr LOGIN PASSWORD 'srrpw';
+GRANT SET ON PARAMETER session_replication_role TO sc_srr;
+GRANT USAGE ON SCHEMA public, auth TO sc_noinherit, sc_srr;
+SQL
+printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_noinherit nipw)" "$(url sc_migrator migpw)" >"$W/roles-noinherit.env"
+expect_fail "M4 runtime with NOINHERIT membership in a table owner refused" "owns no table" tools --env-file "$W/roles-noinherit.env" "$TOOLS" role-check
+printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_srr srrpw)" "$(url sc_migrator migpw)" >"$W/roles-srr.env"
+expect_fail "M4 runtime allowed to SET session_replication_role refused" "session_replication_role" tools --env-file "$W/roles-srr.env" "$TOOLS" role-check
+psql_owner <<'SQL'
+DROP TABLE public.sc_probe;
+REVOKE USAGE ON SCHEMA public, auth FROM sc_noinherit, sc_srr;
+REVOKE SET ON PARAMETER session_replication_role FROM sc_srr;
+DROP ROLE sc_noinherit; DROP ROLE sc_srr; DROP ROLE sc_tableowner;
+SQL
+printf 'RUNTIME_DATABASE_URL=%s\nROLE_CHECK_MIGRATION=1\n' "$(url sc_runtime runpw)" >"$W/roles-nomig.env"
+expect_fail "M1 migration requested without a migration credential refused" "MIGRATION_DATABASE_URL is not set" tools --env-file "$W/roles-nomig.env" "$TOOLS" role-check
+
+echo "== H1: no database password on any command line"
+# psql's own argv, read by a \! child from /proc/<psql>/cmdline, with the URL
+# exactly as the tools build it. Real libpq must still connect (passfile).
+psql_owner -c "ALTER ROLE sc_runtime PASSWORD 'run@pw'" >/dev/null
+h1="$(tools -e U="$(url sc_runtime 'run%40pw')" --entrypoint bash "$TOOLS" -c '
+  die() { echo "die: $*"; exit 1; }
+  eval "$(sed -n "/^pg_url() {\$/,/^}\$/p" /usr/local/bin/sc-backup-tool)"
+  u="$(pg_url "$U" t)" || exit 1
+  psql "$u" -XAtq -c "\\! tr \"\\0\" \" \" </proc/\$PPID/cmdline" 2>&1' 2>&1)"
+psql_owner -c "ALTER ROLE sc_runtime PASSWORD 'runpw'" >/dev/null
+grep -q 'passfile=' <<<"$h1" && ! grep -q 'run@pw\|run%40pw' <<<"$h1" && ok "H1 psql argv carries a passfile, not the password" || ko "H1 argv" "$h1"
 
 echo "== signed backup in one snapshot"
 ssh-keygen -q -t ed25519 -N '' -C sazejchytre-backup-staging -f "$W/sign" >/dev/null
@@ -202,9 +236,12 @@ for inj in PGOPTIONS=-csession_replication_role=replica PGSSLMODE=disable PGHOST
   PGLOCALEDIR=/tmp/evil SSL_CERT_FILE=/tmp/evil.pem HTTPS_PROXY=http://proxy.invalid:3128 AWS_ENDPOINT_URL=https://elsewhere.invalid; do
   cfg_fail "injection guard: ${inj%%=*} refused" "configuration injection" --env-file "$W/reader.env" -e "$inj" "${P[@]}"
 done
-# The __dump exception covers only psql's two compiled paths, nothing else.
-expect_fail "injection guard: __dump with PGOPTIONS refused" "configuration injection" \
-  tc --env-file "$W/reader.env" -e PGOPTIONS=-csession_replication_role=replica -e PGSYSCONFDIR=/tmp/evil "$TOOLS" __dump
+# __dump runs only as the child of backup in the same container (nonce in its
+# private /tmp); called directly it is refused, whatever it is given.
+expect_fail "__dump called directly refused" "internal to backup" \
+  tc --env-file "$W/reader.env" -e PGSYSCONFDIR=/tmp/evil "$TOOLS" __dump
+expect_fail "__dump called directly with a guessed nonce refused" "internal to backup" \
+  tc --env-file "$W/reader.env" -e SC_DUMP_NONCE=00112233445566778899aabbccddeeff "$TOOLS" __dump
 cfg_fail "B12 bucket of another environment refused" "does not belong to the staging environment" --env-file "$W/reader.env" -e R2_BACKUP_BUCKET=sc-production-backups "${P[@]}"
 cfg_fail "B12 invalid bucket name refused" "not a valid bucket name" --env-file "$W/reader.env" -e R2_BACKUP_BUCKET=SC_Staging_Backups "${P[@]}"
 cfg_fail "B9 reader role without the reader pair (writer only) refused" "reader credentials" --env-file "$W/writer-only.env" "${P[@]}"

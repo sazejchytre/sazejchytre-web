@@ -25,6 +25,30 @@ die() { echo "sc-backup-tool: $*" >&2; exit 1; }
 require() { local n; for n in "$@"; do [[ -n "${!n:-}" ]] || die "$n is not set"; done; }
 SIG_NAMESPACE=sazejchytre-backup
 
+# pg_url <url> <tag>: a database URL that is safe to put on argv. Container
+# processes are host processes, and their command lines are readable by every
+# local user; the environment is not. The password moves from the URL into a
+# mode-600 libpq passfile under /tmp (a per-container tmpfs), named by the
+# passfile connection parameter; the printed URL carries no password.
+pg_url() {
+  local url="$1" tag="$2" scheme rest userinfo user pw esc file
+  [[ "$url" =~ ^(postgres(ql)?://)(.+)$ ]] || die "$tag database URL must start with postgresql://"
+  scheme="${BASH_REMATCH[1]}" rest="${BASH_REMATCH[3]}"
+  [[ "$rest" == *@* ]] || { printf '%s' "$url"; return 0; }
+  userinfo="${rest%@*}" rest="${rest##*@}"
+  [[ "$userinfo" == *:* ]] || { printf '%s' "$url"; return 0; }
+  user="${userinfo%%:*}" pw="${userinfo#*:}"
+  [[ "$pw" =~ ^([^%\\]|%[0-9A-Fa-f]{2})*$ ]] || die "$tag database URL: malformed password encoding"
+  [[ "$pw" =~ %0[0AaDd] ]] && die "$tag database URL: password contains a control character"
+  pw="$(printf '%b' "${pw//%/\\x}")"
+  esc="${pw//\\/\\\\}"; esc="${esc//:/\\:}"
+  file="/tmp/pgpass.$tag"
+  printf '*:*:*:*:%s\n' "$esc" >"$file"
+  chmod 600 "$file"
+  if [[ "$rest" == *\?* ]]; then printf '%s%s@%s&passfile=%s' "$scheme" "$user" "$rest" "$file"
+  else printf '%s%s@%s?passfile=%s' "$scheme" "$user" "$rest" "$file"; fi
+}
+
 # ---------------------------------------------------------------------------
 # R2 remote. Built ONLY here, from validated parts; nothing in the
 # environment may describe, redirect or reconfigure it.
@@ -123,6 +147,8 @@ cmd_backup() {
   [[ "$AGE_RECIPIENT" == age1* ]] || die "AGE_RECIPIENT must be an age public key (age1...)"
   [[ "$BACKUP_PREFIX" =~ ^(staging|production)$ ]] || die "BACKUP_PREFIX must be staging or production"
   configure_remote writer "$BACKUP_PREFIX"
+  local db
+  db="$(pg_url "$BACKUP_DATABASE_URL" backup)"
 
   local key=""
   if [[ "${BACKUP_SIGNING_KEY_STDIN:-0}" == 1 ]]; then
@@ -146,6 +172,9 @@ cmd_backup() {
   # exactly the archive. The dump pipeline writes its own exit status.
   local inv=/tmp/inventory.txt status=/tmp/dump.status script=/tmp/backup.sql
   export SC_OBJECT="$object" SC_SHA_FILE="$sha_file" SC_STATUS="$status"
+  SC_DUMP_NONCE="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  printf '%s' "$SC_DUMP_NONCE" >/tmp/dump.nonce
+  export SC_DUMP_NONCE
   {
     printf '%s\n' '\set ON_ERROR_STOP 1'
     printf '%s\n' 'begin transaction isolation level repeatable read read only;'
@@ -157,11 +186,11 @@ cmd_backup() {
     printf '%s\n' '\! /usr/local/bin/sc-backup-tool __dump'
     printf '%s\n' 'commit;'
   } >"$script"
-  psql "$BACKUP_DATABASE_URL" -XAtq -f "$script" || die "snapshot session failed"
+  psql "$db" -XAtq -f "$script" || die "snapshot session failed"
   [[ "$(cat "$status" 2>/dev/null)" == 0 ]] || die "pg_dump | age | upload failed (status $(cat "$status" 2>/dev/null || echo none))"
   grep -q '^migration_head=' "$inv" && grep -q '^table=' "$inv" || die "inventory incomplete"
   snap="$(cat /tmp/snapshot.id 2>/dev/null || echo unknown)"
-  server_version="$(psql "$BACKUP_DATABASE_URL" -XAtqc 'show server_version' 2>/dev/null || echo unknown)"
+  server_version="$(psql "$db" -XAtqc 'show server_version' 2>/dev/null || echo unknown)"
 
   local waited=0
   while [[ ! -s "$sha_file" && $waited -lt 20 ]]; do sleep 0.5; waited=$((waited + 1)); done
@@ -198,8 +227,10 @@ cmd_dump() {
   # Inherits the remote that configure_remote built in cmd_backup (writer).
   require BACKUP_DATABASE_URL AGE_RECIPIENT SC_REMOTE SC_SNAPSHOT SC_OBJECT SC_SHA_FILE SC_STATUS
   printf '%s' "$SC_SNAPSHOT" >/tmp/snapshot.id
+  local db
+  db="$(pg_url "$BACKUP_DATABASE_URL" dump)"
   set +e
-  pg_dump --format=custom --compress=6 --no-password --snapshot="$SC_SNAPSHOT" "$BACKUP_DATABASE_URL" |
+  pg_dump --format=custom --compress=6 --no-password --snapshot="$SC_SNAPSHOT" "$db" |
     age --encrypt --recipient "$AGE_RECIPIENT" |
     tee >(sha256sum | awk '{print $1}' >"$SC_SHA_FILE") |
     rclone rcat --s3-upload-cutoff 64M "${SC_REMOTE}/${SC_OBJECT}"
@@ -223,6 +254,8 @@ cmd_restore_check() {
   [[ "$RESTORE_DATABASE_URL" =~ ^postgresql://sc_restore:[^@]+@sc-restore-db-[a-z0-9]+:5432/sc_restore_verify$ ]] ||
     die "refusing: RESTORE_DATABASE_URL is not a restore-verify.sh disposable database"
   [[ "${1:-}" == - ]] || die "restore-check reads its inputs from stdin (restore-verify.sh)"
+  local rdb
+  rdb="$(pg_url "$RESTORE_DATABASE_URL" restore)"
   tar -C /work -xf - || die "could not read the input stream"
   local w=/work
   [[ -s $w/backup.dump.age && -s $w/identity.txt && -s $w/backup.manifest ]] || die "archive, identity or manifest missing"
@@ -248,7 +281,7 @@ cmd_restore_check() {
   pg_restore --list "$plain" >$w/full.list || die "archive is not a readable pg_dump custom archive"
   grep -v -E 'pg_cron|SCHEMA - cron|cron\.' $w/full.list >"$list" || true
   set +e
-  pg_restore --no-owner --no-privileges --use-list="$list" --dbname="$RESTORE_DATABASE_URL" "$plain" 2>"$errors"
+  pg_restore --no-owner --no-privileges --use-list="$list" --dbname="$rdb" "$plain" 2>"$errors"
   local status=$?
   set -e
   rm -f "$plain"
@@ -259,7 +292,7 @@ cmd_restore_check() {
 
   # Compare the restored database with the inventory taken in the backup's
   # own snapshot. Any difference fails.
-  psql "$RESTORE_DATABASE_URL" -XAtq -v ON_ERROR_STOP=1 -f - <<<"$INVENTORY_SQL" | sort >$w/restored.inv
+  psql "$rdb" -XAtq -v ON_ERROR_STOP=1 -f - <<<"$INVENTORY_SQL" | sort >$w/restored.inv
   grep -E '^(migration_head|migration_count|table|trigger)=' $w/backup.manifest | sort >$w/expected.inv
   if ! diff -u $w/expected.inv $w/restored.inv >$w/inv.diff; then
     sed 's/^/  /' $w/inv.diff | head -n 40 >&2
@@ -285,38 +318,48 @@ cmd_restore_check() {
 
 cmd_role_check() {
   require RUNTIME_DATABASE_URL
-  local fail=0 q runtime_user
+  if [[ "${ROLE_CHECK_MIGRATION:-0}" == 1 ]]; then
+    require MIGRATION_DATABASE_URL
+  fi
+  local fail=0 runtime_user rt mg=""
+  rt="$(pg_url "$RUNTIME_DATABASE_URL" runtime)"
+  if [[ -n "${MIGRATION_DATABASE_URL:-}" ]]; then mg="$(pg_url "$MIGRATION_DATABASE_URL" migration)"; fi
   q() { psql "$1" -XAtq -v ON_ERROR_STOP=1 -c "$2"; }
-  runtime_user="$(q "$RUNTIME_DATABASE_URL" 'select current_user')" || die "cannot connect with the runtime credential"
+  runtime_user="$(q "$rt" 'select current_user')" || die "cannot connect with the runtime credential"
   check() { if [[ "$2" == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1 (got $2)"; fail=1; fi; }
+  # Every role the runtime role can become: itself and every role it is a
+  # MEMBER of, inherited or not (a NOINHERIT member can still SET ROLE).
+  local reach="(select oid from pg_roles where pg_has_role(current_user, oid, 'MEMBER'))"
 
   check "runtime role has no superuser/createrole/createdb/replication/bypassrls attribute" \
-    "$(q "$RUNTIME_DATABASE_URL" "select (rolsuper or rolcreaterole or rolcreatedb or rolreplication or rolbypassrls)::text from pg_roles where rolname = current_user")" false
+    "$(q "$rt" "select (rolsuper or rolcreaterole or rolcreatedb or rolreplication or rolbypassrls)::text from pg_roles where rolname = current_user")" false
   check "runtime role inherits no such attribute through role membership" \
-    "$(q "$RUNTIME_DATABASE_URL" "select coalesce(bool_or(rolsuper or rolcreaterole or rolcreatedb or rolreplication or rolbypassrls), false)::text from pg_roles r where r.rolname <> current_user and pg_has_role(current_user, r.oid, 'MEMBER')")" false
-  check "runtime role owns no table, view, sequence or index (cannot ALTER/DISABLE TRIGGER)" \
-    "$(q "$RUNTIME_DATABASE_URL" "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_' and pg_has_role(current_user, c.relowner, 'USAGE')")" 0
-  check "runtime role owns no function or schema" \
-    "$(q "$RUNTIME_DATABASE_URL" "select (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog','information_schema') and pg_has_role(current_user, p.proowner, 'USAGE')) + (select count(*) from pg_namespace n where n.nspname not in ('pg_catalog','information_schema','public') and n.nspname !~ '^pg_' and pg_has_role(current_user, n.nspowner, 'USAGE'))")" 0
-  check "runtime role cannot CREATE in public/auth or in the database" \
-    "$(q "$RUNTIME_DATABASE_URL" "select (coalesce(bool_or(has_schema_privilege(current_user, n.oid, 'CREATE')), false) or has_database_privilege(current_user, current_database(), 'CREATE'))::text from pg_namespace n where n.nspname in ('public','auth')")" false
-  check "runtime role cannot TRUNCATE any table" \
-    "$(q "$RUNTIME_DATABASE_URL" "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r','p') and n.nspname not in ('pg_catalog','information_schema') and has_table_privilege(current_user, c.oid, 'TRUNCATE')")" 0
-  check "runtime role has no access to the pg_cron schema (D-025 section 8)" \
-    "$(q "$RUNTIME_DATABASE_URL" "select coalesce(bool_or(has_schema_privilege(current_user, n.oid, 'USAGE')), false)::text from pg_namespace n where n.nspname = 'cron'")" false
+    "$(q "$rt" "select coalesce(bool_or(rolsuper or rolcreaterole or rolcreatedb or rolreplication or rolbypassrls), false)::text from pg_roles r where r.rolname <> current_user and pg_has_role(current_user, r.oid, 'MEMBER')")" false
+  check "runtime role owns no table, view, sequence or index, directly or through any membership (cannot ALTER/DISABLE TRIGGER)" \
+    "$(q "$rt" "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_' and pg_has_role(current_user, c.relowner, 'MEMBER')")" 0
+  check "runtime role owns no function or schema, directly or through any membership" \
+    "$(q "$rt" "select (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog','information_schema') and pg_has_role(current_user, p.proowner, 'MEMBER')) + (select count(*) from pg_namespace n where n.nspname not in ('pg_catalog','information_schema','public') and n.nspname !~ '^pg_' and pg_has_role(current_user, n.nspowner, 'MEMBER'))")" 0
+  check "no role the runtime role can become may CREATE in public/auth or in the database" \
+    "$(q "$rt" "select (coalesce(bool_or(has_schema_privilege(r.oid, n.oid, 'CREATE') or has_database_privilege(r.oid, current_database(), 'CREATE')), false))::text from $reach r cross join pg_namespace n where n.nspname in ('public','auth')")" false
+  check "no role the runtime role can become may TRUNCATE any table" \
+    "$(q "$rt" "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r','p') and n.nspname not in ('pg_catalog','information_schema') and exists (select 1 from $reach r where has_table_privilege(r.oid, c.oid, 'TRUNCATE'))")" 0
+  check "no role the runtime role can become may SET session_replication_role (would bypass the triggers)" \
+    "$(q "$rt" "select coalesce(bool_or(has_parameter_privilege(r.oid, 'session_replication_role', 'SET')), false)::text from $reach r")" false
+  check "no role the runtime role can become has access to the pg_cron schema (D-025 section 8)" \
+    "$(q "$rt" "select coalesce(bool_or(has_schema_privilege(r.oid, n.oid, 'USAGE')), false)::text from $reach r cross join pg_namespace n where n.nspname = 'cron'")" false
 
-  if [[ -n "${MIGRATION_DATABASE_URL:-}" ]]; then
+  if [[ -n "$mg" ]]; then
     local mig_user
-    mig_user="$(q "$MIGRATION_DATABASE_URL" 'select current_user')" || die "cannot connect with the migration credential"
+    mig_user="$(q "$mg" 'select current_user')" || die "cannot connect with the migration credential"
     [[ "$mig_user" =~ ^[A-Za-z0-9_]+$ ]] || die "unexpected migration role name"
     [[ "$mig_user" != "$runtime_user" ]] && echo "ok    migration role differs from the runtime role" ||
       { echo "FAIL  migration and runtime credentials are the same role"; fail=1; }
     check "migration and runtime credentials reach the same database" \
-      "$(q "$MIGRATION_DATABASE_URL" 'select current_database()')" "$(q "$RUNTIME_DATABASE_URL" 'select current_database()')"
+      "$(q "$mg" 'select current_database()')" "$(q "$rt" 'select current_database()')"
     check "runtime role is not a member of the migration role" \
-      "$(q "$RUNTIME_DATABASE_URL" "select pg_has_role(current_user, (select oid from pg_roles where rolname = '$mig_user'), 'MEMBER')::text")" false
+      "$(q "$rt" "select pg_has_role(current_user, (select oid from pg_roles where rolname = '$mig_user'), 'MEMBER')::text")" false
     check "migration role can change the schema (owns public or may CREATE in it)" \
-      "$(q "$MIGRATION_DATABASE_URL" "select (pg_has_role(current_user, (select nspowner from pg_namespace where nspname = 'public'), 'USAGE') or has_schema_privilege(current_user, 'public', 'CREATE'))::text")" true
+      "$(q "$mg" "select (pg_has_role(current_user, (select nspowner from pg_namespace where nspname = 'public'), 'USAGE') or has_schema_privilege(current_user, 'public', 'CREATE'))::text")" true
   fi
   ((fail == 0)) || die "role separation not satisfied"
   echo "role check ok"
@@ -329,8 +372,13 @@ ref_parts() {
   REF_ENV="${BASH_REMATCH[1]}" REF_STAMP="${BASH_REMATCH[2]}"
 }
 
-modtime() { rclone lsjson "$1" 2>/dev/null | sed -n 's/.*"ModTime":"\([^"]*\)".*/\1/p' | head -n 1; }
-size_of() { rclone lsjson "$1" 2>/dev/null | sed -n 's/.*"Size":\([0-9]*\).*/\1/p' | head -n 1; }
+# --use-server-modtime: on S3/R2, rclone otherwise reports the X-Amz-Meta-Mtime
+# metadata, which the UPLOADER sets (anyone with the writer token could
+# backdate it). With the flag it is the provider's own LastModified. The local
+# test backend has no such distinction; the R2 behaviour is verified on the
+# real bucket (deploy/README.md, "Archive verification").
+modtime() { rclone lsjson --use-server-modtime "$1" 2>/dev/null | sed -n 's/.*"ModTime":"\([^"]*\)".*/\1/p' | head -n 1; }
+size_of() { rclone lsjson --use-server-modtime "$1" 2>/dev/null | sed -n 's/.*"Size":\([0-9]*\).*/\1/p' | head -n 1; }
 
 # verify_ref: the core of backup-ref-check and of the independent verifier
 # (D3). Reader credentials only. Verifies the signature against the OWNER's
@@ -428,7 +476,14 @@ guard_environment() {
   # subprocess: its parent (backup) already passed this guard, so only there
   # are the two tolerated, and they are unset before pg_dump runs.
   # Every top-level command still refuses them.
-  if [[ "$cmd" == __dump ]]; then unset PGSYSCONFDIR PGLOCALEDIR; fi
+  # __dump is only valid as the child of `backup` in the SAME container: that
+  # parent writes a random nonce to its private /tmp and exports it. A direct
+  # `docker run <tools> __dump` has a fresh /tmp and is refused.
+  if [[ "$cmd" == __dump ]]; then
+    [[ -n "${SC_DUMP_NONCE:-}" && -s /tmp/dump.nonce && "$(cat /tmp/dump.nonce)" == "$SC_DUMP_NONCE" ]] ||
+      die "__dump is internal to backup"
+    unset PGSYSCONFDIR PGLOCALEDIR
+  fi
   for v in $(compgen -e); do
     case "$v" in
       # Set by the postgres base image; not read by libpq.

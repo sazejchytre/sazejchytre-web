@@ -713,7 +713,12 @@ against the owner's allowed signers, the **real SHA-256 of the archive**
 recomputed from its bytes in the bucket (a matching size alone is not
 accepted), and the provider's `LastModified` of the manifest against the
 time the host declared (15 minutes tolerance). The age limit of
-`--backup-ref` is measured with the provider's clock, not the host's.
+`--backup-ref` is measured with the provider's clock, not the host's. rclone
+reads it with `--use-server-modtime`; without that flag it would report the
+`X-Amz-Meta-Mtime` metadata, which the uploader chooses. **Not yet verified
+against real R2** (the tests use a local directory, where the two times are
+the same): the first staging backup must show that a backdated upload is
+refused.
 
 The server signs its own backups, so these checks cannot detect a backup
 host that is fully compromised. **Requirement (owner decision pending, not

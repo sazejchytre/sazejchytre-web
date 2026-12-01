@@ -146,6 +146,13 @@ load_conf() {
   [[ -f "$CONF" ]] || die "missing $CONF (copy deploy/environments/<env>.conf)"
   [[ -f "$COMPOSE_FILE" ]] || die "missing $COMPOSE_FILE"
   validate_env_file "$CONF"
+  # Nothing inherited from the calling shell may change what Compose
+  # interpolates (the shell environment wins over --env-file) or which GitHub
+  # host gh talks to: every such variable comes from deploy.conf or this
+  # script, or it is unset.
+  unset APP_IMAGE MIGRATOR_IMAGE APP_HEALTH_INTERVAL APP_LOG_MAX_SIZE APP_LOG_MAX_FILE \
+    MIGRATE_MEM_LIMIT MIGRATE_CPUS GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_REPO
+  export GH_HOST=github.com
   local key
   for key in DEPLOY_ENVIRONMENT COMPOSE_PROJECT_NAME APP_PORT IMAGE_REPOSITORY \
     TOOLS_REPOSITORY APP_MEM_LIMIT APP_NODE_HEAP_MB APP_CPUS HEALTH_TIMEOUT_SECONDS \
@@ -153,6 +160,23 @@ load_conf() {
     MAX_BACKUP_AGE_MINUTES RECOVERY_RECONCILIATION_VERIFIER DEPLOY_USER; do
     printf -v "$key" '%s' "$(env_value "$key" "$CONF")"
   done
+  # Values that reach shell arithmetic or resource limits (empty = default).
+  local v
+  for key in APP_PORT APP_NODE_HEAP_MB HEALTH_TIMEOUT_SECONDS PREFLIGHT_CANDIDATE KEEP_RELEASES \
+    MIN_FREE_DISK_MB MAX_BACKUP_AGE_MINUTES APP_LOG_MAX_FILE; do
+    v="$(env_value "$key" "$CONF")"
+    [[ -z "$v" || "$v" =~ ^[0-9]{1,9}$ ]] || die "$key must be a whole number"
+  done
+  for key in APP_CPUS MIGRATE_CPUS; do
+    v="$(env_value "$key" "$CONF")"
+    [[ -z "$v" || "$v" =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ ]] || die "$key must be a decimal number such as 1.0"
+  done
+  for key in APP_MEM_LIMIT MIGRATE_MEM_LIMIT APP_LOG_MAX_SIZE; do
+    v="$(env_value "$key" "$CONF")"
+    [[ -z "$v" || "$v" =~ ^[0-9]{1,6}[kmg]$ ]] || die "$key must look like 768m"
+  done
+  v="$(env_value APP_HEALTH_INTERVAL "$CONF")"
+  [[ -z "$v" || "$v" =~ ^[0-9]{1,4}[sm]$ ]] || die "APP_HEALTH_INTERVAL must look like 30s"
   [[ "$DEPLOY_ENVIRONMENT" =~ ^(staging|production)$ ]] ||
     die "DEPLOY_ENVIRONMENT must be staging or production"
   [[ "$APP_PORT" =~ ^[0-9]+$ ]] || die "APP_PORT must be a number"
@@ -542,11 +566,19 @@ secret_tmp() {
 
 check_roles() {
   # check_roles <tools image> <with-migration: yes|no>
-  local tools="$1" with_migration="$2" envfile
+  local tools="$1" with_migration="$2" envfile runtime_url migration_url
+  runtime_url="$(env_value DATABASE_URL "$APP_ENV")"
+  [[ -n "$runtime_url" ]] || die "app.env has no DATABASE_URL"
   secret_tmp envfile
-  printf 'RUNTIME_DATABASE_URL=%s\n' "$(env_value DATABASE_URL "$APP_ENV")" >"$envfile"
+  printf 'RUNTIME_DATABASE_URL=%s\n' "$runtime_url" >"$envfile"
   if [[ "$with_migration" == yes ]]; then
-    printf 'MIGRATION_DATABASE_URL=%s\n' "$(env_value DATABASE_URL "$MIGRATE_ENV")" >>"$envfile"
+    # Never let a migration fall back to the runtime credential: migrate.env
+    # must name its own, different DATABASE_URL, and the tools container is
+    # told that a migration credential is mandatory.
+    migration_url="$(env_value DATABASE_URL "$MIGRATE_ENV")"
+    [[ -n "$migration_url" ]] || die "migrate.env has no DATABASE_URL (a migration never uses the runtime credential)"
+    [[ "$migration_url" != "$runtime_url" ]] || die "migrate.env DATABASE_URL equals the runtime credential in app.env"
+    printf 'MIGRATION_DATABASE_URL=%s\nROLE_CHECK_MIGRATION=1\n' "$migration_url" >>"$envfile"
   fi
   run_tools "$tools" "$envfile" role-check 2>&1 | sed 's/^/  roles| /' >&2 ||
     die "database role check failed (see above); nothing was changed"
@@ -602,7 +634,7 @@ wait_healthy() {
 probe_port() {
   command -v curl >/dev/null 2>&1 || die "curl is required for the loopback probe"
   local code
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${APP_PORT}/healthz" 9>&- || true)"
+  code="$(curl -q --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${APP_PORT}/healthz" 9>&- || true)"
   [[ "$code" == 200 ]] || { log "probe 127.0.0.1:${APP_PORT}/healthz answered ${code:-nothing}"; return 1; }
 }
 
@@ -618,8 +650,11 @@ preflight() {
     log "preflight disabled (PREFLIGHT_CANDIDATE=0): old container stops before the new one starts"
     return 0
   fi
-  need="$(to_mb "$APP_MEM_LIMIT")"
-  avail="$(mem_available_mb)"
+  # preflight runs as `preflight || die`, where set -e is off: every step that
+  # can fail must say so itself, or the memory check would pass on empty values.
+  need="$(to_mb "$APP_MEM_LIMIT")" || return 1
+  avail="$(mem_available_mb)" || return 1
+  [[ "$need" =~ ^[0-9]+$ && "$avail" =~ ^[0-9]+$ ]] || { log "ERROR: memory values unreadable"; return 1; }
   ((avail >= need + 256)) ||
     die "MemAvailable ${avail} MB < ${need} MB (candidate limit) + 256 MB margin. Not starting two containers."
   d rm -f "$name" >/dev/null 2>&1 || true
@@ -756,8 +791,8 @@ cmd_deploy() {
 
   lock_exclusive 5
   assert_not_frozen "no deploy during recovery"
-  assert_consistent
   check_app_env
+  assert_consistent
   check_engine
   check_disk
   check_port
@@ -777,6 +812,11 @@ cmd_deploy() {
     [[ -n "$backup_ref" ]] && check_backup_ref "$tools" "$backup_ref"
     assert_not_frozen "recovery started before the migration"
     pull_digest "$migrator"
+    # Recorded BEFORE the migration runs: whatever happens next (a failed
+    # batch, a rejected candidate, an interruption), the schema may have moved
+    # and a later rollback past this point must ask for --schema-compatible.
+    printf '%s migrate %s %s migrated=yes\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$app" "$tag" >>"$STATE_DIR/history"
+    sync "$STATE_DIR/history" 2>/dev/null || true
     run_migrations "$migrator"
   fi
 
@@ -818,6 +858,10 @@ cmd_migrate_status() {
   [[ -n "$tag" ]] || die "migrate-status needs a tag"
   validate_tag "$tag"
   [[ -f "$MIGRATE_ENV" ]] || die "migrate-status needs $MIGRATE_ENV (migration role)"
+  # It connects with the migration role: not during a recovery, and never
+  # alongside a deploy or a backup.
+  lock_exclusive 5
+  assert_not_frozen "migrate-status during recovery is part of the recovery procedure"
   check_app_env
   check_engine
   secret_tmp rel
@@ -844,8 +888,8 @@ cmd_rollback() {
   done
   lock_exclusive 5
   assert_not_frozen "no rollback during recovery"
-  assert_consistent
   check_app_env
+  assert_consistent
   check_engine
   local current
   current="$(current_release || true)"
@@ -912,10 +956,13 @@ cmd_reconcile() {
     return 0
   fi
   [[ -n "$current" ]] || die "no recorded release to return to"
+  local pending_migrated
+  pending_migrated="$(pending_value migrated 2>/dev/null || true)"
+  [[ "$pending_migrated" == yes ]] || pending_migrated=no
   switch_to "$current"
   healthy_now || die "recorded release $current is not healthy: manual intervention required"
   rm -f "$STATE_DIR/pending"
-  printf '%s reconcile-return %s - migrated=no\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$current" >>"$STATE_DIR/history"
+  printf '%s reconcile-return %s - migrated=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$current" "$pending_migrated" >>"$STATE_DIR/history"
   log "reconcile: running the recorded release again"
 }
 
@@ -937,7 +984,15 @@ cmd_stop() {
     printf 'stopped for recovery at %s by %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${SUDO_USER:-${USER:-$(id -un)}}" |
       atomic_write "$MAINTENANCE_FLAG"
   fi
-  lock_exclusive 900
+  exec 9>"$OPS_LOCK"
+  if ! flock -w 900 9; then
+    # A backup or a deploy still holds the lock. Recovery must not leave the
+    # application serving: stop it anyway (one-off containers stay, they may
+    # be a migration in progress) and say plainly what is left to do.
+    check_isolation
+    compose stop app || true
+    die "the environment lock was not released within 900 s. The application was stopped WITHOUT the lock and MAINTENANCE stays set; a transition still running may start it again, so run 'stop --recovery' again until it reports success."
+  fi
   check_isolation
   remove_ephemeral_containers
   compose stop app || die "could not stop the application; MAINTENANCE stays set"

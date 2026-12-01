@@ -57,6 +57,8 @@ conf_value() {
 
 ENVIRONMENT="$(conf_value DEPLOY_ENVIRONMENT "$ENV_DIR/deploy.conf")"
 PORT="$(conf_value APP_PORT "$ENV_DIR/deploy.conf")"
+[[ "$PORT" =~ ^[0-9]{1,5}$ ]] || { echo "run-job: APP_PORT in deploy.conf must be a number" >&2; exit 1; }
+[[ "$PORT" =~ ^[0-9]{1,5}$ ]] || { echo "run-job: APP_PORT in deploy.conf must be a number" >&2; exit 1; }
 LOG_DIR="$ENV_DIR/logs"
 LOG_FILE="$LOG_DIR/jobs.log"
 LOCK_FILE="$ENV_DIR/state/job-$JOB.lock"
@@ -123,11 +125,12 @@ SECRET="$(conf_value CRON_SECRET "$ENV_DIR/app.env")"
 BODY_FILE="$(mktemp)"
 trap 'rm -f "$BODY_FILE"' EXIT
 
-# --config - : the header comes from stdin, not from argv.
+# --config - : the header comes from stdin, not from argv. -q (first): no
+# ~/.curlrc; --noproxy: the bearer never goes through a proxy.
 set +e
 CODE="$(
   printf 'header = "Authorization: Bearer %s"\n' "$SECRET" |
-    curl --config - --silent --show-error \
+    curl -q --noproxy '*' --config - --silent --show-error \
       --max-time 300 --connect-timeout 10 \
       --output "$BODY_FILE" --write-out '%{http_code}' \
       "http://127.0.0.1:${PORT}${ROUTE}"

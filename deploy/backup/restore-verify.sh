@@ -87,6 +87,9 @@ id="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 NET="sc-restore-net-$id"
 DB="sc-restore-db-$id"
 PASSWORD="$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')"
+# Passed to docker by NAME (-e VAR), so the value is on no command line.
+export POSTGRES_PASSWORD="$PASSWORD"
+export RESTORE_DATABASE_URL="postgresql://sc_restore:${PASSWORD}@${DB}:5432/sc_restore_verify"
 STAGE="$(mktemp -d)"
 cleanup() {
   rm -rf "$STAGE"
@@ -116,7 +119,7 @@ cp "$IDENTITY" "$STAGE/identity.txt"
 started=$SECONDS
 docker network create --internal "$NET" >/dev/null
 docker run -d --name "$DB" --network "$NET" \
-  -e POSTGRES_USER=sc_restore -e POSTGRES_PASSWORD="$PASSWORD" -e POSTGRES_DB=sc_restore_verify \
+  -e POSTGRES_USER=sc_restore -e POSTGRES_PASSWORD -e POSTGRES_DB=sc_restore_verify \
   --memory 1g --memory-swap 1g --cpus 1.0 --pids-limit 256 --tmpfs /var/lib/postgresql/data:rw,size=2g \
   "$PG_IMAGE" >/dev/null
 for _ in $(seq 1 60); do
@@ -127,7 +130,7 @@ docker exec "$DB" pg_isready -U sc_restore -d sc_restore_verify >/dev/null
 
 (cd "$STAGE" && tar -cf - ./*) |
   MSYS_NO_PATHCONV=1 docker run --rm -i --network "$NET" \
-    -e RESTORE_DATABASE_URL="postgresql://sc_restore:${PASSWORD}@${DB}:5432/sc_restore_verify" \
+    -e RESTORE_DATABASE_URL \
     -e RESTORE_ENVIRONMENT="$ENVIRONMENT" -e EXPECTED_MIGRATION_HEAD="$HEAD" \
     -e RESTORE_ALLOW_UNSIGNED="$UNSIGNED" \
     -e RESTORE_REQUIRED_D025_TABLES="${RESTORE_REQUIRED_D025_TABLES:-}" \

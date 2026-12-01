@@ -189,7 +189,12 @@ dep="$(cat $T/f4.log)"
 expect_refused "F4 (S6) deploy racing stop --recovery aborts" "recovery started" "$dep"
 [[ -e $E/MAINTENANCE && "$(cat $FAKE/app.running)" == false ]] && ok "F4 freeze holds: flag set, app stopped" || ko "F4 freeze state" "$stop_out"
 grep -q "up .*$(app_hex "$SHA_B")" $FAKE/switch.log && ko "F4 B must never have been switched to" || ok "F4 B never switched to"
-grep -q 'candidate' $FAKE/removed.log && ok "F4 stop removed the candidate container" || ko "F4 candidate not removed" "$(cat $FAKE/removed.log 2>/dev/null)"
+# T2: not the deploy's own cleanup. A stray candidate and a one-off container
+# exist, the log is emptied, and only stop --recovery can remove them.
+touch $FAKE/oneoff/candidate $FAKE/oneoff/sc-migrate-run-1; : >$FAKE/removed.log
+D stop --recovery >/dev/null
+[[ ! -e $FAKE/oneoff/candidate && ! -e $FAKE/oneoff/sc-migrate-run-1 ]] && grep -q 'candidate' $FAKE/removed.log &&
+  ok "F4 stop removes a stray candidate and one-off containers" || ko "F4 candidate/one-off not removed by stop" "$(cat $FAKE/removed.log 2>/dev/null)"
 out="$(D deploy "$SHA_B-staging" --no-migrate)"; expect_refused "F4 deploy refused while frozen" "MAINTENANCE" "$out"
 out="$(D rollback)"; expect_refused "F4 rollback refused while frozen" "MAINTENANCE" "$out"
 out="$(D resume --confirm "$SHA_A-staging")"; expect_refused "F4 (S5) resume without SC-027 verifier fails closed" "SC-027" "$out"
@@ -243,18 +248,61 @@ D deploy "$SHA_A-staging" --no-migrate >/dev/null; D deploy "$SHA_B-staging" --m
 out="$(D rollback)"; expect_refused "F5 rollback over a migrating release needs --schema-compatible" "schema-compatible" "$out"
 out="$(D rollback --schema-compatible)"; expect_ok "F5 rollback with explicit schema compatibility" "rollback accepted" "$out"
 
+echo "== Self-review M1/M2/L1/L2: migration credential, unrecorded migrations, locks, inherited config"
+new_env staging; publish "$SHA_A"; printf 'OTHER=x\n' >$E/migrate.env; chmod 600 $E/migrate.env
+out="$(D deploy "$SHA_A-staging" --migrate --backward-compatible)"; expect_refused "M1 migrate.env without DATABASE_URL refused (no runtime fallback)" "migrate.env has no DATABASE_URL" "$out"
+grep -q '^migrate ' $FAKE/migrate.log 2>/dev/null && ko "M1 no migration may run" || ok "M1 no migration ran"
+printf 'DATABASE_URL=postgresql://sc_runtime:pw@db.invalid:5432/app?sslmode=require\n' >$E/migrate.env
+out="$(D deploy "$SHA_A-staging" --migrate --backward-compatible)"; expect_refused "M1 migrate.env with the runtime credential refused" "equals the runtime credential" "$out"
+printf 'DATABASE_URL=postgresql://sc_migrator:pw@db.invalid:5432/app\n' >$E/migrate.env
+D deploy "$SHA_A-staging" --migrate --backward-compatible >/dev/null
+keys="$(grep '^role-check:' $FAKE/run-envkeys.log | tail -n 1)"
+grep -q 'ROLE_CHECK_MIGRATION' <<<"$keys" && ok "M1 role check told that the migration credential is mandatory" || ko "M1 role check flag" "$keys"
+
+new_env staging; publish "$SHA_A"; publish "$SHA_B"; publish "$SHA_C"
+printf 'DATABASE_URL=postgresql://sc_migrator:pw@db.invalid:5432/app\n' >$E/migrate.env; chmod 600 $E/migrate.env
+D deploy "$SHA_A-staging" --no-migrate >/dev/null
+touch "$FAKE/bad/$(app_hex "$SHA_C")"
+out="$(D deploy "$SHA_C-staging" --migrate --backward-compatible)"; expect_refused "M2 setup: migrating release rejected at the candidate check" "rejected before the switch" "$out"
+rm -f "$FAKE/bad/$(app_hex "$SHA_C")"
+D deploy "$SHA_B-staging" --no-migrate >/dev/null
+out="$(D rollback)"; expect_refused "M2 rollback past a migration whose release was rejected needs --schema-compatible" "schema-compatible" "$out"
+
+new_env staging; publish "$SHA_A"; printf 'DATABASE_URL=postgresql://sc_migrator:pw@db.invalid:5432/app\n' >$E/migrate.env; chmod 600 $E/migrate.env
+D deploy "$SHA_A-staging" --no-migrate >/dev/null; D stop --recovery >/dev/null
+out="$(D migrate-status "$SHA_A-staging")"; expect_refused "L1 migrate-status refused during a recovery freeze" "MAINTENANCE" "$out"
+new_env staging; publish "$SHA_A"; printf 'DATABASE_URL=postgresql://sc_migrator:pw@db.invalid:5432/app\n' >$E/migrate.env; chmod 600 $E/migrate.env
+( exec 9>$E/state/ops.lock; flock 9; sleep 8 ) & holder=$!; sleep 1
+out="$(D migrate-status "$SHA_A-staging")"; wait "$holder"
+expect_refused "L1 migrate-status refused while another operation holds the lock" "holds the environment lock" "$out"
+
+for badconf in 'APP_PORT=12001x' 'KEEP_RELEASES=$(id)' 'APP_CPUS=1.0;x' 'APP_MEM_LIMIT=768mb' 'APP_HEALTH_INTERVAL=30'; do
+  new_env staging; publish "$SHA_A"; k="${badconf%%=*}"; sed -i "/^$k=/d" $E/deploy.conf; printf '%s\n' "$badconf" >>$E/deploy.conf
+  out="$(D deploy "$SHA_A-staging" --no-migrate)"; expect_refused "L2 deploy.conf $(printf '%q' "$badconf") refused" "must|not a plain" "$out"
+done
+
 echo "== F6 environment file grammar and effective configuration"
 for bad in 'export STRIPE_SECRET_KEY=sk_live_TESTFAKE' 'STRIPE_SECRET_KEY: sk_live_TESTFAKE' 'STRIPE_SECRET_KEY="sk_live_TESTFAKE"' \
   'STRIPE_SECRET_KEY = sk_live_TESTFAKE' 'STRIPE_SECRET_KEY=sk_test_x #c' 'STRIPE_SECRET_KEY=$OTHER' 'STRIPE_SECRET_KEY=sk_test_x ' \
   'STRIPE_SECRET_KEY=sk_live_TESTFAKE'; do
   for cmd in deploy rollback; do
     new_env staging; publish "$SHA_A"; publish "$SHA_B"; D deploy "$SHA_A-staging" --no-migrate >/dev/null; D deploy "$SHA_B-staging" --no-migrate >/dev/null
+    # T1: the base app.env's own STRIPE_SECRET_KEY moves to another key, so
+    # each case is refused for ITS reason, not as a duplicate.
+    sed -i 's/^STRIPE_SECRET_KEY=/STRIPE_WEBHOOK_SECRET=/' $E/app.env
     printf '%s\n' "$bad" >>$E/app.env
     if [[ "$cmd" == deploy ]]; then out="$(D deploy "$SHA_A-staging" --no-migrate)"; else out="$(D rollback)"; fi
-    expect_refused "F6 $cmd refuses: $(printf '%q' "$bad")" "not a plain|duplicate|LIVE|comment" "$out"
+    expect_refused "F6 $cmd refuses: $(printf '%q' "$bad")" "not a plain|LIVE|comment" "$out"
     no_secret "F6 $cmd $(printf '%q' "$bad")" "$out"
   done
 done
+for live in 'STRIPE_SECRET_KEY=sk_live_TESTFAKE' 'STRIPE_RESTRICTED_KEY=rk_live_TESTFAKE'; do
+  new_env staging; publish "$SHA_A"; sed -i 's/^STRIPE_SECRET_KEY=/STRIPE_WEBHOOK_SECRET=/' $E/app.env; printf '%s\n' "$live" >>$E/app.env
+  out="$(D deploy "$SHA_A-staging" --no-migrate)"; expect_refused "T1 staging ${live%%=*} live value refused by the effective-config check" "LIVE Stripe secret" "$out"
+done
+new_env staging; publish "$SHA_A"
+printf 'DATABASE_URL=postgresql://sc_migrator:pw@db.invalid:5432/app\nSTRIPE_SECRET_KEY=sk_live_TESTFAKE\n' >$E/migrate.env; chmod 600 $E/migrate.env
+out="$(D deploy "$SHA_A-staging" --migrate --backward-compatible)"; expect_refused "T1 staging live key in migrate.env refused" "LIVE Stripe secret" "$out"
 new_env staging; publish "$SHA_A"; printf 'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_live_TESTFAKE\n' >>$E/app.env
 out="$(D deploy "$SHA_A-staging" --no-migrate)"; expect_refused "F6 staging live publishable key refused" "LIVE Stripe publishable" "$out"
 new_env staging; publish "$SHA_A"; printf 'ACCOUNTING_PROVIDER=FAKTUROID\n' >>$E/app.env
