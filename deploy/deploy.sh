@@ -260,7 +260,7 @@ check_port() {
   die "port ${APP_PORT} is in use by something other than ${COMPOSE_PROJECT_NAME}"
 }
 
-mem_available_mb() { awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo; }
+mem_available_mb() { awk '/^MemAvailable:/ {a=$2} /^MemFree:/ {f=$2} END {print int((a ? a : f) / 1024)}' /proc/meminfo; }
 
 to_mb() {
   local v="${1,,}"
@@ -497,17 +497,20 @@ run_tools() {
     "$image" "$@"
 }
 
+# secret_tmp <variable>: a mode-600 file in state/, removed on exit. It
+# assigns the variable directly: inside a command substitution the file
+# would be registered in a subshell and left behind.
 secret_tmp() {
   local f
   f="$(mktemp "$STATE_DIR/.tmp.XXXXXX")"
   TMP_FILES+=("$f")
-  printf '%s' "$f"
+  printf -v "$1" '%s' "$f"
 }
 
 check_roles() {
   # check_roles <tools image> <with-migration: yes|no>
   local tools="$1" with_migration="$2" envfile
-  envfile="$(secret_tmp)"
+  secret_tmp envfile
   printf 'RUNTIME_DATABASE_URL=%s\n' "$(env_value DATABASE_URL "$APP_ENV")" >"$envfile"
   if [[ "$with_migration" == yes ]]; then
     printf 'MIGRATION_DATABASE_URL=%s\n' "$(env_value DATABASE_URL "$MIGRATE_ENV")" >>"$envfile"
@@ -526,7 +529,7 @@ check_backup_ref() {
   [[ -f "$DIR/backup.env" ]] || die "missing $DIR/backup.env (needed to verify the backup reference)"
   check_secret_file "$DIR/backup.env"
   [[ -f "$DIR/backup-allowed-signers" ]] || die "missing $DIR/backup-allowed-signers (backup signing is not configured)"
-  envfile="$(secret_tmp)"
+  secret_tmp envfile
   cat "$DIR/backup.env" >"$envfile"
   printf 'BACKUP_REF=%s\nMAX_BACKUP_AGE_MINUTES=%s\nBACKUP_ALLOWED_SIGNERS=%s\n' "$ref" "$MAX_BACKUP_AGE_MINUTES" \
     "$(base64 -w0 <"$DIR/backup-allowed-signers")" >>"$envfile"
@@ -665,7 +668,7 @@ cmd_verify() {
   validate_tag "$tag"
   check_app_env
   check_engine
-  rel="$(secret_tmp)"
+  secret_tmp rel
   verify_release "$tag" "$rel"
   sed 's/^/  /' "$rel"
 }
@@ -706,7 +709,7 @@ cmd_deploy() {
   check_port
 
   local rel previous app migrator tools
-  rel="$(secret_tmp)"
+  secret_tmp rel
   verify_release "$tag" "$rel"
   app="$(release_value app "$rel")"
   migrator="$(release_value migrator "$rel")"
@@ -762,7 +765,7 @@ cmd_migrate_status() {
   validate_tag "$tag"
   [[ -f "$MIGRATE_ENV" ]] || die "migrate-status needs $MIGRATE_ENV (migration role)"
   check_app_env
-  rel="$(secret_tmp)"
+  secret_tmp rel
   verify_release "$tag" "$rel"
   pull_digest "$(release_value migrator "$rel")"
   migrate_status_clean "$(release_value migrator "$rel")" || rc=$?
@@ -801,7 +804,7 @@ cmd_rollback() {
   awk -v t="$target" '$2 ~ /^(deploy|rollback|reconcile)$/ && $3 == t {found=1} END {exit !found}' "$STATE_DIR/history" ||
     die "$target is not a release this environment ever accepted"
   local tag
-  tag="$(awk -v t="$target" '$3 == t {tag=$4} END {print tag}' "$STATE_DIR/history")"
+  tag="$(awk -v t="$target" '$2 ~ /^(deploy|rollback|reconcile|resume)$/ && $3 == t {tag=$4} END {print tag}' "$STATE_DIR/history")"
   require_confirmation "$tag" "$confirm"
 
   # Any migrating release accepted after the target means the schema moved.
@@ -811,7 +814,7 @@ cmd_rollback() {
   fi
 
   local rel
-  rel="$(secret_tmp)"
+  secret_tmp rel
   verify_release "$tag" "$rel"
   [[ "$(release_value app "$rel")" == "$target" ]] ||
     die "the verified release for $tag is $(release_value app "$rel"), not the recorded $target"
@@ -844,7 +847,7 @@ cmd_reconcile() {
     target="$(pending_value target)"
     tag="$(pending_value tag)"
     [[ "$running" == "$target" ]] || die "the running container is not the pending target"
-    rel="$(secret_tmp)"
+    secret_tmp rel
     verify_release "$tag" "$rel"
     [[ "$(release_value app "$rel")" == "$target" ]] || die "pending target does not match the verified release"
     healthy_now || die "the pending release is not healthy; use --return-to-current"
@@ -909,7 +912,7 @@ cmd_resume() {
   local current tag
   current="$(current_release || true)"
   [[ -n "$current" ]] || die "no current release recorded"
-  tag="$(awk -v t="$current" '$3 == t {tag=$4} END {print tag}' "$STATE_DIR/history")"
+  tag="$(awk -v t="$current" '$2 ~ /^(deploy|rollback|reconcile|resume)$/ && $3 == t {tag=$4} END {print tag}' "$STATE_DIR/history")"
   [[ "$confirm" == "$tag" ]] || die "resume requires --confirm $tag"
   "$RECOVERY_RECONCILIATION_VERIFIER" "$signoff" 9>&- ||
     die "reconciliation verifier refused the sign-off; the freeze stays"

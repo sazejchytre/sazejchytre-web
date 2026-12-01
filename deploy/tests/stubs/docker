@@ -15,7 +15,7 @@ F="${FAKE:?}"
 mkdir -p "$F/local" "$F/bad" "$F/oneoff"
 echo "docker $*" >>"$F/calls.log"
 
-hex_of() { local r="$1"; r="${r##*@sha256:}"; printf '%s' "${r%%[^0-9a-f]*}"; }
+hex_of() { local r="$1"; r="${r##*sha256:}"; printf "%s" "${r%%[^0-9a-f]*}"; }
 is_bad() { [[ -e "$F/bad/$(hex_of "$1")" ]]; }
 
 compose_env_json() {

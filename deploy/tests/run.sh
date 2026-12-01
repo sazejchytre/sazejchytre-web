@@ -53,21 +53,27 @@ EOF
 
 # publish <sha> [kind-overrides...]: what a trusted image.yml run would leave
 # behind: three digests, provenance for each, one signed release record, a
-# successful CI run 1000 and publishing run 2000 (+ production approval).
+# successful CI run and publishing run (+ production approval). The first
+# release of an environment uses runs 1000/2000 (the F1/F2 tests edit them);
+# every further release gets its own run ids.
 publish() {
-  local sha="$1" env="${2:-$ENVN}" app mig tools
+  local sha="$1" env="${2:-$ENVN}" app mig tools ci=1000 run=2000 n
+  if [[ -e "$FAKE/runs/1000" ]]; then
+    n="$(find "$FAKE/runs" -type f | wc -l)"
+    ci=$((1000 + n)); run=$((2000 + n))
+  fi
   app="$(hex_of "$sha-$env-app")"; mig="$(hex_of "$sha-$env-mig")"; tools="$(hex_of "$sha-$env-tools")"
   echo "sha256:$app" >"$FAKE/tags/$sha-$env"
   for h in "$app" "$mig" "$tools"; do
     echo "$env" >"$FAKE/registry/$h.env"; echo "https://$env.example.invalid" >"$FAKE/registry/$h.url"
     printf 'identity=%s\nref=refs/heads/rebuild/v2\nsha=%s\nout=https://slsa.dev/provenance/v1\n' "$IDENT" "$sha" >"$FAKE/att/$h.prov"
   done
-  printf 'identity=%s\nref=refs/heads/rebuild/v2\nsha=%s\nout=%s\\t%s\\tsha256:%s\\tsha256:%s\\tsha256:%s\\t1000\\t2000\n' \
-    "$IDENT" "$sha" "$env" "$sha" "$app" "$mig" "$tools" >"$FAKE/att/$app.release"
-  printf '.github/workflows/ci.yml\\t%s\\tcompleted\\tsuccess\n' "$sha" >$FAKE/runs/1000
+  printf 'identity=%s\nref=refs/heads/rebuild/v2\nsha=%s\nout=%s\t%s\tsha256:%s\tsha256:%s\tsha256:%s\t%s\t%s\n' \
+    "$IDENT" "$sha" "$env" "$sha" "$app" "$mig" "$tools" "$ci" "$run" >"$FAKE/att/$app.release"
+  printf '.github/workflows/ci.yml\t%s\tcompleted\tsuccess\n' "$sha" >"$FAKE/runs/$ci"
   local event=push; [[ "$env" == production ]] && event=workflow_dispatch
-  printf '.github/workflows/image.yml\\t%s\\trebuild/v2\\t%s\\tcompleted\\tsuccess\n' "$sha" "$event" >$FAKE/runs/2000
-  echo true >$FAKE/approvals/2000
+  printf '.github/workflows/image.yml\t%s\trebuild/v2\t%s\tcompleted\tsuccess\n' "$sha" "$event" >"$FAKE/runs/$run"
+  echo true >"$FAKE/approvals/$run"
 }
 app_hex() { hex_of "$1-$ENVN-app"; }
 
@@ -173,7 +179,7 @@ out="$(D deploy "$SHA_B-staging" --no-migrate)"; expect_refused "F4 deploy refus
 out="$(D rollback)"; expect_refused "F4 rollback refused while frozen" "MAINTENANCE" "$out"
 out="$(D resume --confirm "$SHA_A-staging")"; expect_refused "F4 (S5) resume without SC-027 verifier fails closed" "SC-027" "$out"
 [[ -e $E/MAINTENANCE ]] && ok "F4 freeze kept after refused resume" || ko "F4 freeze lost"
-printf '#!/bin/sh\nexit 0\n' >$E/verifier; chmod +x $E/verifier; printf 'RECOVERY_RECONCILIATION_VERIFIER=%s\n' "$E/verifier" >>$E/deploy.conf
+printf '#!/bin/sh\nexit 0\n' >$E/verifier; chmod +x $E/verifier; sed -i "s|^RECOVERY_RECONCILIATION_VERIFIER=.*|RECOVERY_RECONCILIATION_VERIFIER=$E/verifier|" $E/deploy.conf
 printf 'restore_id=r1\nowner=test\nreconciliation_report=sha256:00\n' >$E/signoff
 touch "$FAKE/bad/$(app_hex "$SHA_A")"
 out="$(D resume --signoff $E/signoff --confirm "$SHA_A-staging")"; expect_refused "F4 (S5) resume of an unhealthy release refused" "not healthy" "$out"
