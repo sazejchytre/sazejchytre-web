@@ -71,10 +71,14 @@ The owner approved these parameters with it:
    regression tests. Production empty states stay truthful.
 7. **Legal footer.** Operator details are supplied and verified separately
    under SC-015. Invented or placeholder legal information is never published.
-8. **Visual acceptance.** All four reference states are compared with the
-   supplied verification tool against its geometry and pixel-difference
-   thresholds, with screenshots and a written comparison in the PR. No claim
-   of pixel-perfect fidelity at widths the artifact does not contain.
+8. **Visual acceptance.** Same-renderer equivalence, as D-024 states it. All
+   four states are compared with the supplied verification tool, its
+   thresholds unchanged, against the approved artifact rendered by the same
+   browser in the same environment, with screenshots and a written comparison
+   in the PR. The original reference screenshots are kept unchanged. They are
+   not reproducible on every available renderer, and a pass against them is
+   not claimed. No claim of pixel-perfect fidelity at widths the artifact does
+   not contain.
 
 Approving the artifact supersedes the taste rules in `docs/DESIGN.md` that
 contradict it: rule 23 (two font families; the artifact needs three), 40
@@ -586,6 +590,102 @@ Cost accepted with this decision: the security PRs still wait for Codex or a
 named human reviewer, so the substitute shortens preparation, not the wait for
 the merge-grade review.
 
+## D-024 · 2026-11-30 · Accepted (owner)
+
+**SC-005 final acceptance: two tokens, two budgets, the visual method, and
+result terminology.** Approved by the owner on 2026-11-30 at the end of the
+SC-005 corrections. This decision refines D-005 and D-022; it does not reopen
+either.
+
+1. **Two light-theme tokens.** `input` becomes `#88918B` and `pend` becomes
+   `#865C00`. Measured: the control outline on `bg` goes from 2.94:1 to 3.02:1
+   (3.25:1 on `surface`), against the 3:1 non-text rule; the pending badge on
+   its tint over the hovered table row goes from 4.34:1 to 4.56:1, against
+   4.5:1. They are the smallest steps that pass. Nothing else in the palette
+   moved, `pendbg` keeps its value, and the artifact's own values remain the
+   record of what was approved. These are the only colours that depart from the
+   artifact, and the departure is for WCAG AA, not for taste.
+2. **Two JavaScript budgets, both gzip.** At most **150 kB** of JavaScript in
+   total at first load, and at most **100 kB specific to the route**. The
+   unit is gzip, level 9, over the JavaScript chunks Next lists for the
+   route's first load; route-specific means the chunks that are not shared by
+   every public route. The two figures look like a contradiction and are not:
+   they measure different things. Measured at the SC-005 head `36826b2`, the
+   shared base (framework, React and the application runtime, 8 chunks) is
+   140.3 kB on its own, so no route can fit the first-load number under 100 kB,
+   and the 150 kB total leaves about 10 kB above that base. The preview route
+   loads 145.7 kB in total, of which 5.4 kB is its own. Rule 30 of
+   `docs/DESIGN.md` is replaced by these two numbers. Recorded, not decided
+   here: routes that existed before SC-005 are above 150 kB in total (the
+   current homepage 193.0 kB, the pricing and history pages 157.8 and 159.4
+   kB) because the shared base is already 140.3 kB; they are not SC-005's and
+   are measured again by the task that changes them. Anything that grows the
+   shared base needs its own justification.
+3. **Visual verification method: same-renderer equivalence.** The
+   implementation is compared with **the approved artifact rendered by the
+   same browser, in the same environment**, not with the original reference
+   screenshots. A reviewer who did not write the change:
+   - renders the artifact's standalone source to create the baseline for that
+     renderer;
+   - renders the implementation with the artifact's demonstration dataset;
+   - compares the two with the supplied verification tool, its thresholds
+     unchanged, at 1440 and 390 px in both themes.
+
+   The tool is not weakened. The original reference screenshots are kept
+   unchanged as the record of what was approved.
+
+   **Recorded as a fact:** a comparison against those screenshots depends on
+   the renderer and did not all pass:
+   - on the author's Windows and Linux machines all four states failed the
+     thresholds, and so did the artifact's own source, by the same margin;
+   - one Linux Chromium 158 environment reproduced them;
+   - with the public synthetic fixture, the implementation never matches the
+     screenshots, because the figures differ, not the layout.
+
+   The dataset and the tool stay private. No claim of fidelity is made at
+   widths the artifact does not contain.
+
+4. **Result terminology, site-wide.** The labels are **Výhra**, **Prohra**,
+   **Vráceno** and **Čeká**, identical on badges and in the message catalogue.
+   - **"Vráceno"** ("vrácené tipy", the stem "vrácen-") means a returned
+     stake. It covers a tip in state `VOIDED` and a settled tip with result
+     `VOID`, counted once (D-025 section 7). A returned tip counts in the tip
+     count and in its own returned count. It is outside staked units, profit,
+     ROI, hit rate and average odds, adds nothing to drawdown, and neither
+     extends nor breaks a losing run.
+   - **A void leg** of an accumulator ("vrácená část složeného tipu") is not a
+     returned tip: the tip settles as won or lost at its adjusted odds and
+     counts in full.
+   - **"Zrušeno"** ("zrušené tipy", the stem "zrušen-") is reserved for
+     `CANCELLED` under D-022 and D-025 and nothing else. "Void" never means
+     cancelled.
+   - Account cancellation ("zrušení účtu", "zrušíte kdykoli") is a different
+     subject and stays as it is.
+   - **The rule covers every public surface:** badges, tables, filters,
+     metrics, methodology, FAQ, page descriptions, the `llms.txt` summary,
+     feeds and exports.
+   - **SC-005 aligned** the badges and the Czech message catalogue, and a test
+     keeps void wording on "vrácen-".
+   - **Still on the old wording, outside SC-005's files,** each changed by the
+     task that owns it, with no ownership widened:
+     - `src/app/llms.txt/route.ts` and `src/lib/tips/presentation.ts` (SC-024,
+       the public outputs);
+     - `src/seed/tips.ts`: SC-023 corrects its void wording, as a narrow
+       extension of D-019 point 7 (owner, 2026-11-30);
+     - `src/seed/content.ts`, the methodology FAQ, and the methodology
+       description in `src/lib/seo/routes.ts`: SC-024 receives **narrow
+       ownership of these two files, limited to result terminology and
+       methodology consistency** (owner, 2026-11-30). The preview-route entry
+       that PR #21 adds to `routes.ts` stays SC-005's, and whichever merges
+       second carries an ordinary merge.
+5. **Compatibility with the SC-005 branch (F2).** The token test on PR #21 at
+   `a723ada` accepts `docs/DESIGN.md` both before and after this decision
+   writes the two light values. It still rejects every other difference and
+   any third adjustment. Cowork verified this against this documentation
+   before the merge, so the two PRs can merge in either order. Once both are
+   merged, the temporary adjustment list in `tokens.ts` can be removed by
+   whoever owns that file then. Until then it is harmless.
+
 ## D-025 · 2026-11-30 · Accepted (owner)
 
 **Publication and cancellation deadlines are proven by an independent
@@ -870,10 +970,19 @@ Non-valid records stay **publicly auditable**. Their history entry shows:
     verbatim, with its original identifiers, times and verdicts, and logs it.
   - The public history carries a notice of the restore.
   - **Accounts** are re-applied from the backup branch, and their sessions are
-    invalidated.
+    invalidated. **The newer security state is preserved** (owner,
+    2026-11-30): lockouts and rate-limit state, consumed backup codes, used
+    one-time-code steps, revoked or rotated credentials and disabled accounts
+    never move back to an older, more permissive state. **A consumed or
+    revoked MFA credential is never reactivated.**
   - **Subscriptions and payments** are reconciled against Stripe by replaying
     its events from the restore point, idempotently by event id. Stripe retries
-    the webhooks it could not deliver while the application was stopped.
+    the webhooks it could not deliver while the application was stopped. **A
+    replay must be proven unable to create a duplicate invoice, send an
+    unintended email or cause any other inappropriate external side effect**
+    (owner, 2026-11-30).
+  - **Absence of provider activity is proven, not assumed**, and an
+    unconfigured provider is reported as such, with its evidence (SC-027).
   - **Invoices** are reconciled against Fakturoid by external id. A number is
     never issued twice.
   - The billing part is its own task, and a restore cannot be completed before

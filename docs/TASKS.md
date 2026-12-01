@@ -46,6 +46,7 @@ service; the split is in "Order of work".
 | SC-023 | Complete the published-record invariants | P1 | A | Claude Code (review: Codex, D-017) | SC-022 |
 | SC-024 | One public projection for analyses | P1 | A | Claude Code (review: Codex) | SC-022, SC-023 |
 | SC-025 | Billing and accounting integrity | P1 | B | Codex | SC-010 |
+| SC-027 | Recovery reconciliation of accounts and billing (D-025; stage 1 A1, stage 2 A2, stage 3 B) | P1 | A | Claude Code (review: Codex) | SC-023, SC-019, SC-026, SC-016 |
 
 ## Order of work
 
@@ -66,6 +67,7 @@ SC-005 design ─────────────────────┤
 SC-017 gate ─ SC-018 client address┤                     │
 SC-019 administrator ─ SC-026 MFA ─┤                     │
 SC-022 fixtures ─ SC-023 invariants ─ SC-024 projection ─┘
+SC-023 invariants ─ SC-027 recovery reconciliation, stage 1 ─┘ (D-025: a restore must be completable)
 ```
 
 SC-017 comes before SC-018 because both add a setting to the same module.
@@ -77,13 +79,14 @@ makes it the first thing to land after the design branch is running.
 ```
 SC-018 ─ SC-021 authentication (3 PRs) ─ accounts
 SC-018 ─ SC-020 forms
+SC-021 ─ SC-027 stage 2 (customer accounts in recovery) ─ accounts
 SC-005 (approved in D-005) ─ SC-006 homepage ─ SC-007 history redesign
 ```
 
 **B, paid service**
 
 ```
-Stripe written approval ─ D-006 plans ─ SC-008 paid zone ─ SC-014 checkout ─ SC-010 provider verification ─ SC-025 billing integrity ─ SC-011 leak tests ─ SC-012 (B) ─ owner enables payments
+Stripe written approval ─ D-006 plans ─ SC-008 paid zone ─ SC-014 checkout ─ SC-010 provider verification ─ SC-025 billing integrity ─ SC-027 stage 3 (Stripe and Fakturoid in recovery) ─ SC-011 leak tests ─ SC-012 (B) ─ owner enables payments
 ```
 
 ## What can run in parallel
