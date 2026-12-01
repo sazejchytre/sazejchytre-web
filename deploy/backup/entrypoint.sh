@@ -425,8 +425,9 @@ guard_environment() {
   local v
   for v in $(compgen -e); do
     case "$v" in
-      # Set by the postgres base image itself; not read by libpq.
-      PGDATA | PG_MAJOR | PG_VERSION | PG_SHA256) ;;
+      # Set by the postgres base image (not read by libpq), and PGLOCALEDIR,
+      # which psql itself exports to its \! subprocess (message catalogues).
+      PGDATA | PG_MAJOR | PG_VERSION | PG_SHA256 | PGLOCALEDIR) ;;
       SSL_CERT_FILE | SSL_CERT_DIR | HTTP_PROXY | HTTPS_PROXY | ALL_PROXY | NO_PROXY | \
         http_proxy | https_proxy | all_proxy | no_proxy | AWS_* | PG*)
         die "refusing: $v is set in the environment (configuration injection)" ;;
