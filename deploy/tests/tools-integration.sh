@@ -198,9 +198,13 @@ cfg_fail "B5 RCLONE_CONFIG path refused" "foreign rclone configuration" --env-fi
 grep -v '^SC_BACKUP_TEST_REMOTE=' "$W/reader.env" >"$W/notest.env"
 cfg_fail "B6 local remote without SC_BACKUP_TEST_REMOTE refused" "foreign rclone configuration" --env-file "$W/notest.env" "${P[@]}"
 cfg_fail "B6 SC_BACKUP_TEST_REMOTE other than 1 refused" "may only be 1" --env-file "$W/reader.env" -e SC_BACKUP_TEST_REMOTE=true "${P[@]}"
-for inj in PGOPTIONS=-csession_replication_role=replica PGSSLMODE=disable PGHOST=elsewhere.invalid SSL_CERT_FILE=/tmp/evil.pem HTTPS_PROXY=http://proxy.invalid:3128 AWS_ENDPOINT_URL=https://elsewhere.invalid; do
+for inj in PGOPTIONS=-csession_replication_role=replica PGSSLMODE=disable PGHOST=elsewhere.invalid PGSYSCONFDIR=/tmp/evil \
+  PGLOCALEDIR=/tmp/evil SSL_CERT_FILE=/tmp/evil.pem HTTPS_PROXY=http://proxy.invalid:3128 AWS_ENDPOINT_URL=https://elsewhere.invalid; do
   cfg_fail "injection guard: ${inj%%=*} refused" "configuration injection" --env-file "$W/reader.env" -e "$inj" "${P[@]}"
 done
+# The __dump exception covers only psql's two compiled paths, nothing else.
+expect_fail "injection guard: __dump with PGOPTIONS refused" "configuration injection" \
+  tc --env-file "$W/reader.env" -e PGOPTIONS=-csession_replication_role=replica -e PGSYSCONFDIR=/tmp/evil "$TOOLS" __dump
 cfg_fail "B12 bucket of another environment refused" "does not belong to the staging environment" --env-file "$W/reader.env" -e R2_BACKUP_BUCKET=sc-production-backups "${P[@]}"
 cfg_fail "B12 invalid bucket name refused" "not a valid bucket name" --env-file "$W/reader.env" -e R2_BACKUP_BUCKET=SC_Staging_Backups "${P[@]}"
 cfg_fail "B9 reader role without the reader pair (writer only) refused" "reader credentials" --env-file "$W/writer-only.env" "${P[@]}"

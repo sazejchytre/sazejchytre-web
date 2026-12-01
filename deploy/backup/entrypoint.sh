@@ -422,19 +422,24 @@ cmd_remote_config() {
 # TLS trust (SSL_CERT_*), proxies, AWS SDK settings, libpq settings (PG*:
 # e.g. PGOPTIONS, PGSSLMODE). RCLONE_* is handled by configure_remote.
 guard_environment() {
-  local v
+  local v cmd="${1:-}"
+  # psql exports PGSYSCONFDIR and PGLOCALEDIR (its compiled paths) to the
+  # subprocess it starts with \!. The internal __dump command is that
+  # subprocess: its parent (backup) already passed this guard, so only there
+  # are the two tolerated, and they are unset before pg_dump runs.
+  # Every top-level command still refuses them.
+  if [[ "$cmd" == __dump ]]; then unset PGSYSCONFDIR PGLOCALEDIR; fi
   for v in $(compgen -e); do
     case "$v" in
-      # Set by the postgres base image (not read by libpq), and PGLOCALEDIR,
-      # which psql itself exports to its \! subprocess (message catalogues).
-      PGDATA | PG_MAJOR | PG_VERSION | PG_SHA256 | PGLOCALEDIR) ;;
+      # Set by the postgres base image; not read by libpq.
+      PGDATA | PG_MAJOR | PG_VERSION | PG_SHA256) ;;
       SSL_CERT_FILE | SSL_CERT_DIR | HTTP_PROXY | HTTPS_PROXY | ALL_PROXY | NO_PROXY | \
         http_proxy | https_proxy | all_proxy | no_proxy | AWS_* | PG*)
         die "refusing: $v is set in the environment (configuration injection)" ;;
     esac
   done
 }
-guard_environment
+guard_environment "${1:-}"
 
 case "${1:-help}" in
   backup) shift; cmd_backup "$@" ;;
