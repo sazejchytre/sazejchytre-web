@@ -241,6 +241,13 @@ everything. Moving staging to separate infrastructure remains the stronger
 alternative if the hosting provider cannot support rootless Docker with
 cgroup delegation (owner decision; private notes).
 
+Command lines are visible to every local user (`/proc/<pid>/cmdline`), even
+for processes inside rootless containers. The scripts therefore never put a
+secret on a command line: env files for `docker run`, a mode-600 libpq
+passfile inside the tools container, and the cron bearer through curl's stdin.
+As defence in depth, mount `/proc` with `hidepid=invisible` (owner, server
+setup; not done by these scripts).
+
 ## Reverse proxy, TLS and private staging
 
 Reuse the reverse proxy the server already runs (the hosting-managed web
@@ -882,3 +889,9 @@ Payload output. Both run in the pull-request check.
 - **Trust anchors:** GitHub, Sigstore public-good, the protection of
   `rebuild/v2` and of the environments, the integrity of each environment's
   Unix user, and root on the host.
+- **Database TLS:** the templates use `sslmode=require` (encrypted, server
+  certificate not verified). `sslmode=verify-full&sslrootcert=system` would
+  also authenticate Neon; it needs a check that the images' CA bundle and
+  libpq version support it (owner decision, then one test against Neon).
+- **`restore-verify.sh --tools-image`** accepts any image the owner names on
+  their own machine; use the digest from `state/current-release`.
