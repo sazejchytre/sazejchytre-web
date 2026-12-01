@@ -39,6 +39,11 @@ html:has(.v3) {
   line-height: normal;
   -webkit-font-smoothing: antialiased;
   overflow-x: clip;
+  /* A word wider than its column breaks instead of being clipped (WCAG
+     1.4.12: users may widen letter and word spacing). Only a word that would
+     overflow is broken, so the drawn layout does not change, and unlike
+     `anywhere` it leaves the intrinsic widths the desktop grid is built on. */
+  overflow-wrap: break-word;
 }
 
 /* The skip link while it has focus (not drawn in the artifact). Over the page
@@ -421,7 +426,8 @@ html:has(.v3) {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
+  /* At least the drawn height: the text may wrap onto a second line. */
+  min-height: 32px;
   padding: 0 12px;
   border: 1px solid var(--border);
   /* Fully rounded: half the height, 15 on mobile and 16 on desktop. */
@@ -529,11 +535,15 @@ html:has(.v3) {
   color: var(--muted);
 }
 
+/* The row may run into the card's right padding, as it always has on narrow
+   screens; the badge moves under the figure only where the card would
+   otherwise cut it off. The negative margin equals that padding. */
 .v3-dash__metric {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
-  margin-top: 10px;
+  margin: 10px -20px 0 0;
 }
 
 .v3-dash__figure {
@@ -573,6 +583,7 @@ html:has(.v3) {
 
 .v3-dash__stats {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 12px;
   border-top: 1px solid var(--border);
@@ -653,7 +664,7 @@ html:has(.v3) {
 
   .v3-pill {
     gap: 10px;
-    height: 34px;
+    min-height: 34px;
     border-radius: 16px;
     padding: 0 14px;
     font-size: 13px;
@@ -664,7 +675,11 @@ html:has(.v3) {
     height: 8px;
   }
 
+  /* The grid column takes its width from the longest headline word (710px as
+     drawn). The cap keeps widened text from stretching the column until the
+     dashboard card leaves the window; the word wraps instead. */
   .v3-h1 {
+    max-width: 8.9em;
     margin-top: 28px;
     font-size: 80px;
     line-height: 76px;
@@ -701,6 +716,10 @@ html:has(.v3) {
     border-radius: 20px;
     padding: 32px;
     gap: 24px;
+  }
+
+  .v3-dash__metric {
+    margin-right: -32px;
   }
 
   .v3-dash__figure {

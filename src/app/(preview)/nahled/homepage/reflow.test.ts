@@ -13,47 +13,24 @@
  * and with the viewport.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * WHAT IS RENDERED
+ * HOW
  *
- * The page body (`HomepageV3` with the synthetic fixture), server-rendered
- * as the route renders it, with the stylesheets the route uses: `globals.css`
- * compiled by the installed Tailwind for exactly the classes in the markup,
- * `homepage.css`, and the self-hosted font files declared in `fonts.ts`. It
- * runs in one headless Chromium inside an iframe whose width is set to each
- * viewport in turn, so media and container queries answer to that width.
- * Both themes. Scrollbars are switched off in the frame, so one pass has the
- * whole viewport and a second takes 17px from the layout width, the way a
- * classic scrollbar does, the same on every platform.
- *
- * The browser is driven over its DevTools pipe (two extra file descriptors):
- * no dependency, no network port, and the measurement is awaited rather than
- * guessed at with a time budget.
+ * `browser-harness.ts` renders the page and drives a headless Chromium (see
+ * there for what is loaded and which browsers are found). Both themes; one
+ * pass with the whole viewport and one with a classic scrollbar's width
+ * taken from it.
  *
  * The last check restores the 36px headline at 320px and expects the same
  * measurement to report it, so a measurement that cannot fail is caught.
- *
- * Needs Chrome, Chromium or Edge. The CI runner has Chrome; elsewhere set
- * `CHROME_BIN` if it is not in a usual place. A missing browser FAILS the
- * file: a check that skips itself is a check that silently stops running.
  */
 import { before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import os from 'node:os'
-import path from 'node:path'
-import type { Readable, Writable } from 'node:stream'
 
-import { compile } from 'tailwindcss'
-
+import {
+  measureInBrowser,
+  previewDocument,
+} from '../../../../lib/design/browser-harness.ts'
 import { COPY } from './copy.ts'
-
-const ROOT = process.cwd()
-const require = createRequire(import.meta.url)
-const read = (relative: string): string =>
-  readFileSync(path.join(ROOT, relative), 'utf8')
 
 /** Every integer width of the narrow mobile band. */
 const NARROW = Array.from({ length: 71 }, (_, i) => 320 + i)
@@ -61,94 +38,6 @@ const NARROW = Array.from({ length: 71 }, (_, i) => 320 + i)
 const WIDE = [480, 767, 768, 1024, 1280, 1440]
 /** Below this column width the headline scales with it (homepage.css). */
 const SCALES_BELOW_COLUMN = 320
-const SCROLLBAR = 17
-
-/* -------------------------------------------------------------------------- */
-/* The page under test                                                        */
-/* -------------------------------------------------------------------------- */
-
-/** `HomepageV3` with the synthetic fixture, as static HTML. */
-const renderMarkup = (): string => {
-  const script = `
-    import { renderToStaticMarkup } from 'react-dom/server'
-    import { createElement } from 'react'
-    import { HomepageV3 } from './src/app/(preview)/nahled/homepage/HomepageV3.tsx'
-    import { DEMO_DATASET } from './src/lib/design/demo/fixture.ts'
-    process.stdout.write(
-      renderToStaticMarkup(createElement(HomepageV3, { data: DEMO_DATASET })),
-    )
-  `
-
-  return execFileSync(
-    process.execPath,
-    ['--import', 'tsx', '--input-type=module', '--eval', script],
-    { cwd: ROOT, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
-  )
-}
-
-/** `globals.css`, compiled for the class names the markup uses. */
-const compileStyles = async (markup: string): Promise<string> => {
-  const candidates = [...markup.matchAll(/class="([^"]*)"/g)].flatMap((match) =>
-    (match[1] as string).replaceAll('&amp;', '&').split(/\s+/),
-  )
-  const compiler = await compile(read('src/app/(frontend)/globals.css'), {
-    base: ROOT,
-    loadStylesheet: async (id: string, base: string) => {
-      const file = require.resolve(
-        id === 'tailwindcss' ? `${id}/index.css` : id,
-      )
-
-      return { path: file, base, content: readFileSync(file, 'utf8') }
-    },
-  })
-
-  return compiler.build([...new Set(candidates)])
-}
-
-/** The faces `fonts.ts` declares, with the files inlined. */
-const fontFaces = (): string => {
-  const source = read('src/lib/design/fonts.ts')
-  const faces = source
-    .split(/localFont\(\{/)
-    .slice(1)
-    .flatMap((call) => {
-      const body = call.slice(0, call.indexOf('\n})'))
-      const family = /prop: 'font-family', value: '([^']+)'/.exec(body)?.[1]
-      const range = /prop: 'unicode-range',\s*value:\s*'([^']+)'/.exec(
-        body,
-      )?.[1]
-
-      assert.ok(family && range, 'a font call without family or unicode-range')
-
-      return [...body.matchAll(/path: '([^']+)',\s*weight: '(\d+)'/g)].map(
-        (match) => {
-          const file = path.join(ROOT, 'src/lib/design', match[1] as string)
-          const data = readFileSync(file).toString('base64')
-
-          return `@font-face{font-family:'${family}';font-style:normal;font-weight:${match[2] as string};font-display:block;src:url(data:font/woff2;base64,${data}) format('woff2');unicode-range:${range}}`
-        },
-      )
-    })
-
-  assert.equal(faces.length, 18, 'expected 2 Archivo and 16 Geist faces')
-
-  return faces.join('\n')
-}
-
-const pageDocument = async (): Promise<string> => {
-  const markup = renderMarkup()
-  const styles = [
-    fontFaces(),
-    await compileStyles(markup),
-    read('src/app/(preview)/nahled/homepage/homepage.css'),
-  ]
-
-  return [
-    '<!doctype html><html lang="cs" data-theme="dark"><head><meta charset="utf-8">',
-    ...styles.map((css) => `<style>${css}</style>`),
-    `</head><body>${markup}</body></html>`,
-  ].join('')
-}
 
 /* -------------------------------------------------------------------------- */
 /* The measurement, which runs in the browser                                 */
@@ -177,61 +66,12 @@ type Report = {
   control: Measurement
 }
 
-const HARNESS = String.raw`
-const frame = document.createElement('iframe')
-  frame.style.cssText = 'display:block;border:0;width:390px;height:800px'
-  document.body.style.margin = '0'
-  await new Promise((resolve) => {
-    frame.onload = resolve
-    frame.srcdoc = PAGE
-    document.body.append(frame)
-  })
-  const doc = frame.contentDocument
-  const wanted = {
-    archivo: ['800 36px Archivo', 'VÝSLEDKY NESCHOVÁVÁME ŠPATNÉ'],
-    geist: ['400 16px Geist', 'Příliš žluťoučký kůň'],
-    mono: ['500 13px "Geist Mono"', 'Příliš žluťoučký kůň'],
-  }
-  const fonts = {}
-  for (const [name, [font, sample]] of Object.entries(wanted)) {
-    const faces = await doc.fonts.load(font, sample)
-    fonts[name] = faces.length > 0 && faces.every((f) => f.status === 'loaded')
-  }
-  await Promise.all([...doc.fonts].map((face) => face.load()))
-  await doc.fonts.ready
-
-  const boxes = (node) => {
-    const range = doc.createRange()
-    range.selectNodeContents(node)
-    return [...range.getClientRects()].filter((r) => r.width > 0)
-  }
-  const textNodes = (root) => {
-    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-    const nodes = []
-    while (walker.nextNode()) {
-      if (walker.currentNode.textContent.trim()) nodes.push(walker.currentNode)
-    }
-    return nodes
-  }
-  // Text hidden from sight on purpose (skip link, table caption and header).
-  const screenReaderOnly = (node) => {
-    for (let el = node.parentElement; el; el = el.parentElement) {
-      if (frame.contentWindow.getComputedStyle(el).clipPath.startsWith('inset(50%')) return true
-    }
-    return false
-  }
-
+const MEASUREMENT = String.raw`
   const measure = (width, theme, scrollbar) => {
-    frame.style.width = width + 'px'
-    frame.getBoundingClientRect()
+    const edge = setViewport(width, theme, scrollbar)
     const root = doc.documentElement
-    root.dataset.theme = theme
-    root.style.overflow = 'hidden'
-    root.style.paddingRight = scrollbar ? SCROLLBAR + 'px' : ''
-    root.getBoundingClientRect()
-    const edge = root.clientWidth - (scrollbar ? SCROLLBAR : 0)
     const h1 = doc.querySelector('.v3-h1')
-    const style = frame.contentWindow.getComputedStyle(h1)
+    const style = win.getComputedStyle(h1)
     const column = h1.closest('.v3-hero__text').getBoundingClientRect()
     const lines = textNodes(h1).map((node) => {
       const rects = boxes(node)
@@ -249,7 +89,7 @@ const frame = document.createElement('iframe')
         .map((r) => ({ text: node.textContent.slice(0, 40), left: r.left, right: r.right })))
     return {
       width, theme, scrollbar,
-      innerWidth: frame.contentWindow.innerWidth,
+      innerWidth: win.innerWidth,
       clientWidth: root.clientWidth,
       edge,
       fontSize: parseFloat(style.fontSize),
@@ -273,164 +113,6 @@ const frame = document.createElement('iframe')
   doc.head.append(undo)
   return { fonts, measurements, control: measure(320, 'dark', false) }
 `
-
-/* -------------------------------------------------------------------------- */
-/* The browser                                                                */
-/* -------------------------------------------------------------------------- */
-
-const findBrowser = (): string => {
-  const programs = [
-    process.env.PROGRAMFILES,
-    process.env['PROGRAMFILES(X86)'],
-    process.env.LOCALAPPDATA,
-  ].filter((value): value is string => Boolean(value))
-  const candidates = [
-    process.env.CHROME_BIN,
-    process.env.CHROME_PATH,
-    ...programs.flatMap((base) => [
-      path.join(base, 'Google/Chrome/Application/chrome.exe'),
-      path.join(base, 'Microsoft/Edge/Application/msedge.exe'),
-    ]),
-    '/usr/bin/google-chrome',
-    '/usr/bin/google-chrome-stable',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  ]
-  const found = candidates.find((file) => file && existsSync(file))
-
-  assert.ok(
-    found,
-    'No Chrome, Chromium or Edge found. Set CHROME_BIN to a Chromium-based browser.',
-  )
-
-  return found
-}
-
-/** Runs one expression in a fresh headless browser and returns its value. */
-const evaluateInBrowser = async (expression: string): Promise<unknown> => {
-  const profile = mkdtempSync(path.join(os.tmpdir(), 'sc-reflow-'))
-  const browser = spawn(
-    findBrowser(),
-    [
-      '--headless=new',
-      '--disable-gpu',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-extensions',
-      // CI containers restrict the namespaces the sandbox needs. Nothing but
-      // the document written by this file is ever loaded.
-      ...(process.platform === 'linux'
-        ? ['--no-sandbox', '--disable-dev-shm-usage']
-        : []),
-      `--user-data-dir=${profile}`,
-      '--remote-debugging-pipe',
-      'about:blank',
-    ],
-    // The DevTools pipe: the browser reads commands on fd 3, answers on fd 4.
-    { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] },
-  )
-  const input = browser.stdio[3] as Writable
-  const output = browser.stdio[4] as Readable
-  const exited = once(browser, 'exit')
-  const pending = new Map<
-    number,
-    { resolve: (value: never) => void; reject: (error: Error) => void }
-  >()
-  const failAll = (error: Error) => {
-    for (const waiter of pending.values()) waiter.reject(error)
-    pending.clear()
-  }
-  let buffer = ''
-  let lastId = 0
-
-  output.setEncoding('utf8')
-  output.on('data', (chunk: string) => {
-    const messages = (buffer + chunk).split('\0')
-
-    buffer = messages.pop() as string
-
-    for (const text of messages) {
-      const message = JSON.parse(text) as {
-        id?: number
-        result?: unknown
-        error?: { message: string }
-      }
-      const waiter = pending.get(message.id ?? -1)
-
-      if (!waiter) continue
-
-      pending.delete(message.id as number)
-      if (message.error) waiter.reject(new Error(message.error.message))
-      else waiter.resolve(message.result as never)
-    }
-  })
-  input.on('error', failAll)
-  browser.on('error', failAll)
-  browser.on('exit', (code) => {
-    failAll(new Error(`the browser exited early (code ${String(code)})`))
-  })
-
-  const send = <T>(
-    method: string,
-    params: object = {},
-    sessionId?: string,
-  ): Promise<T> =>
-    new Promise<T>((resolve, reject) => {
-      const id = ++lastId
-
-      pending.set(id, { resolve, reject })
-      input.write(`${JSON.stringify({ id, method, params, sessionId })}\0`)
-    })
-
-  const timer = setTimeout(() => {
-    failAll(new Error('the browser did not answer within 90 seconds'))
-  }, 90_000)
-
-  try {
-    const { targetId } = await send<{ targetId: string }>(
-      'Target.createTarget',
-      { url: 'about:blank' },
-    )
-    const { sessionId } = await send<{ sessionId: string }>(
-      'Target.attachToTarget',
-      { targetId, flatten: true },
-    )
-    const { result, exceptionDetails } = await send<{
-      result: { value?: unknown }
-      exceptionDetails?: { exception?: { description?: string } }
-    }>(
-      'Runtime.evaluate',
-      { expression, awaitPromise: true, returnByValue: true },
-      sessionId,
-    )
-
-    assert.equal(
-      exceptionDetails,
-      undefined,
-      exceptionDetails?.exception?.description,
-    )
-
-    return result.value
-  } finally {
-    clearTimeout(timer)
-    browser.kill()
-    await exited
-    // The profile can stay locked for a moment after the process is gone.
-    rmSync(profile, { recursive: true, force: true, maxRetries: 10 })
-  }
-}
-
-const measureInBrowser = async (): Promise<Report> => {
-  const literal = (value: unknown) => JSON.stringify(value)
-
-  return (await evaluateInBrowser(`(async () => {
-  const PAGE = ${literal(await pageDocument())}
-  const WIDTHS = ${literal([...NARROW, ...WIDE])}
-  const SCROLLBAR = ${String(SCROLLBAR)}
-  ${HARNESS}
-})()`)) as Report
-}
 
 /* -------------------------------------------------------------------------- */
 /* The rules                                                                  */
@@ -479,7 +161,11 @@ describe('the page reflows from 320px without losing text', () => {
   let narrow: Measurement[] = []
 
   before(async () => {
-    report = await measureInBrowser()
+    report = await measureInBrowser<Report>(
+      await previewDocument(),
+      { WIDTHS: [...NARROW, ...WIDE] },
+      MEASUREMENT,
+    )
     measurements = report.measurements
     narrow = measurements.filter((m) => m.width <= 390)
   })
