@@ -727,6 +727,7 @@ Logs: container logs json-file with rotation (10 MB × 3–5, compressed);
 
 ```bash
 bash deploy/tests/run.sh                               # deploy/jobs/backup regression tests (Docker or --inside on Linux)
+bash deploy/tests/tools-integration.sh <tools image> <migrator image>  # roles, signed backup, restore checks on a real PostgreSQL
 docker build --target runner -t sazejchytre-web:smoke \
   --build-arg NEXT_PUBLIC_SERVER_URL=http://localhost:3999 \
   --build-arg NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_smoke_only_not_a_real_key_0000000 .
@@ -739,7 +740,12 @@ SYNTH_TIPS=1500 CAPACITY_GATE=1 bash deploy/smoke/synthetic-smoke.sh   # HTTP 20
 The regression tests run in the pull-request check of `image.yml` with stub
 `docker` and `gh` (`deploy/tests/stubs`); they exercise the control flow,
 not GitHub's or Sigstore's cryptography, which only a real release on
-staging can show.
+staging can show. `tools-integration.sh` runs the tools image against a
+disposable PostgreSQL migrated by the migrator image: role separation,
+snapshot-consistent signed backups, restore verification and its negative
+controls (unsigned, wrong signer, tampered, forged, edited inventory,
+disabled integrity trigger), and the `migrate:status` verdict on real
+Payload output. Both run in the pull-request check.
 
 ## Open decisions and remaining assumptions
 
