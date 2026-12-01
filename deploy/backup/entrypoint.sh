@@ -45,7 +45,7 @@ select 'table=' || table_schema || '.' || table_name || ' ' ||
    and table_schema not in ('pg_catalog', 'information_schema', 'cron')
    and table_schema !~ '^pg_'
  order by 1;
-select 'trigger=' || c.relnamespace::regnamespace || '.' || c.relname || ':' || t.tgname || ':' || t.tgenabled
+select 'trigger=' || c.relnamespace::regnamespace::text || '.' || c.relname::text || ':' || t.tgname::text || ':' || t.tgenabled::text
   from pg_trigger t join pg_class c on c.oid = t.tgrelid
  where not t.tgisinternal
  order by 1;
