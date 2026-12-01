@@ -7,7 +7,7 @@ The state of each individual task lives in GitHub Issues
 primary source. Details of unfixed security findings are never written here
 (see `docs/SECURITY.md`, "Disclosure").
 
-Last updated: 2026-12-01 (morning, after the preliminary review of PR #42; SC-028 and SC-029 created) by the project-management agent (Claude).
+Last updated: 2026-12-01 (morning, after D-006 pricing and the launch acceleration proposal) by the project-management agent (Claude).
 Integration branch: `rebuild/v2` @ `5e07389`. Baseline commit: `main` @ `466c542` (2026-11-06, "perf(fonts): outlined marks,
 variable Inter, and a smaller preload set").
 
@@ -69,7 +69,7 @@ is the old preview deployment and does not belong to repository CI.
 | SC-024 (#29) | not started. Starts after PR #35 is merged. Carries the fixture-exclusion criterion. Also receives narrow ownership of `src/seed/content.ts` and `src/lib/seo/routes.ts`, limited to result terminology and methodology consistency (owner, 2026-11-30).                                                                                                                                                                                                                                                                                                                                                                            |
 | SC-026 (#31) | not started. Waits on PR #20, SC-018 and PR #33.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | SC-027 (#40) | not started. Recovery reconciliation of accounts, subscriptions, payments and invoices (D-025 section 9), three stages approved by the owner. **Stage 1 is a prerequisite for the A1 public launch**, stage 2 for customer accounts, stage 3 for enabling payments. Must prove that a replay causes no duplicate invoice, email or other external side effect, preserve the newer security state, never reactivate consumed MFA credentials, and prove absence of provider activity, including for unconfigured providers. Waits on PR #35.                                                                                         |
-| SC-028 (#43) | Hotfix in PR #42: `cross-spawn` 7.0.6 to 7.1.2 in `pnpm-lock.yaml`, which clears the critical audit finding. Implementation complete at `b2ddfa5`, CI green. **Independent preliminary review passed; the mandatory final approval under D-023 is pending.** Not approved for merge. Narrow one-time exception for `pnpm-lock.yaml`, exclusively for PR #42 (owner).                                                                                                                                                                                                                                                                |
+| SC-028 (#43) | Hotfix in PR #42: `cross-spawn` 7.0.6 to 7.1.2 in `pnpm-lock.yaml`, which clears the critical audit finding. Implementation complete at `b2ddfa5`, CI green. **Independent preliminary review passed; the mandatory final approval under D-023 is pending.** Not approved for merge. Narrow one-time exception for `pnpm-lock.yaml`, exclusively for PR #42 (owner). Its nonstandard branch name is accepted as a one-time exception (owner, 2026-12-01).                                                                                                                                                                           |
 | SC-029 (#44) | not started. Dependency maintenance in four sequential PRs: cross-spawn resolution protection, `fast-uri`, `minimatch` and the dependency bundled inside Next.js. Waits on PR #42 and, for the lockfile, on SC-005. **Interim rule: do not run `next upgrade --agent` on Windows until its task 4 closes.**                                                                                                                                                                                                                                                                                                                         |
 | SC-006 (#6)  | not started. Holds every homepage change beyond the SC-005 preview route. Depends on SC-005.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
@@ -156,6 +156,48 @@ Rules that keep Codex's budget from being wasted:
   because their file sets do not overlap.
 - If the limit lasts longer than the owner can wait, who else may review is an
   owner decision, not an agent's.
+
+## Launch acceleration plan (proposal, 2026-12-01)
+
+The client needs registration, sign-in and paid subscriptions urgently. This
+is the shortest route that keeps every security, recovery, independent-review
+and deployment gate. **No gate is waived.** Pricing is decided in D-006, and
+Stripe's approval is owner-reported, with the original pending verification.
+
+| Step | Goal                                               | Requires                                                                                                                                                                                                                                                                                                                                            |
+| ---- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | **Private staging for the client**                 | PR #42 approved and merged (CI is red without it); SC-017 (PR #20) verified and merged, for the private mode; SC-009 deployment configuration; SC-016 staging services; SC-015 operator details (a production build fails in the footer without them)                                                                                               |
+| 2    | **Registration and sign-in, on staging only**      | SC-018, then SC-021 (three PRs), with the Resend domain verified; SC-019 (PR #33) for the operator's administration                                                                                                                                                                                                                                 |
+| 3    | **Test-mode checkout and subscription management** | the open D-006 decisions; SC-008 and SC-014 in parallel (the account subscription view is SC-014's); SC-025; SC-011 for the leak tests; then the SC-010 test-mode run                                                                                                                                                                               |
+| 4    | **Production payments**                            | the A1 gates (PR #35 with D-025, SC-024, SC-026, SC-027 stage 1, SC-012, SC-013, the D-025 Neon prerequisites); SC-021 for accounts; SC-010, SC-025, SC-011, SC-012 for Phase B (CSP included), SC-027 stage 3; the verified Stripe confirmation; Fakturoid live checked by the accountant; subscription terms reviewed; the owner enables payments |
+
+**Parallel lanes.** No two lanes share an owned file.
+
+- **Gate:** PR #42, then PR #20, SC-018 and SC-021.
+- **Administration:** PR #33, then SC-026.
+- **Record:** PR #35 (D-025), SC-024, then SC-027 stage 1.
+- **Deployment:** SC-009 and SC-011, starting now.
+- **Payments:** SC-008 and SC-014 now; SC-025 when Codex returns (2026-12-04); then SC-010.
+
+**Deferred until after paid launch** (cosmetic or low risk, not a gate):
+
+- SC-006 homepage redesign;
+- SC-007 history redesign;
+- SC-020;
+- SC-029 tasks 2 to 4;
+- design polish beyond the accepted SC-005;
+- D-007 paid monitoring.
+
+**Owner actions needed now:**
+
+1. Final approval of PR #42 under D-023, then the merge.
+2. SC-015 operator details.
+3. SC-016 staging services, Stripe test-mode keys, a separate Fakturoid test account and the VPS.
+4. The original Stripe confirmation and its conditions, kept privately.
+5. The D-006 open items: founding limit, eligibility, grace period.
+6. The reservation-table ownership question (SC-014 or SC-025).
+7. A reviewer for the queue until Codex returns (D-023).
+8. A legal review of the subscription terms: withdrawal right, cancellation, price retention.
 
 ## Check results on `main`
 
