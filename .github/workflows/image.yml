@@ -112,6 +112,9 @@ jobs:
       - name: Inspect runtime image
         run: bash deploy/smoke/inspect-image.sh sazejchytre-web:check
 
+      - name: Tools image integration (roles, signed backup, restore verification)
+        run: bash deploy/tests/tools-integration.sh sazejchytre-backup:check sazejchytre-web:check-migrator
+
   # ---------------------------------------------------------------------------
   release:
     name: release (${{ github.event_name == 'push' && 'staging' || inputs.environment }})
