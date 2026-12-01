@@ -232,6 +232,9 @@ cfg_fail "B5 RCLONE_CONFIG path refused" "foreign rclone configuration" --env-fi
 grep -v '^SC_BACKUP_TEST_REMOTE=' "$W/reader.env" >"$W/notest.env"
 cfg_fail "B6 local remote without SC_BACKUP_TEST_REMOTE refused" "foreign rclone configuration" --env-file "$W/notest.env" "${P[@]}"
 cfg_fail "B6 SC_BACKUP_TEST_REMOTE other than 1 refused" "may only be 1" --env-file "$W/reader.env" -e SC_BACKUP_TEST_REMOTE=true "${P[@]}"
+for root in /etc /remote/../etc /remote/x/../../etc /; do
+  cfg_fail "B7 test root '$root' outside /remote refused" "must be a path under /remote" --env-file "$W/reader.env" -e "SC_BACKUP_TEST_ROOT=$root" "${P[@]}"
+done
 for inj in PGOPTIONS=-csession_replication_role=replica PGSSLMODE=disable PGHOST=elsewhere.invalid PGSYSCONFDIR=/tmp/evil \
   PGLOCALEDIR=/tmp/evil SSL_CERT_FILE=/tmp/evil.pem HTTPS_PROXY=http://proxy.invalid:3128 AWS_ENDPOINT_URL=https://elsewhere.invalid; do
   cfg_fail "injection guard: ${inj%%=*} refused" "configuration injection" --env-file "$W/reader.env" -e "$inj" "${P[@]}"
