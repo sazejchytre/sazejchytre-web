@@ -643,7 +643,8 @@ prune_images() {
 # "Yes"; one saying "No" is pending; no migration row at all is unreadable.
 migrate_status_verdict() {
   local rows
-  rows="$(grep -E '[0-9]{8}_[0-9]{6}_[A-Za-z0-9_]+' || true)"
+  # Payload colours the table (ANSI escapes); strip them before reading cells.
+  rows="$(sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -E '[0-9]{8}_[0-9]{6}_[A-Za-z0-9_]+' || true)"
   [[ -n "$rows" ]] || return 2
   grep -Eq '(^|[^[:alnum:]])No([^[:alnum:]]|$)' <<<"$rows" && return 1
   grep -Evq '(^|[^[:alnum:]])Yes([^[:alnum:]]|$)' <<<"$rows" && return 2
