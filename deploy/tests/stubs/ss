@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Test stub of ss: a listener exists on the app port only when $FAKE/port_busy exists.
+[[ -e "${FAKE:?}/port_busy" ]] && echo "LISTEN 0 4096 127.0.0.1:12002 0.0.0.0:*"
+exit 0

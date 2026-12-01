@@ -143,6 +143,42 @@ echo "seeded: tips=$(sed -n 1p <<<"$counts") events=$(sed -n 2p <<<"$counts") st
 [[ "$(sed -n 1p <<<"$counts")" -gt 0 ]] && ok "synthetic tips present" || bad "no tips seeded"
 SLUG="$(psql_owner -d "$FIXTURE" -At -c "select slug from tips where status::text <> 'DRAFT' order by id limit 1")"
 
+# F10: a representative track record. SYNTH_TIPS (default 15 = the seed only)
+# multiplies the seeded synthetic tips in THIS throwaway database, as the
+# superuser of its own container; triggers are bypassed only here and only
+# for the copy. Production capacity is accepted only with >= 1500.
+SYNTH_TIPS="${SYNTH_TIPS:-15}"
+if ((SYNTH_TIPS > 15)); then
+  copies=$(((SYNTH_TIPS + 14) / 15 - 1))
+  psql_owner -d "$FIXTURE" -q <<SQL
+SET session_replication_role = replica;
+DO \$\$
+DECLARE k int;
+BEGIN
+  FOR k IN 1 .. $copies LOOP
+    WITH src AS (SELECT * FROM tips WHERE slug !~ '-r[0-9]+\$'),
+    ins AS (
+      INSERT INTO tips (slug, sport_id, title, status, published_at, public_at, required_feature_key,
+                        stake_units, confidence, rationale, sources_summary, settled_at,
+                        ingestion_external_id, seed_marker, updated_at, created_at)
+      SELECT slug || '-r' || k, sport_id, title, status, published_at - k * interval '14 days',
+             public_at - k * interval '14 days', required_feature_key, stake_units, confidence,
+             rationale, sources_summary, settled_at - k * interval '14 days',
+             CASE WHEN ingestion_external_id IS NULL THEN NULL ELSE ingestion_external_id || '-r' || k END,
+             seed_marker, now(), now()
+      FROM src RETURNING id, slug)
+    INSERT INTO tip_selections (tip_id, sporting_event_id, market, selection, line, odds_at_publication,
+                                minimum_odds, closing_odds, outcome, settled_at, seed_marker, updated_at, created_at)
+    SELECT ins.id, s.sporting_event_id, s.market, s.selection, s.line, s.odds_at_publication,
+           s.minimum_odds, s.closing_odds, s.outcome, s.settled_at - k * interval '14 days', s.seed_marker, now(), now()
+    FROM ins JOIN src ON ins.slug = src.slug || '-r' || k JOIN tip_selections s ON s.tip_id = src.id;
+  END LOOP;
+END \$\$;
+SET session_replication_role = origin;
+SQL
+  echo "synthetic track record: $(psql_owner -d "$FIXTURE" -At -c 'select count(*) from tips') tips"
+fi
+
 # ---------------------------------------------------------------------------
 step "application on the synthetic image (same limits and hardening as deploy/compose.yml)"
 APP_URL="postgresql://sc_fixture_app:${APP_PW}@${DB}:5432/${FIXTURE}?sslmode=disable"
@@ -228,6 +264,23 @@ sleep 10
 echo "running: $(mem "$APP")"
 echo "candidate: $(mem "$CANDIDATE")"
 docker rm -f "$CANDIDATE" >/dev/null
+
+
+# F10 capacity gate: /historie must answer 200 to EVERY request at 10
+# concurrent clients, without an OOM kill or a restart, within the limits of
+# deploy/compose.yml. Reported always; CAPACITY_GATE=1 makes it fatal.
+step "capacity gate: /historie with $(psql_owner -d "$FIXTURE" -At -c 'select count(*) from tips') tips, 10 concurrent"
+docker rm -f "$APP" >/dev/null
+run_app "$APP" 768m 448 yes
+gate="$(node load.mjs "$BASE/historie" "${GATE_REQUESTS:-60}" 10)"
+echo "$gate"
+oom="$(docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' "$APP" 2>/dev/null || echo 'unknown ?')"
+if grep -q '"statuses":{"200":[0-9]*}' <<<"$gate" && [[ "$oom" == "false 0" ]]; then
+  ok "capacity gate passed (oom/restarts: $oom)"
+else
+  echo "CAPACITY GATE FAILED (oom/restarts: $oom): not acceptable for production"
+  [[ "${CAPACITY_GATE:-0}" == 1 ]] && FAILED=1
+fi
 
 step "behaviour at a 256 MiB limit under the HTTP 200 load"
 docker rm -f "$APP" >/dev/null

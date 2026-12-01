@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Test stub of the GitHub CLI for deploy/tests/run.sh.
+#
+#   attestation verify oci://<repo>@sha256:<hex> ...
+#     looks up $FAKE/att/<hex>.<prov|release>, a key=value file:
+#       identity=<certificate SAN>  ref=<source ref>  sha=<source digest>
+#       out=<what --jq would print>
+#     and succeeds only if --cert-identity, --source-ref and --source-digest
+#     all match (that is what the real verification enforces).
+#   api repos/<o>/<r>/actions/runs/<id>            -> $FAKE/runs/<id> (tsv)
+#   api repos/<o>/<r>/actions/runs/<id>/approvals  -> $FAKE/approvals/<id>
+set -u
+F="${FAKE:?}"
+echo "gh $*" >>"$F/calls.log"
+case "${1:-} ${2:-}" in
+  "attestation verify")
+    shift 2
+    subject="$1"; shift
+    ident="" ref="" sha="" ptype=""
+    while (($#)); do
+      case "$1" in
+        --cert-identity) ident="$2"; shift ;;
+        --source-ref) ref="$2"; shift ;;
+        --source-digest) sha="$2"; shift ;;
+        --predicate-type) ptype="$2"; shift ;;
+      esac
+      shift
+    done
+    hex="${subject##*sha256:}"
+    kind=prov; [[ "$ptype" == *release* ]] && kind=release
+    file="$F/att/$hex.$kind"
+    [[ -f "$file" ]] || { echo "no attestations found" >&2; exit 1; }
+    v() { sed -n "s/^$1=//p" "$file"; }
+    [[ "$(v identity)" == "$ident" && "$(v ref)" == "$ref" && "$(v sha)" == "$sha" ]] ||
+      { echo "verification failed" >&2; exit 1; }
+    printf '%b\n' "$(v out)"
+    ;;
+  "api "*)
+    path="$2"
+    id="$(sed -n 's#.*/actions/runs/\([0-9]*\).*#\1#p' <<<"$path")"
+    if [[ "$path" == */approvals ]]; then
+      cat "$F/approvals/$id" 2>/dev/null || echo false
+    else
+      [[ -f "$F/runs/$id" ]] || exit 1
+      printf '%b\n' "$(cat "$F/runs/$id")"
+    fi
+    ;;
+  *) echo "gh stub: unhandled $*" >&2; exit 1 ;;
+esac

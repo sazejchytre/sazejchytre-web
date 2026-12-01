@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Test stub of the docker CLI for deploy/tests/run.sh. State lives in $FAKE.
+# It models only what deploy.sh, run-job.sh and backup.sh call.
+#
+#   $FAKE/tags/<tag>             digest (sha256:…) the registry serves for a tag
+#   $FAKE/registry/<hex>.env     environment label of a published digest
+#   $FAKE/registry/<hex>.url     public-server-url label
+#   $FAKE/local/<hex>            image present locally
+#   $FAKE/app.image|app.running  the compose `app` container
+#   $FAKE/bad/<hex>              image never becomes healthy
+#   knobs: engine, composev, pause_up, pause_run, roles_fail, backupref_ok,
+#          migrate_fail, migrate_status, oneoff/<name>
+set -u
+F="${FAKE:?}"
+mkdir -p "$F/local" "$F/bad" "$F/oneoff"
+echo "docker $*" >>"$F/calls.log"
+
+hex_of() { local r="$1"; r="${r##*@sha256:}"; printf '%s' "${r%%[^0-9a-f]*}"; }
+is_bad() { [[ -e "$F/bad/$(hex_of "$1")" ]]; }
+
+compose_env_json() {
+  # A permissive parser, like Compose's: accepts export, KEY: value, quotes;
+  # last assignment wins. Values are emitted as Compose would resolve them.
+  local file line k v
+  declare -A env=()
+  for file in "$@"; do
+    [[ -f "$file" ]] || continue
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%$'\r'}"
+      [[ -z "$line" || "$line" == \#* ]] && continue
+      line="${line#export }"
+      if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[=:][[:space:]]*(.*)$ ]]; then
+        k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+        v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
+        env[$k]="$v"
+      fi
+    done <"$file"
+  done
+  printf '{"services":{"app":{"environment":{'
+  local first=1
+  for k in "${!env[@]}"; do
+    ((first)) || printf ','
+    first=0
+    printf '"%s": "%s"' "$k" "${env[$k]}"
+  done
+  printf '}}}}\n'
+}
+
+case "${1:-}" in
+  version) cat "$F/engine" 2>/dev/null || echo 29.0.0 ;;
+  info) echo /tmp ;;
+  pull)
+    shift; [[ "${1:-}" == --quiet ]] && shift
+    ref="$1"
+    if [[ "$ref" == *@sha256:* ]]; then
+      h="$(hex_of "$ref")"
+      [[ -e "$F/registry/$h.env" ]] || exit 1
+    else
+      tag="${ref##*:}"
+      [[ -s "$F/tags/$tag" ]] || exit 1
+      h="$(hex_of "$(cat "$F/tags/$tag")")"
+      echo "${ref%:*}@sha256:$h" >"$F/local/$h.repodigest"
+    fi
+    touch "$F/local/$h"
+    ;;
+  image)
+    shift
+    case "$1" in
+      inspect)
+        shift; fmt=""; [[ "${1:-}" == --format ]] && { fmt="$2"; shift 2; }
+        ref="$1"
+        if [[ "$ref" == *@sha256:* ]]; then h="$(hex_of "$ref")"; else
+          tag="${ref##*:}"; [[ -s "$F/tags/$tag" ]] || exit 1; h="$(hex_of "$(cat "$F/tags/$tag")")"; fi
+        [[ -e "$F/local/$h" ]] || exit 1
+        case "$fmt" in
+          *RepoDigests*) cat "$F/local/$h.repodigest" 2>/dev/null || echo "$ref" ;;
+          *environment*) cat "$F/registry/$h.env" 2>/dev/null ;;
+          *public-server-url*) cat "$F/registry/$h.url" 2>/dev/null ;;
+          *) echo '{}' ;;
+        esac ;;
+      rm) shift; echo "image rm $*" >>"$F/removed.log" ;;
+      ls) ;;
+    esac ;;
+  compose)
+    shift; args=(); prof=""; proj=""
+    while (($#)); do
+      case "$1" in
+        --project-directory) proj="$2"; shift 2 ;;
+        -f | --env-file) shift 2 ;;
+        --profile) prof="$2"; shift 2 ;;
+        *) args+=("$1"); shift ;;
+      esac
+    done
+    set -- "${args[@]}"
+    case "$1" in
+      version) cat "$F/composev" 2>/dev/null || echo v2.30.0 ;;
+      config) compose_env_json "$proj/app.env" "$proj/migrate.env" ;;
+      ps) [[ -s "$F/app.image" ]] && echo app-ctr ;;
+      up)
+        echo "${APP_IMAGE:?}" >"$F/app.image"; echo true >"$F/app.running"
+        echo "up ${APP_IMAGE}" >>"$F/switch.log"
+        [[ -e "$F/pause_up" ]] && sleep 30 ;;
+      stop) echo false >"$F/app.running" ;;
+      run)
+        echo "migrate ${MIGRATOR_IMAGE:-} ${*:2}" >>"$F/migrate.log"
+        if [[ "$*" == *migrate:status* ]]; then
+          cat "$F/migrate_status" 2>/dev/null || printf '| Ran | Name | Batch |\n| Yes | 20261105_111540_step_6_public_site | 1 |\n'
+        else
+          [[ -e "$F/migrate_fail" ]] && exit 1
+        fi ;;
+    esac ;;
+  inspect)
+    shift; fmt="$2"; id="$3"
+    if [[ "$id" == app-ctr ]]; then
+      [[ -s "$F/app.image" ]] || { echo missing; exit 1; }
+      img="$(cat "$F/app.image")"; run="$(cat "$F/app.running")"
+    else
+      [[ -s "$F/cand.image" ]] || { echo missing; exit 1; }
+      img="$(cat "$F/cand.image")"; run=true
+    fi
+    case "$fmt" in
+      *Config.Image*) echo "$img" ;;
+      *Health*) if [[ "$run" != true ]]; then echo unhealthy; elif is_bad "$img"; then echo starting; else echo healthy; fi ;;
+      *Running*) echo "$run" ;;
+      *RestartCount*) if is_bad "$img"; then echo 3; else echo 0; fi ;;
+    esac ;;
+  run)
+    shift
+    img=""; for a in "$@"; do [[ "$a" == *@sha256:* ]] && img="$a"; done
+    if [[ " $* " == *" role-check "* ]]; then
+      echo "role-check (stub)"; [[ -e "$F/roles_fail" ]] && { echo "FAIL runtime owns objects"; exit 1; }; exit 0
+    fi
+    if [[ " $* " == *" backup-ref-check "* ]]; then
+      [[ -e "$F/backupref_ok" ]] && { echo "backup reference verified (stub)"; exit 0; }
+      echo "FAIL backup reference"; exit 1
+    fi
+    # preflight candidate
+    echo "${img:-${*: -1}}" >"$F/cand.image"
+    touch "$F/oneoff/candidate"
+    [[ -e "$F/pause_run" ]] && sleep 20
+    ;;
+  rm) shift; echo "rm $*" >>"$F/removed.log"; rm -f "$F/cand.image"; for a in "$@"; do rm -f "$F/oneoff/$a"; done ;;
+  ps)
+    if [[ "$*" == *oneoff* ]]; then ls "$F/oneoff" 2>/dev/null; fi ;;
+  stop | logs) ;;
+  *) echo "stub: unhandled $*" >&2 ;;
+esac
+exit 0

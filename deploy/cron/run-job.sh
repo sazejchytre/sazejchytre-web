@@ -51,7 +51,7 @@ esac
 
 conf_value() {
   local value
-  value="$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$2" | tail -n 1)"
+  value="$(sed -n "s/^$1=//p" "$2" | tail -n 1)"
   printf '%s' "${value%$'\r'}"
 }
 
@@ -75,8 +75,26 @@ alert() {
   printf 'sazejchytre %s job %s FAILED: %s\n' "$ENVIRONMENT" "$JOB" "$1" | bash -c "$hook" || true
 }
 
-# Recovery in progress (deploy.sh stop --recovery): the application is
-# stopped on purpose and no job may touch the database.
+# Log rotation: at most ~5 MB per file, three generations.
+if [[ -f "$LOG_FILE" ]] && (($(stat -c %s "$LOG_FILE") > 5242880)); then
+  [[ -f "$LOG_FILE.2" ]] && mv -f "$LOG_FILE.2" "$LOG_FILE.3"
+  [[ -f "$LOG_FILE.1" ]] && mv -f "$LOG_FILE.1" "$LOG_FILE.2"
+  mv -f "$LOG_FILE" "$LOG_FILE.1"
+fi
+
+# Coordination with deploy.sh: a SHARED hold on the environment lock. A
+# deploy, rollback or recovery stop holds it exclusively, so a job never runs
+# against a release that is being switched or a database that is being
+# restored; it skips, and the missing-run monitor (deploy/monitor) notices
+# repeated skips.
+exec 7>"$ENV_DIR/state/ops.lock"
+if ! flock -s -n 7; then
+  log "skipped: deploy or recovery in progress"
+  exit 0
+fi
+
+# Recovery in progress (deploy.sh stop --recovery): checked AFTER the lock,
+# so a stop that lands while this job waits is always seen.
 if [[ -e "$ENV_DIR/MAINTENANCE" ]]; then
   log "skipped: MAINTENANCE flag present"
   exit 0
@@ -128,3 +146,4 @@ if [[ $STATUS -ne 0 || "$CODE" != 200 ]]; then
 fi
 
 log "ok: $SUMMARY"
+date -u +%Y-%m-%dT%H:%M:%SZ >"$ENV_DIR/state/job-$JOB-last-ok"

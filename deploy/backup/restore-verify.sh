@@ -1,85 +1,101 @@
 #!/usr/bin/env bash
-# sazejchytre.cz — prove that a backup restores. Owner's machine, not the VPS.
+# sazejchytre.cz — prove that a backup is authentic and restores completely.
+# Owner's machine, never the VPS.
 #
-#   restore-verify.sh <backup.dump.age> <age-identity-file> <manifest.json> [backup-image]
+#   restore-verify.sh --environment <staging|production> \
+#     --archive <stamp>.dump.age --manifest <stamp>.manifest --signature <stamp>.manifest.sig \
+#     --identity <age identity file> --signers <allowed_signers file> \
+#     --tools-image <repo@sha256:…> [--expected-migration-head <name>] [--allow-unsigned]
 #
-# The manifest is required: backup.sh writes it only after the dump, the
-# encryption and the upload all succeeded, so an object without one is an
-# interrupted run and is not a backup.
+# Trust anchor: the allowed_signers file the OWNER keeps (the server's backup
+# signing PUBLIC key under the principal sazejchytre-backup-<environment>).
+# A holder of the bucket token alone cannot produce a manifest that verifies.
+# `--allow-unsigned` exists for local tests only and is announced loudly; a
+# checksum or age encryption on their own prove nothing about authenticity.
 #
-# Creates its OWN throwaway PostgreSQL container on an internal Docker network
-# (no published port, no internet), decrypts the archive inside a second
-# container's tmpfs, restores it, runs structural checks and removes
-# everything. It takes no database URL as input, so it cannot be pointed at a
-# real database.
+# What is verified:
+#   - the manifest signature (unless --allow-unsigned) and its environment;
+#   - archive size and SHA-256 against the signed manifest;
+#   - the restored database against the inventory taken in the backup's own
+#     snapshot: migration head and count, every table with its exact row
+#     count, every trigger with its enabled state (any difference fails);
+#   - required tables (payload, auth, tips), required integrity triggers
+#     present AND enabled, optional D-025 tables (RESTORE_REQUIRED_D025_TABLES
+#     once SC-023 has landed), the expected migration head if given.
 #
-# This proves the archive is complete and restorable. It is NOT the D-025
-# recovery procedure and does not replace the pre-launch restore drill into a
+# Isolation: its OWN throwaway PostgreSQL on an internal Docker network (no
+# published port, no internet), tmpfs only, bounded memory and CPU. Inputs go
+# in on stdin; it takes no database URL, so it cannot touch a real database.
+#
+# Not the D-025 recovery procedure and not the pre-launch restore drill into a
 # new Neon branch (deploy/README.md, "Restore drill").
 
 set -Eeuo pipefail
 umask 077
 
-ARCHIVE="${1:-}"
-IDENTITY="${2:-}"
-MANIFEST="${3:-}"
-IMAGE="${4:-${BACKUP_IMAGE:-sazejchytre-backup:local}}"
+ENVIRONMENT="" ARCHIVE="" MANIFEST="" SIGNATURE="" IDENTITY="" SIGNERS="" IMAGE="" HEAD="" UNSIGNED=0
+while (($#)); do
+  case "$1" in
+    --environment) ENVIRONMENT="$2"; shift ;;
+    --archive) ARCHIVE="$2"; shift ;;
+    --manifest) MANIFEST="$2"; shift ;;
+    --signature) SIGNATURE="$2"; shift ;;
+    --identity) IDENTITY="$2"; shift ;;
+    --signers) SIGNERS="$2"; shift ;;
+    --tools-image) IMAGE="$2"; shift ;;
+    --expected-migration-head) HEAD="$2"; shift ;;
+    --allow-unsigned) UNSIGNED=1 ;;
+    *) echo "unknown argument $1" >&2; exit 2 ;;
+  esac
+  shift
+done
 PG_IMAGE="${RESTORE_PG_IMAGE:-postgres:17-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9}"
 
-[[ -f "$ARCHIVE" && -f "$IDENTITY" && -f "$MANIFEST" ]] || {
-  echo "usage: $0 <backup.dump.age> <age-identity-file> <manifest.json> [backup-image]" >&2
-  exit 2
-}
-
-
-{
-  expected="$(sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p' "$MANIFEST")"
-  actual="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
-  [[ -n "$expected" && "$expected" == "$actual" ]] || {
-    echo "checksum mismatch: manifest $expected, file $actual" >&2
-    exit 1
-  }
-  echo "checksum matches manifest: $actual"
-}
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[[ "$ENVIRONMENT" =~ ^(staging|production)$ && -f "$ARCHIVE" && -f "$MANIFEST" && -f "$IDENTITY" && -n "$IMAGE" ]] || usage
+if ((UNSIGNED)); then
+  echo "##### WARNING: --allow-unsigned — the manifest is NOT authenticated. Local tests only. #####" >&2
+else
+  [[ -f "$SIGNATURE" && -f "$SIGNERS" ]] || { echo "a signed manifest is required (--signature, --signers)" >&2; exit 2; }
+fi
 
 id="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 NET="sc-restore-net-$id"
 DB="sc-restore-db-$id"
 PASSWORD="$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')"
-
-STAGE=""
+STAGE="$(mktemp -d)"
 cleanup() {
-  [[ -n "$STAGE" ]] && rm -rf "$STAGE"
+  rm -rf "$STAGE"
   docker rm -f "$DB" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-# Archive and key travel to the container on stdin, as a tar stream into its
-# tmpfs: no bind mount, so no file-ownership or mode mismatch between the
-# owner's files and the container's unprivileged user.
-STAGE="$(mktemp -d)"
 cp "$ARCHIVE" "$STAGE/backup.dump.age"
 cp "$IDENTITY" "$STAGE/identity.txt"
+cp "$MANIFEST" "$STAGE/backup.manifest"
+[[ -f "$SIGNATURE" ]] && cp "$SIGNATURE" "$STAGE/backup.manifest.sig"
+[[ -f "$SIGNERS" ]] && cp "$SIGNERS" "$STAGE/allowed_signers"
 
 started=$SECONDS
 docker network create --internal "$NET" >/dev/null
 docker run -d --name "$DB" --network "$NET" \
   -e POSTGRES_USER=sc_restore -e POSTGRES_PASSWORD="$PASSWORD" -e POSTGRES_DB=sc_restore_verify \
-  --memory 1g --tmpfs /var/lib/postgresql/data:rw,size=2g \
+  --memory 1g --memory-swap 1g --cpus 1.0 --pids-limit 256 --tmpfs /var/lib/postgresql/data:rw,size=2g \
   "$PG_IMAGE" >/dev/null
-
 for _ in $(seq 1 60); do
   docker exec "$DB" pg_isready -U sc_restore -d sc_restore_verify >/dev/null 2>&1 && break
   sleep 1
 done
 docker exec "$DB" pg_isready -U sc_restore -d sc_restore_verify >/dev/null
 
-docker exec "$DB" psql -U sc_restore -d sc_restore_verify -XAtqc 'select 1' >/dev/null
-
-tar -C "$STAGE" -cf - backup.dump.age identity.txt |
+(cd "$STAGE" && tar -cf - ./*) |
   MSYS_NO_PATHCONV=1 docker run --rm -i --network "$NET" \
     -e RESTORE_DATABASE_URL="postgresql://sc_restore:${PASSWORD}@${DB}:5432/sc_restore_verify" \
+    -e RESTORE_ENVIRONMENT="$ENVIRONMENT" -e EXPECTED_MIGRATION_HEAD="$HEAD" \
+    -e RESTORE_ALLOW_UNSIGNED="$UNSIGNED" \
+    -e RESTORE_REQUIRED_D025_TABLES="${RESTORE_REQUIRED_D025_TABLES:-}" \
+    --memory 512m --memory-swap 512m --cpus 1.0 --pids-limit 64 \
     --tmpfs /work:rw,size=2g,uid=65534,gid=65534 \
     --read-only --tmpfs /tmp:rw,size=16m \
     --cap-drop ALL --security-opt no-new-privileges:true \

@@ -31,8 +31,16 @@ FROM ${NODE_IMAGE} AS base
 ENV NEXT_TELEMETRY_DISABLED=1 \
     PNPM_HOME=/pnpm \
     PATH=/pnpm:$PATH
-# The exact pnpm the lockfile was written with (package.json `packageManager`).
-RUN npm install --global --no-fund --no-audit pnpm@11.1.1 \
+# The exact pnpm the lockfile was written with (package.json `packageManager`),
+# installed from a tarball whose SHA-512 is pinned HERE, not merely trusted
+# from the registry's metadata at build time.
+ARG PNPM_VERSION=11.1.1
+ARG PNPM_INTEGRITY=sha512-0f319zxhe2T6GlaoHDyN/g6WbjOmAQqiVrUXrne+Idk+Ba/8DeGoOw5PKdVp9otEaujwaM1yR8C7PfD7TXvfmg==
+RUN cd /tmp \
+ && npm pack --silent "pnpm@${PNPM_VERSION}" >/dev/null \
+ && node -e "const c=require('crypto'),f=require('fs');const h='sha512-'+c.createHash('sha512').update(f.readFileSync('pnpm-${PNPM_VERSION}.tgz')).digest('base64');if(h!==process.env.PNPM_INTEGRITY){console.error('pnpm tarball integrity mismatch',h);process.exit(1)}" \
+ && npm install --global --no-fund --no-audit "/tmp/pnpm-${PNPM_VERSION}.tgz" \
+ && rm -f "/tmp/pnpm-${PNPM_VERSION}.tgz" \
  && npm cache clean --force
 WORKDIR /app
 

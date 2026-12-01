@@ -15,10 +15,18 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 17 3 * * *  /srv/sazejchytre/production/cron/run-job.sh /srv/sazejchytre/production sweep-lockouts
 23 * * * *  /srv/sazejchytre/production/cron/run-job.sh /srv/sazejchytre/production retry-document-delivery
 
-# Nightly encrypted database backup to R2 (deploy/backup/backup.sh).
+# Nightly encrypted, signed database backup to R2 (deploy/backup/backup.sh).
+# It and the jobs skip while a deploy or a recovery holds the environment lock.
 41 2 * * *  /srv/sazejchytre/production/backup/backup.sh /srv/sazejchytre/production
 
 # --- staging -----------------------------------------------------------------
 # Same jobs against the staging database, offset so the two never overlap.
 47 3 * * *  /srv/sazejchytre/staging/cron/run-job.sh /srv/sazejchytre/staging sweep-lockouts
 53 * * * *  /srv/sazejchytre/staging/cron/run-job.sh /srv/sazejchytre/staging retry-document-delivery
+
+# --- monitoring (both environments) -----------------------------------------
+# Dead-man and health check: alerts when a job or backup has not SUCCEEDED in
+# its window (skipped, never ran, failed), the app is unhealthy, a transition
+# is unfinished, or disk/memory run low (deploy/monitor/check.sh).
+*/10 * * * *  /srv/sazejchytre/production/monitor/check.sh /srv/sazejchytre/production >/dev/null
+*/10 * * * *  /srv/sazejchytre/staging/monitor/check.sh /srv/sazejchytre/staging >/dev/null

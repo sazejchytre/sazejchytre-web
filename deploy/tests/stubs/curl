@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Test stub of curl: answers 200 (or $FAKE/curl_code) and writes a small body.
+F="${FAKE:?}"; echo "curl $*" >>"$F/calls.log"
+out=""; while (($#)); do case "$1" in --output|-o) out="$2"; shift ;; esac; shift; done
+cat >/dev/null 2>&1 <&0 || true
+[[ -n "$out" && "$out" != /dev/null ]] && printf '{"ok":true,"task":"stub"}' >"$out"
+cat "$F/curl_code" 2>/dev/null || printf 200

@@ -107,6 +107,8 @@ services:
     restart: 'no'
     mem_limit: ${MIGRATE_MEM_LIMIT:-768m}
     memswap_limit: ${MIGRATE_MEM_LIMIT:-768m}
+    cpus: ${MIGRATE_CPUS:-1.0}
+    pids_limit: 128
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m

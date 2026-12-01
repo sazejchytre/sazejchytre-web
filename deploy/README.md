@@ -7,106 +7,153 @@ holds the design and points here.
 **Nothing in this runbook has been executed on the server.** Every server
 step is done by the owner, or by someone the owner authorises for that step.
 No agent connects to the VPS, installs software there, runs a migration
-against a shared database or deploys.
+against a shared database or deploys. **Not production-ready:** see
+[Open decisions and remaining assumptions](#open-decisions-and-remaining-assumptions).
 
 ## Contents
 
 - [Files](#files)
+- [Trust model](#trust-model)
 - [How a release flows](#how-a-release-flows)
 - [One-time setup: GitHub](#one-time-setup-github)
 - [One-time setup: server](#one-time-setup-server)
+- [Host isolation](#host-isolation)
 - [Reverse proxy, TLS and private staging](#reverse-proxy-tls-and-private-staging)
 - [Firewall assumptions](#firewall-assumptions)
 - [Environment configuration](#environment-configuration)
+- [Database roles](#database-roles)
 - [Deploy, migrate, roll back](#deploy-migrate-roll-back)
+- [Interrupted deploys](#interrupted-deploys)
 - [Failed migration and recovery (D-025)](#failed-migration-and-recovery-d-025)
 - [Scheduled jobs](#scheduled-jobs)
 - [Backups](#backups)
 - [Capacity](#capacity)
 - [Monitoring](#monitoring)
 - [Local verification](#local-verification)
+- [Open decisions and remaining assumptions](#open-decisions-and-remaining-assumptions)
 
 ## Files
 
-| Path                                    | Purpose                                                                        |
-| --------------------------------------- | ------------------------------------------------------------------------------ |
-| `Dockerfile`                            | `runner` (default): standalone Next.js server. `migrator`: one-off migrations. |
-| `.github/workflows/image.yml`           | Builds and publishes images to GHCR. Deploys nothing.                          |
-| `deploy/compose.yml`                    | One environment: `app` service and the `migrate` profile. Same file for both.  |
-| `deploy/environments/*.conf`            | Non-secret settings per environment (project name, port, memory limits).       |
-| `deploy/deploy.sh`                      | Deploy, migrate, roll back, stop for recovery, resume.                         |
-| `deploy/cron/run-job.sh`                | Runs one application job (replaces Vercel Cron).                               |
-| `deploy/cron/crontab.example`           | The schedule, both environments.                                               |
-| `deploy/backup/`                        | Backup image, nightly `backup.sh`, `restore-verify.sh`, `backup.env.example`.  |
-| `deploy/capacity/vps-capacity-check.sh` | Read-only capacity check for the owner to run on the server.                   |
-| `deploy/capacity/vps-network-check.sh`  | Read-only firewall listing and port-collision check.                           |
-| `deploy/smoke/`                         | Local disposable smoke test and image inspection.                              |
+| Path                                    | Purpose                                                                                |
+| --------------------------------------- | -------------------------------------------------------------------------------------- |
+| `Dockerfile`                            | `runner` (default): standalone Next.js server. `migrator`: one-off migrations.         |
+| `.github/workflows/image.yml`           | Builds, attests and publishes a release. Deploys nothing.                              |
+| `deploy/compose.yml`                    | One environment: `app` service and the `migrate` profile. Same file for both.          |
+| `deploy/environments/*.conf`            | Non-secret settings per environment (project name, port, limits, trusted refs).        |
+| `deploy/deploy.sh`                      | Verify, deploy, migrate, roll back, reconcile, stop for recovery, resume.              |
+| `deploy/cron/run-job.sh`                | Runs one application job (replaces Vercel Cron).                                       |
+| `deploy/cron/crontab.example`           | The schedule, both environments, including the monitor.                                |
+| `deploy/backup/`                        | Tools image, nightly `backup.sh`, `restore-verify.sh`, `backup.env.example`.           |
+| `deploy/monitor/check.sh`               | Read-only health and dead-man check (missed jobs and backups).                         |
+| `deploy/capacity/vps-capacity-check.sh` | Read-only capacity check for the owner to run on the server.                           |
+| `deploy/capacity/vps-network-check.sh`  | Read-only firewall listing and port-collision check.                                   |
+| `deploy/smoke/`                         | Local disposable smoke tests (error path and synthetic HTTP 200) and image inspection. |
+| `deploy/tests/`                         | Regression tests of the deploy scripts against stub `docker`/`gh` (run in CI).         |
+
+## Trust model
+
+A **release** is three image digests (runner, migrator, tools) bound
+together by a **signed release record**: a GitHub artifact attestation whose
+subject is the runner digest and whose predicate names all three digests, the
+source commit, the environment, the successful CI run and the publishing
+workflow run. Every digest also carries SLSA build provenance.
+
+`deploy.sh` accepts a release only if, verified with `gh attestation verify`:
+
+1. the provenance of all three digests and the release record were signed by
+   exactly `https://github.com/sazejchytre/sazejchytre-web/.github/workflows/image.yml@refs/heads/rebuild/v2`
+   (OIDC issuer `token.actions.githubusercontent.com`, GitHub-hosted runner),
+   for the source commit the tag names;
+2. the record's environment, commit and runner digest match the tag and the
+   digest the registry served;
+3. the record's CI run is a completed, successful `.github/workflows/ci.yml`
+   run for that exact commit (typecheck, lint, test, build, **audit**);
+4. the publishing run is that workflow, on that ref and commit, completed;
+5. **production only:** that run was a manual dispatch and GitHub recorded an
+   approval of the `production` environment for it;
+6. the image's environment and public-URL labels match (meaningful now that
+   the digest itself is attested).
+
+What this rests on (trust assumptions): GitHub and Sigstore's public-good
+instance; the protection of `rebuild/v2` (PR, independent approval, CI,
+up-to-date, squash only) — a change to `image.yml` that weakens these checks
+can only arrive through that review; the GitHub environment settings; and the
+server itself (whoever controls the deploy user can change `deploy.sh`, see
+[Host isolation](#host-isolation)). A modified copy of `image.yml` on any
+other branch can still push images to GHCR, but it cannot produce an
+attestation with the trusted identity, so the server refuses them. Tags are
+convenience pointers only; **GHCR does not enforce tag immutability**.
 
 ## How a release flows
 
 ```
-push to rebuild/v2 ──► image.yml ──► ghcr.io/sazejchytre/sazejchytre-web:<sha>-staging
-                                     ghcr.io/sazejchytre/sazejchytre-web:<sha>-staging-migrator
-                                     ghcr.io/sazejchytre/sazejchytre-backup:<sha>-staging
-manual dispatch (environment=production, sha=<sha on rebuild/v2 or main>)
-     └─ waits for the owner's approval in the `production` GitHub environment
-        └─ ghcr.io/sazejchytre/sazejchytre-web:<sha>-production (+ -migrator)
+push to rebuild/v2 ─► image.yml (staging env)          manual dispatch on rebuild/v2 (production env)
+                       │                                 │  waits for the owner's approval
+                       ▼                                 ▼
+  1. environment protection in force (no admin bypass, branch policy; production: reviewers, no self-review)
+  2. CI (ci.yml, push event) completed/success for exactly this commit — otherwise stop
+  3. build runner, migrator, tools; push BY DIGEST (no tags yet)
+  4. SLSA provenance for each digest; signed release record over all three
+  5. tags last: <sha>-<env>-migrator, tools <sha>-<env>, runner <sha>-<env> (= release complete)
 
-owner on the VPS: ./deploy.sh deploy <sha>-<environment> --no-migrate|--migrate
+owner on the VPS:  ./deploy.sh verify <sha>-<env>   then   ./deploy.sh deploy <sha>-<env> --no-migrate
 ```
 
-- **Tags are immutable** and name the commit: `<40-hex sha>-<environment>`.
-  The workflow refuses to overwrite an existing tag. `deploy.sh` resolves the
-  tag to a digest at pull time and records and rolls back to digests only.
-- **One image per environment.** `NEXT_PUBLIC_SERVER_URL` and
-  `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` are inlined by `next build`, so a
-  staging image cannot serve production. The image carries the URL as a label
-  and `deploy.sh` refuses an image whose label differs from `app.env`.
-- **No automatic deployment.** The workflow has no SSH key and no server
-  address. Going live is always a person running `deploy.sh`.
-- **No secrets in images.** `next build` needs every server variable to load
-  `src/lib/env.ts`; the Dockerfile sets structurally valid placeholders inline
-  on the build command only (never `ENV`), so they exist in the builder
-  stage's process and in no layer of the runtime image.
-  `deploy/smoke/inspect-image.sh` fails if one is found in the image.
+- A dispatch always builds the commit the run is for (the tip of
+  `rebuild/v2`), so the attestation's source digest is the release commit.
+- **One image per environment.** `NEXT_PUBLIC_*` values are inlined by
+  `next build`; a staging release cannot serve production.
+- **The CI gate blocks every release while `pnpm audit` fails.** Today it
+  fails on the known `cross-spawn` advisory (PR #42): until that lands, no
+  release can be published or deployed. Intended.
+- **Partial publication** (a failure between push and tagging) leaves untagged
+  digests and, at worst, component tags. The runner tag is set last; a run
+  for the same commit refuses only when the runner tag exists (release
+  complete). Re-run the workflow for the commit; nothing on the server uses an
+  untagged or unattested digest.
+- **No automatic deployment.** No SSH key, no server address in any workflow.
+- **No secrets in images.** Build-only placeholders exist only on the build
+  command line of the builder stage; `deploy/smoke/inspect-image.sh` fails if
+  one is found in the runtime image. Build records and build summaries are
+  not uploaded (`DOCKER_BUILD_RECORD_UPLOAD=false`).
 
 ## One-time setup: GitHub
 
-Owner, in the repository settings:
+Owner, in the repository settings (state on 2026-12-01: `rebuild/v2`
+protected; admin bypass of environments disabled; production locked against
+all refs; staging limited to `rebuild/v2`; reviewers and variables pending):
 
-1. **Environments → `staging`** (created automatically by the first run if
-   missing). Variables (not secrets, both are public):
-   - `NEXT_PUBLIC_SERVER_URL` = `https://staging.sazejchytre.cz`
-   - `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` = the Stripe **test** publishable key
-     (`pk_test_…`). The workflow refuses anything else for staging.
-2. **Environments → `production`** (exists today, left over from Vercel,
-   without protection):
-   - **Required reviewers: the owner.** The production publish job fails
-     unless this rule exists.
-   - Deployment branches: `rebuild/v2` and later `main`.
-   - Variables: `NEXT_PUBLIC_SERVER_URL=https://sazejchytre.cz` and the
-     publishable key the launch phase needs (`pk_test_…` until payments are
-     approved; a `pk_live_…` key means a new production image).
-3. **Packages.** The first run creates `sazejchytre-web` and
-   `sazejchytre-backup` under the organisation. Either make them public (the
-   images contain no secret; the repository is public) or keep them private
-   and create a fine-grained token with `read:packages` only, for the server.
-
-Until 1 and 2 are done, pushes to `rebuild/v2` produce a failed `Image` run
-(missing variables). That is intended: it fails closed.
+1. **`staging` environment:** deployment branches = `rebuild/v2` only;
+   variables `NEXT_PUBLIC_SERVER_URL=https://staging.sazejchytre.cz` and
+   `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_…`.
+2. **`production` environment:** required reviewer = the owner, **prevent
+   self-review on**, deployment branches = `rebuild/v2` (later `main`),
+   variables `NEXT_PUBLIC_SERVER_URL=https://sazejchytre.cz` and the
+   publishable key of the launch phase. The release job refuses to run if
+   admin bypass is allowed, a reviewer is missing, self-review is allowed or
+   another ref is permitted.
+3. **Packages:** `sazejchytre-web` and `sazejchytre-backup` appear on the
+   first release. Public is fine (no secret inside); private needs a
+   `read:packages` token on the server.
+4. **A read-only token for the server:** a fine-grained token limited to this
+   repository with **Actions: read** (CI and publishing runs, approvals) and
+   attestation read access, stored for the deploy user's `gh` (`gh auth login
+--with-token`). It cannot publish, approve or deploy anything.
 
 ## One-time setup: server
 
-Owner, as root, after reading this section. Uses only Docker with the
-Compose plugin, cron, curl and flock, which the server already has
-(`vps-capacity-check.sh` prints their versions).
+Owner, as root, after reading this section **and** [Host isolation](#host-isolation).
+Requirements, all checked by `deploy.sh` on every run: **Docker Engine ≥ 28.0**
+(older engines expose `127.0.0.1` ports to hosts on the same L2 segment),
+**Docker Compose ≥ 2.24**, the **GitHub CLI (`gh`)** with the read-only token
+above, `curl`, `ss` (iproute2), `flock` (util-linux).
 
 Server identifiers, the other workloads on it and their ports are kept out of
 this public repository, as `docs/DEPLOYMENT.md` requires; they are in the
 owner's private notes.
 
 ```bash
-# 1. A deploy user that owns the deployment and may use Docker.
+# 1. A deploy user (see "Host isolation" before choosing docker-group membership).
 adduser --system --group --home /srv/sazejchytre --shell /bin/bash sazejchytre
 usermod -aG docker sazejchytre
 
@@ -114,41 +161,50 @@ usermod -aG docker sazejchytre
 install -d -o sazejchytre -g sazejchytre -m 750 /srv/sazejchytre/{staging,production}
 ```
 
-Then as the deploy user, from a checkout of the reviewed commit (copy the
-files; the server needs no git clone):
+Then as the deploy user, from a checkout of the reviewed commit:
 
 ```bash
 for env in staging production; do
   d=/srv/sazejchytre/$env
-  install -m 640 deploy/compose.yml           $d/compose.yml
+  install -m 640 deploy/compose.yml            $d/compose.yml
   install -m 640 deploy/environments/$env.conf $d/deploy.conf
-  install -m 750 deploy/deploy.sh             $d/deploy.sh
-  install -d -m 750 $d/cron $d/backup
-  install -m 750 deploy/cron/run-job.sh       $d/cron/run-job.sh
-  install -m 750 deploy/backup/backup.sh      $d/backup/backup.sh
-  install -m 600 /dev/null                    $d/app.env      # then fill it
+  install -m 750 deploy/deploy.sh              $d/deploy.sh
+  install -d -m 750 $d/cron $d/backup $d/monitor
+  install -m 750 deploy/cron/run-job.sh        $d/cron/run-job.sh
+  install -m 750 deploy/backup/backup.sh       $d/backup/backup.sh
+  install -m 750 deploy/monitor/check.sh       $d/monitor/check.sh
+  install -m 600 /dev/null                     $d/app.env      # runtime role only
 done
-# only if the packages stay private:
-echo "$GHCR_READ_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
+# migrate.env (migration role) only when a migration is about to run; see "Database roles".
+# backup-signing.key + backup-allowed-signers: see "Backups".
 ```
-
-Docker's credential file then lives in the deploy user's home, mode 600.
 
 Ports: **production `127.0.0.1:12001`, staging `127.0.0.1:12002`.** They
 must not collide with the ports of the server's other workloads.
-Availability is verified, not assumed, in two places:
+Availability is verified, not assumed, in two places: before the first
+deploy by `sudo EXISTING_PORTS="<ports of the other workloads>" bash
+deploy/capacity/vps-network-check.sh 12001 12002`, and on every deploy by
+`deploy.sh` (the port must be free or held by this environment's own `app`).
 
-- before the first deploy, by the owner: `sudo EXISTING_PORTS="<ports of the
-other workloads>" bash deploy/capacity/vps-network-check.sh 12001 12002`
-  (read-only, exits non-zero on a collision);
-- on every deploy, by `deploy.sh`: the port must be free or held by this
-  environment's own `app` container, otherwise nothing is started.
+Compose project names are `sazejchytre-production` and
+`sazejchytre-staging`. `deploy.sh` prunes only images of
+`ghcr.io/sazejchytre/sazejchytre-web` labelled for its own environment that
+are not a kept release; it never removes any other image.
 
-Compose project names are `sazejchytre-production` and `sazejchytre-staging`,
-so `docker compose` commands never touch another project. `deploy.sh`
-prunes only images of `ghcr.io/sazejchytre/sazejchytre-web` labelled for its
-own environment that are not a kept release; it never removes any other
-image.
+## Host isolation
+
+**There is no isolation between staging, production and the other workloads
+in the layout above, and none must be assumed.** Membership of the `docker`
+group is root on the host: a member can read every container's environment
+(`docker inspect`), mount the host filesystem and act as any other user.
+Separate directories or separate Unix users that reach the same rootful
+daemon are not a boundary. Until the owner decides otherwise, **staging
+access is production access is root**, and only people trusted with
+production may operate staging.
+
+The options (rootless Docker per environment user, separate infrastructure
+for staging, or explicit acceptance) and a recommendation are a pending owner
+decision (F8). Nothing in this runbook installs or configures them.
 
 ## Reverse proxy, TLS and private staging
 
@@ -266,37 +322,71 @@ running this deployment's containers, which do not depend on it.
 ## Environment configuration
 
 `app.env` is the application's configuration: start from `.env.example`
-(every variable `src/lib/env.ts` validates) and fill real values. Rules:
+(every variable `src/lib/env.ts` validates) and fill real values.
 
-- Mode 600, owned by the deploy user, never in git, never pasted into a
-  ticket. `deploy.sh` refuses another mode.
-- Plain `KEY=value`, **no quotes**, one per line (the preflight uses
-  `docker run --env-file`, which does not strip quotes; `deploy.sh` refuses
-  quoted values).
-- `NODE_ENV`, `PORT`, `HOSTNAME` and `NODE_OPTIONS` are set by Compose and
-  ignored if present.
-- `NEXT_PUBLIC_SERVER_URL` and `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` must equal
-  the values the image was built with (GitHub environment variables);
-  `STRIPE_PUBLISHABLE_KEY` must equal the latter (boot check).
+**One grammar for every reader.** `app.env`, `migrate.env`, `backup.env` and
+`deploy.conf` are read by `deploy.sh`, by Compose (`env_file`) and by `docker
+run --env-file` (preflight). Their parsers disagree on quotes, `export`,
+`KEY: value`, inline comments, `$` interpolation and whitespace, so
+`deploy.sh` accepts only the subset on which all three agree, on **every**
+command (deploy, rollback, reconcile, resume, migrate-status):
 
-| Variable                                              | staging                                  | production                              |
-| ----------------------------------------------------- | ---------------------------------------- | --------------------------------------- |
-| `DATABASE_URL`                                        | Neon **staging branch**, pooled endpoint | Neon production branch, pooled endpoint |
-| `NEXT_PUBLIC_SERVER_URL`, `BETTER_AUTH_URL`           | `https://staging.sazejchytre.cz`         | `https://sazejchytre.cz`                |
-| `STRIPE_*`                                            | `sk_test_` / `pk_test_` only (enforced)  | test keys until payments are approved   |
-| `ACCOUNTING_PROVIDER`                                 | `FAKE` (enforced)                        | `FAKE` until Phase B                    |
-| `R2_BUCKET`, `R2_DOCUMENTS_BUCKET`                    | staging buckets                          | production buckets                      |
-| `PAYLOAD_SECRET`, `BETTER_AUTH_SECRET`, `CRON_SECRET` | own values                               | own values, never shared with staging   |
-| `LAUNCH_MODE` (after SC-017)                          | phase under test                         | `PRIVATE` until the launch checklist    |
+- `KEY=value`, one per line, key `[A-Z][A-Z0-9_]*`, LF line endings;
+- no `export`, no quotes, no `$`, no backslash, no whitespace around `=` or
+  at either end of the value, no `<space>#`, no duplicate key;
+- blank lines and lines starting with `#` are comments.
 
-Generate secrets with `openssl rand -base64 48`. `CRON_SECRET` must match
-`[A-Za-z0-9._~+/=-]+` (the job runner refuses anything else).
+A password containing `$` must be URL-encoded (`%24`) in a connection string.
+In addition `deploy.sh` resolves the **effective** configuration with
+`docker compose config` (without printing it) and, for staging, refuses any
+live Stripe secret or publishable key and any `ACCOUNTING_PROVIDER` other
+than `FAKE`. Files must be mode 600 and owned by the deploy user.
 
-`migrate.env` (optional, mode 600) holds a single `DATABASE_URL=` for the
-**direct** Neon endpoint (host without `-pooler`) used only by migrations.
+| Variable                                              | staging                                 | production                            |
+| ----------------------------------------------------- | --------------------------------------- | ------------------------------------- |
+| `DATABASE_URL`                                        | Neon **staging branch**, runtime role   | Neon production branch, runtime role  |
+| `NEXT_PUBLIC_SERVER_URL`, `BETTER_AUTH_URL`           | `https://staging.sazejchytre.cz`        | `https://sazejchytre.cz`              |
+| `STRIPE_*`                                            | `sk_test_` / `pk_test_` only (enforced) | test keys until payments are approved |
+| `ACCOUNTING_PROVIDER`                                 | `FAKE` (enforced)                       | `FAKE` until Phase B                  |
+| `R2_BUCKET`, `R2_DOCUMENTS_BUCKET`                    | staging buckets                         | production buckets                    |
+| `PAYLOAD_SECRET`, `BETTER_AUTH_SECRET`, `CRON_SECRET` | own values                              | own values, never shared with staging |
+| `LAUNCH_MODE` (after SC-017)                          | phase under test                        | `PRIVATE` until the launch checklist  |
 
-The application never receives an observer credential (D-025 section 8), and
-`app.env` must not contain one.
+Generate secrets with `openssl rand -base64 48 | tr -d '\n'`. `CRON_SECRET`
+must match `[A-Za-z0-9._~+/=-]+`. `app.env` must never contain a migration
+or observer credential; `deploy.sh` refuses `MIGRATION_DATABASE_URL` or
+`OBSERVER_DATABASE_URL` in it (D-025 section 8).
+
+## Database roles
+
+D-025 section 8: the runtime role cannot write or alter evidence, execute the
+observer, use `pg_cron`, and — this deployment's part — it can never change
+the schema or disable a trigger. Three roles per Neon branch:
+
+| Role                      | Where its credential lives                                                          | May                                                                     |
+| ------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| runtime (`sc_runtime`)    | `app.env` `DATABASE_URL`                                                            | `SELECT/INSERT/UPDATE/DELETE` on the application's tables, nothing else |
+| migration (`sc_migrator`) | `migrate.env` `DATABASE_URL`, present **only** while a migration runs, then removed | own the schema objects                                                  |
+| observer                  | **nowhere on this server** (Neon `pg_cron`, SC-023)                                 | evidence only                                                           |
+
+Create the runtime role **with SQL as the migration role**, not in the Neon
+console (console-created roles join `neon_superuser`, which has `CREATEROLE`
+and `BYPASSRLS`): `CREATE ROLE sc_runtime LOGIN PASSWORD '…' NOSUPERUSER
+NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;` and grant only the table
+privileges the application needs (as in `docs/DATABASE.md`, "Local fixture
+database").
+
+`deploy.sh` checks the roles with the release's verified tools image, on the
+live database, before **every** deploy (runtime) and before every migration
+(both): the runtime role has no superuser, createrole, createdb, replication
+or bypassrls attribute, directly or inherited; owns no table, sequence,
+function or schema (so it cannot `ALTER TABLE … DISABLE TRIGGER`); cannot
+`CREATE` in the database or the schemas; cannot `TRUNCATE`; has no access to
+the `cron` schema; and is not a member of the migration role; the migration
+role is a different role on the same database and can change the schema.
+`--migrate` **never falls back** to the runtime credential: without
+`migrate.env` it refuses. Credentials reach the check through a temporary
+mode-600 env file in `state/`, removed afterwards, never on a command line.
 
 ## Deploy, migrate, roll back
 
@@ -304,65 +394,88 @@ All commands as the deploy user in `/srv/sazejchytre/<environment>/`.
 
 ```bash
 ./deploy.sh status
-./deploy.sh migrate-status <sha>-staging        # read-only: pending migrations
+./deploy.sh verify <sha>-staging                      # provenance, record, CI; changes nothing
+./deploy.sh migrate-status <sha>-staging              # needs migrate.env
 ./deploy.sh deploy <sha>-staging --no-migrate
-./deploy.sh deploy <sha>-staging --migrate
+./deploy.sh deploy <sha>-staging --migrate --backward-compatible
 ```
 
-Production additionally needs `--confirm` with the same tag, and a migration
-needs a recorded backup reference:
+Production additionally needs `--confirm` with the same tag; a production
+migration needs `--backup-ref <production/<UTC stamp>>` naming a **signed**
+backup of production no older than `MAX_BACKUP_AGE_MINUTES` (120), verified
+against the owner's allowed signers (see [Backups](#backups)):
 
 ```bash
 ./deploy.sh deploy <sha>-production --no-migrate --confirm <sha>-production
-./deploy.sh deploy <sha>-production --migrate \
-  --backup-ref "neon-restore-point:<name-or-timestamp>" --confirm <sha>-production
+./deploy.sh deploy <sha>-production --migrate --backward-compatible \
+  --backup-ref production/20261201T014100Z --confirm <sha>-production
 ```
 
-What `deploy` does, in order, stopping at the first failure:
+`deploy` takes the environment lock, then, stopping at the first failure:
 
-1. Refuses if a `MAINTENANCE` flag exists (recovery in progress), if the tag
-   was built for another environment, if `app.env` is not mode 600, if staging
-   holds a live Stripe key or a non-`FAKE` accounting provider, or if less than
-   3 GB is free under Docker's root.
-2. Pulls `<tag>`, pins it to its digest, checks the environment and URL labels.
-3. With `--migrate`: pulls `<tag>-migrator`, prints `migrate:status`, runs
-   `payload migrate` then the better-auth migration, forward only. A failure
-   stops here; the running release is untouched.
-4. **Preflight** (`PREFLIGHT_CANDIDATE=1`): starts the new image beside the
-   running one with the same limits and no port, and requires its own
-   `/healthz` healthcheck to pass. Refuses to start it when `MemAvailable` is
-   below the container limit plus 256 MB. A failing candidate is removed and
-   the running release is untouched.
-5. Switches the `app` service to the new digest (SIGTERM, up to 30 s for
-   in-flight requests), waits for the container healthcheck and a `200` from
-   `http://127.0.0.1:<port>/healthz`.
-6. On success records the release in `state/history` and prunes old images of
-   this repository beyond `KEEP_RELEASES`. On failure **switches back to the
-   previous digest automatically** and exits non-zero.
+1. refuses if MAINTENANCE is set, if `state/pending` exists or the running
+   container is not the recorded release ([Interrupted deploys](#interrupted-deploys)),
+   if a configuration file breaks the grammar or the staging rules, if the
+   Docker Engine/Compose are too old, if less than 3 GB is free or the port
+   is held by something else;
+2. verifies the release ([Trust model](#trust-model)) and pins its digests;
+3. checks the database roles; with `--migrate`, verifies `--backup-ref`
+   (production), runs `migrate:status`, the migrations (forward only) and
+   asserts afterwards that **no migration is pending** — a migration step that
+   exits 0 without applying (e.g. a cancelled prompt) is refused;
+4. **preflight:** the new image beside the running one with the same limits
+   (memory, CPU, PIDs), no port, its own healthcheck;
+5. writes `state/pending`, switches (SIGTERM, up to 30 s), requires health and
+   a `200` from the loopback `/healthz`, then commits the release
+   (`state/current`, `state/current-release`, `state/history`) and removes
+   `state/pending`. On failure it switches back to the previous release.
 
-Ordering contract for a release with a migration: the old code keeps running
-against the migrated schema between steps 3 and 5, so a migration must be
-backward compatible with the release before it. A release that cannot meet
-that says so in its PR and needs a planned maintenance window
-(`stop --recovery` is not that; use a short `docker compose stop app`
-announced in advance) instead of this flow.
+MAINTENANCE is re-checked before the migration, the preflight, the switch and
+the commit, so a recovery stop always wins.
 
-**Rollback** changes the application image only:
+`--backward-compatible` is mandatory with `--migrate`: the previous release
+keeps serving against the migrated schema during preflight and switch and
+remains the rollback target. A migration that breaks the previous release
+needs a planned maintenance window outside this script.
+
+**Rollback** changes the application image only, to a release this
+environment **accepted** before (rejected or unfinished ones never count),
+after re-verifying its provenance:
 
 ```bash
-./deploy.sh rollback                                  # staging
-./deploy.sh rollback --confirm <previous-tag>         # production
-./deploy.sh rollback --to <repo@sha256:…> --confirm <tag>  # an older accepted release
+./deploy.sh rollback                                        # staging
+./deploy.sh rollback --confirm <previous-tag>               # production
+./deploy.sh rollback --to <repo@sha256:…> --confirm <tag>   # an older accepted release
 ```
 
-It only accepts a digest this environment has accepted before. It never runs
-a down migration and never touches the database. If the release being rolled
-back applied a migration the older code cannot run against, do not roll back:
-use the recovery procedure below.
+If any release after the target ran migrations, rollback refuses unless
+`--schema-compatible` states that the older code works on the current schema;
+otherwise use the D-025 recovery procedure. There is no down migration.
 
-`PREFLIGHT_CANDIDATE=0` in `deploy.conf` skips step 4 (old and new never run
-together; a few seconds of outage instead). Use it only if the capacity check
-shows two containers do not fit.
+The switch is stop-then-start: a short outage (≈ 0.6 s measured) and, if a
+client holds a keep-alive connection busy, the old container may take up to
+the 30 s grace period to stop. Do not enable upstream keep-alive
+(`proxy_http_version 1.1` + `keepalive`) towards the application in the
+reverse proxy; nginx's default (HTTP/1.0, `Connection: close`) avoids it.
+
+## Interrupted deploys
+
+Every switch is preceded by `state/pending` (target digest, tag, previous
+release, start time), written atomically. After an interruption at any point,
+including `SIGKILL` or a dropped SSH session, `state/pending` remains and
+every command except `status`, `stop --recovery` and `reconcile` refuses
+until it is resolved. The same applies when the running container's image
+differs from the recorded release.
+
+```bash
+./deploy.sh status
+./deploy.sh reconcile --return-to-current     # switch back to the last accepted release
+./deploy.sh reconcile --accept-pending        # keep the pending target: re-verified, must be the running image and healthy
+```
+
+The environment lock's descriptor is closed in every child process, so an
+orphaned `docker compose` cannot keep holding it. Run long operations inside
+`tmux` or `systemd-run --user --scope` anyway.
 
 ## Failed migration and recovery (D-025)
 
@@ -372,67 +485,65 @@ backup, **never by a destructive migration rollback** (D-025, owner decision
 
 If `deploy --migrate` fails:
 
-1. Do not retry blindly and do not edit the database by hand. The previous
-   release is still running. Check `./deploy.sh status` and `/healthz`.
-2. Read the migration output in `deploy.log`. Payload runs each migration in
-   a transaction; a failed one normally leaves nothing applied. Confirm with
-   `./deploy.sh migrate-status <tag>`.
+1. The new release was not started; the previous release still runs. Check
+   `./deploy.sh status`.
+2. Payload applies each pending migration in its own transaction: in a batch,
+   **migrations before the failing one stay applied**; the failing one is
+   rolled back. `./deploy.sh migrate-status <tag>` shows which.
 3. If the schema is consistent with the running release, fix forward in a new
-   PR. If it is not, it is a recovery, and the owner follows the steps below.
+   PR. If it is not, it is a recovery.
 
-Recovery (restore of the production database), owner only:
-
-```bash
-./deploy.sh stop --recovery    # stops the app and pauses this environment's jobs
-```
-
-Then, in this order, as D-025 section 9 requires: bar the runtime role and
-end its sessions, freeze record writes, stop the observer writing evidence,
-restore (Neon keeps a backup branch of the pre-restore state), run the
-read-only comparison of publication evidence and published records,
-re-apply each missing item verbatim, reconcile accounts, subscriptions,
-payments and invoices (SC-027), publish the restore notice. The application
-stays stopped until the restoration log records a clean comparison and
-reconciliation. Only then:
+Recovery (restore of a database), owner only:
 
 ```bash
-./deploy.sh resume --confirm <current-tag>
+./deploy.sh stop --recovery
 ```
 
-`resume` refuses without the flag and the exact tag. The database-side steps
-are not scripted here on purpose: they belong to SC-023 and SC-027 and need
-the owner's sign-off.
+It sets MAINTENANCE **first**, then takes the environment lock (waiting for a
+running deploy, which aborts at its next check), removes the preflight
+candidate and any one-off migration container, and stops the application.
+From then on every deploy, rollback, reconcile, job and backup refuses or
+skips.
+
+Then the D-025 section 9 procedure: bar the runtime role and end its
+sessions, freeze record writes, stop the observer writing evidence, restore
+(Neon keeps the pre-restore branch), compare publication evidence with
+published records, re-apply missing items verbatim, reconcile accounts,
+subscriptions, payments and invoices (SC-027), publish the restore notice.
+
+**Resume is fail-closed.** `./deploy.sh resume --signoff <file> --confirm
+<current tag>` requires the SC-027 reconciliation verifier configured as
+`RECOVERY_RECONCILIATION_VERIFIER` in `deploy.conf` and a sign-off file with
+`restore_id=`, `owner=` and `reconciliation_report=`, which the verifier must
+accept; MAINTENANCE is removed only after the resumed release is healthy, and
+a failed resume stops the application again and keeps the freeze. **Until
+SC-027 provides that verifier, `resume` always refuses**; lifting the freeze
+is then a manual owner action outside this tool, recorded in the owner's
+recovery log.
 
 ## Scheduled jobs
 
-Two different kinds of scheduled work. They are not interchangeable.
-
-| Job                                   | Where it runs             | What it is                                                       |
-| ------------------------------------- | ------------------------- | ---------------------------------------------------------------- |
-| `sweep-lockouts`, daily 03:17 UTC     | VPS cron → `run-job.sh`   | Application job: HTTP route, bearer `CRON_SECRET`.               |
-| `retry-document-delivery`, hourly :23 | VPS cron → `run-job.sh`   | Application job: HTTP route, bearer `CRON_SECRET`.               |
-| nightly backup, 02:41 UTC             | VPS cron → `backup.sh`    | Operations job, read-only database role.                         |
-| **D-025 publication observer**        | **`pg_cron` inside Neon** | **Not an application job.** Independent evidence of commit time. |
+| Job                                   | Where it runs                 | What it is                                                       |
+| ------------------------------------- | ----------------------------- | ---------------------------------------------------------------- |
+| `sweep-lockouts`, daily 03:17 UTC     | VPS cron → `run-job.sh`       | Application job: HTTP route, bearer `CRON_SECRET`.               |
+| `retry-document-delivery`, hourly :23 | VPS cron → `run-job.sh`       | Application job: HTTP route, bearer `CRON_SECRET`.               |
+| nightly backup, 02:41 UTC             | VPS cron → `backup.sh`        | Operations job, read-only database role.                         |
+| monitor, every 10 min                 | VPS cron → `monitor/check.sh` | Read-only health and dead-man check.                             |
+| **D-025 publication observer**        | **`pg_cron` inside Neon**     | **Not an application job.** Independent evidence of commit time. |
 
 **The observer is not scheduled, imitated or replaced by anything on this
 server.** It runs as a Neon `pg_cron` job under the observer role, every 15
-seconds, with no credential in the application's environment. A VPS outage
-must not affect it, and an application worker must never stand in for it:
-evidence produced by the party being observed would prove nothing. SC-023
-(PR #35) implements it. Once its read-only observer health check exists, it
-may be called from this server's cron to raise an alert (D-025 section 9:
-"the owner's deployment step turns a failure into an alert"); that is
-monitoring only and writes nothing.
+seconds, with no credential in the application's environment (SC-023).
 
-`run-job.sh` calls the environment's own loopback port with the bearer read
-from `app.env` and passed to curl on stdin (never on the command line). It
-logs one line per run to `logs/jobs.log`, exits non-zero on anything but
-`200`, and calls `ALERT_COMMAND` from `deploy.conf` if set. Duplicate runs
-are prevented by a per-job `flock` (a run still going makes the next one skip)
-and by the per-environment port. While `MAINTENANCE` is set it skips.
-
-Install the schedule (owner): `crontab -u sazejchytre deploy/cron/crontab.example`
-after reviewing it, or the same lines in VPS Centrum's cron UI.
+Jobs and backups hold the environment lock **shared**; deploy, rollback,
+reconcile, recovery stop and resume hold it **exclusively**. A job never
+runs during a deploy or a recovery: it skips and logs it. MAINTENANCE is
+checked after the lock. Duplicate runs of the same job are prevented by a
+per-job `flock`. The bearer is read from `app.env` and passed to curl on
+stdin, never on a command line. Each success is recorded in
+`state/job-<name>-last-ok`; `monitor/check.sh` alerts when a job has not
+**succeeded** within its window (it skipped, never ran or failed). Logs
+rotate at ~5 MB (three generations).
 
 ### Cutover from Vercel Cron
 
@@ -456,54 +567,72 @@ Nightly encrypted `pg_dump` of each environment's Neon branch to a private R2
 bucket. Not executed against any real database in SC-009.
 
 - **Source:** a read-only Neon role on the **direct** endpoint
-  (`BACKUP_DATABASE_URL`), not the application's role. It needs `SELECT` on
-  `public` and `auth`, including the D-025 evidence tables.
-- **Format:** `pg_dump --format=custom --compress=6`.
-- **Encryption:** `age` to the owner's public key. The VPS can write backups
-  but cannot read them. The private key stays offline with the owner (and in
-  a second sealed copy); losing it makes every backup useless, so its custody
-  is part of the restore drill.
-- **Transport:** streamed through a pipe (`pg_dump | age | rclone rcat`);
-  plaintext never touches a disk. A manifest (`.manifest.json`) with the
-  SHA-256 of the encrypted object, its size, tool and server versions is
-  written next to it. `pipefail` makes a failed dump fail the run.
-- **Storage:** bucket `sazejchytre-backups`, objects
-  `<environment>/<UTC timestamp>.dump.age`. No public domain, no r2.dev. API
-  token scoped to this bucket only, separate from the media and documents
-  tokens.
-- **Retention: 30 days**, enforced by the bucket, not by the script:
-  - R2 object lifecycle rule: delete objects older than 30 days;
-  - R2 bucket lock rule: objects cannot be deleted or overwritten for 30 days,
-    so a stolen server token cannot destroy the history.
-- **Monitoring:** `state/backup-last-ok` holds the last success; a failure
-  calls `ALERT_COMMAND`. Alert if it is older than 26 hours.
-- **Neon PITR** remains the first recovery tool; the dump is the independent
-  copy outside Neon.
+  (`BACKUP_DATABASE_URL`), not the runtime or migration role. It needs
+  `SELECT` on every schema the application uses (public, auth, the D-025
+  evidence tables once they exist).
+- **Consistency:** one exported `REPEATABLE READ` snapshot is held open while
+  the inventory is taken and `pg_dump --snapshot` runs, so the manifest
+  describes exactly the archive: migration head and count, every base table
+  with its exact row count, every trigger with its enabled state.
+- **Confidentiality:** `age` to the owner's public key. The server can write
+  backups but not read them. The private key stays offline with the owner.
+- **Authenticity (pending owner approval of the key model, F9):** the
+  manifest (`<stamp>.manifest`) is signed with `ssh-keygen -Y sign` using a
+  dedicated key `backup-signing.key` (mode 600, outside `backup.env`,
+  handed to the container on stdin). The owner keeps the public key in an
+  `allowed_signers` file under the principal `sazejchytre-backup-<environment>`
+  and copies it to the server as `backup-allowed-signers` (used to verify
+  `--backup-ref`). **A SHA-256 or `age` encryption alone proves nothing about
+  who produced a backup**; the signature defeats a holder of the bucket token,
+  not a holder of the server (who can sign).
+- **Completeness:** upload order is archive, manifest, signature. Only an
+  archive with a signed manifest is a backup; `sc-backup-tool
+list-incomplete` lists interrupted runs. `pipefail` makes a failed dump fail
+  the run.
+- **Image:** `BACKUP_IMAGE` in `backup.env` must be the tools digest of the
+  currently deployed, verified release (`state/current-release`); otherwise
+  `backup.sh` refuses. It skips while a deploy or a recovery holds the lock.
+- **Retention and deletion protection: SC-016** configures the bucket: R2
+  lifecycle (delete after 30 days) and an R2 bucket lock (no delete or
+  overwrite for 30 days) on the backup prefix, so a stolen server token
+  cannot destroy or replace existing history. Until then this is a
+  documented requirement, not an enforced control.
 
-Setup (owner): create the bucket and its token in Cloudflare, the read-only
-role in Neon, an age key pair on the owner's machine (`age-keygen -o
-sazejchytre-backup.key`, keep the file offline, copy the printed public key),
-then fill `/srv/sazejchytre/production/backup.env` from
-`deploy/backup/backup.env.example` (mode 600) and run `backup/backup.sh
-/srv/sazejchytre/production` once by hand before installing the cron line.
+Setup (owner): bucket and token in Cloudflare (SC-016), read-only role in
+Neon, an age key pair and an Ed25519 signing key pair on the owner's machine:
+
+```bash
+age-keygen -o sazejchytre-backup.age                 # offline; prints the public key
+ssh-keygen -t ed25519 -N '' -C sazejchytre-backup-production -f backup-signing.key
+printf 'sazejchytre-backup-production namespaces="sazejchytre-backup" %s\n' \
+  "$(cut -d' ' -f1,2 backup-signing.key.pub)" > allowed_signers
+# server: backup-signing.key (600) and allowed_signers as backup-allowed-signers
+# owner:  keep allowed_signers as the trust anchor for restore-verify.sh
+```
 
 ### Restore verification
 
-On the owner's machine (has the private key and Docker), never on the VPS:
+On the owner's machine (has the age private key and Docker), never on the VPS:
 
 ```bash
-rclone copy r2:sazejchytre-backups/production/<stamp>.dump.age .
-rclone copy r2:sazejchytre-backups/production/<stamp>.manifest.json .
-bash deploy/backup/restore-verify.sh <stamp>.dump.age sazejchytre-backup.key \
-     <stamp>.manifest.json ghcr.io/sazejchytre/sazejchytre-backup@sha256:<digest>
+bash deploy/backup/restore-verify.sh --environment production \
+  --archive <stamp>.dump.age --manifest <stamp>.manifest --signature <stamp>.manifest.sig \
+  --identity sazejchytre-backup.age --signers allowed_signers \
+  --tools-image ghcr.io/sazejchytre/sazejchytre-backup@sha256:<digest> \
+  --expected-migration-head <newest migration of the deployed release>
 ```
 
-It checks the SHA-256 against the manifest, restores into its own throwaway
-PostgreSQL on an internal Docker network (no published port, no internet;
-it accepts no database URL, so it cannot touch a real database), and reports
-schemas, migration count and last migration, table and trigger counts and row
-counts of the key tables. `pg_cron` objects and missing Neon roles are the only
-tolerated restore errors.
+It refuses an unsigned or badly signed manifest, checks size and SHA-256,
+restores into its own throwaway PostgreSQL (internal network, tmpfs,
+bounded memory and CPU, no database URL accepted) and fails on **any**
+difference from the signed inventory, a missing required table (payload,
+auth: `user`, `session`, `account`, `verification`, `twoFactor`, tips), a
+missing or disabled integrity trigger (the eight immutability and
+credit-note triggers), a disabled trigger of any kind, or a migration head
+other than expected. Once SC-023 has landed, set
+`RESTORE_REQUIRED_D025_TABLES` to its evidence tables. `pg_cron` objects and
+missing Neon roles are the only tolerated restore messages; policies or
+grants that name such roles are therefore not reproduced locally.
 
 ### Restore drill (before launch)
 
@@ -515,115 +644,59 @@ exercises the recovery freeze on that branch (section 9), never on production.
 
 ## Capacity
 
-D-004 accepted the VPS **on the condition that its capacity is measured**.
-Three kinds of numbers below, never to be confused: measured locally,
-measured on the VPS by the owner, and planning assumptions.
+D-004 accepted the VPS on the condition that its capacity is measured.
+**Production capacity is NOT accepted.** The earlier conclusion of this
+runbook ("capacity is not expected to block the launch") was based on a
+15-tip dataset and is withdrawn.
 
-### Measured locally (2026-12-01, disposable Docker Desktop environment)
+### What limits capacity: the history page
 
-Images built from this branch, PostgreSQL 17 on tmpfs, placeholder
-configuration, one application container limited to 768 MiB and **1 CPU**.
-Not the VPS: the VPS has 2 vCPU shared with other workloads.
+`/historie` loads every settled tip and renders every row on each (dynamic)
+request, so CPU time and memory grow linearly with the track record.
+Independent measurements (local Docker Desktop, HTTP 200 path, synthetic
+operator and data, 768 MiB / heap 448 MB / 1 CPU — not the VPS):
 
-**Images and lifecycle**
+| Track record | Load                        | Result                                         |
+| ------------ | --------------------------- | ---------------------------------------------- |
+| 15 tips      | 300 requests, 10 concurrent | 33 req/s, p95 0.54 s, peak ≈ 377 MiB           |
+| 510 tips     | 150 requests, 10 concurrent | 3.3 req/s, p95 4.6 s, peak ≈ 509 MiB           |
+| 1500 tips    | single request              | 1.56 s, 3.9 MB page, 1401 rows                 |
+| 1500 tips    | 1–5 concurrent              | ≈ 1 req/s, peak ≈ 530 MiB                      |
+| 1500 tips    | 60 requests, 10 concurrent  | **50 failed; container OOM-killed at 768 MiB** |
 
-| Measurement                                                 | Result                                            |
-| ----------------------------------------------------------- | ------------------------------------------------- |
-| Runtime image, uncompressed / compressed (download)         | 417–438 MB / ≈ 99 MiB; per-release layers ≈ 81 MB |
-| Migrator image (pulled only for `--migrate`, removed after) | 1.53 GB / ≈ 266 MiB                               |
-| Backup image                                                | 758 MB / ≈ 179 MiB                                |
-| Time to healthy after start                                 | 3–9 s                                             |
-| Idle memory after warm-up                                   | ≈ 130 MiB                                         |
-| Graceful stop (SIGTERM, idle)                               | < 1 s                                             |
+Raising memory limits does not fix this; the page's cost per request does.
+That is application work owned by SC-024 / SC-007 (performance handoff given
+to them separately), not a deployment setting.
 
-**Successful render, HTTP 200** (`deploy/smoke/synthetic-smoke.sh`): a
-throwaway build whose operator identity is synthetic (the repository's
-`operator.ts` and its validation are unchanged), a disposable fixture
-database filled by the project's own `seed:tips` (15 synthetic tips, 19
-events; `/historie` is a 133 kB page with 15 rows).
+**Acceptance gate before production:** `SYNTH_TIPS=1500 CAPACITY_GATE=1 bash
+deploy/smoke/synthetic-smoke.sh` must pass — every `/historie` request HTTP
+200 at 10 concurrent clients, no OOM kill and no restart, at the limits of
+`deploy/compose.yml` — and the same measurement must then be repeated on
+staging on the VPS. Until both pass, production capacity is unproven.
 
-| Load (all answers 200 unless stated)              | Throughput, latency                                                              | Memory (`docker stats` max / cgroup peak)   | CPU               |
-| ------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------- | ----------------- |
-| `/historie` 300 requests, 10 concurrent           | 13.5 req/s, p50 0.70 s, p95 1.31 s                                               | 283 MiB                                     | ≈ 1 CPU saturated |
-| `/historie` 1000 requests, 20 concurrent          | 17.1 req/s, p50 1.13 s, p95 1.63 s                                               | 320 MiB                                     | ≈ 1 CPU saturated |
-| `/` 300 requests, 10 concurrent                   | 23.5 req/s, p95 0.78 s                                                           | 321 MiB                                     | ≈ 1 CPU saturated |
-| `/tipy/<slug>` 300 requests, 10 concurrent        | 30.6 req/s, p95 0.55 s                                                           | 306 MiB; cgroup peak after all runs 351 MiB | ≈ 1 CPU saturated |
-| Deploy overlap after the load                     | running ≈ 221 MiB + new ≈ 103 MiB                                                | —                                           | —                 |
-| Limit 256 MiB (heap 160 MB), `/historie` 600 × 20 | 580 × 200, **20 failed**; one V8 heap exhaustion and restart, no kernel OOM kill | 229 MiB                                     | —                 |
+### Images and lifecycle (local)
 
-Reading: rendering is **CPU-bound** (one CPU saturated at 13–17 history
-pages per second); memory stays near 350 MiB at the peak, so the 768 MiB and
-640 MiB limits leave room, and 256 MiB is too little. With 15 tips this
-is a lower bound: a longer track record makes `/historie` heavier, and the
-VPS's two vCPUs are shared.
+| Measurement                                      | Result                                            |
+| ------------------------------------------------ | ------------------------------------------------- |
+| Runtime image, uncompressed / compressed         | 417–438 MB / ≈ 99 MiB; per-release layers ≈ 81 MB |
+| Migrator image (pulled only for `--migrate`)     | 1.53 GB / ≈ 266 MiB                               |
+| Tools image                                      | ≈ 0.76 GB / ≈ 179 MiB                             |
+| Time to healthy / idle memory                    | 3–9 s / ≈ 130 MiB                                 |
+| Two containers at once (deploy overlap, 15 tips) | ≈ 221 + 103 MiB                                   |
 
-**Error-path load test only, not capacity** (`deploy/smoke/smoke.sh`, empty
-database, the image built from the repository as is): in a production build
-`/` and `/historie` answer **HTTP 500** until the operator identity is filled
-in (SC-015). These runs measured the data queries plus the error page:
-
-| Error-path measurement (HTTP 500)          | Result                                                 |
-| ------------------------------------------ | ------------------------------------------------------ |
-| `/historie` 300 requests, 10 concurrent    | max ≈ 222 MiB, cgroup peak 237–239 MiB                 |
-| Two containers at once                     | ≈ 156 + 104 MiB                                        |
-| Limit 192 MiB, 300 requests, 20 concurrent | stayed up at ≈ 168 MiB, no OOM                         |
-| Limit 128 MiB (heap 96 MB), 30 concurrent  | V8 heap exhausted, restarted twice, no kernel OOM kill |
-
-**Still not measured:** the render with a realistic track-record size, and
-anything on the VPS itself. Measure on staging after the first deploy, on
-the server, through the loopback port (the proxy's basic-auth gate is then
-not in the way), with no Node.js installed on the host:
-
-```bash
-docker run --rm --network host --memory 256m \
-  -v "$PWD/deploy/smoke/load.mjs:/load.mjs:ro" \
-  node:24-trixie-slim node /load.mjs http://127.0.0.1:12002/historie 300 10
-docker stats --no-stream sazejchytre-staging-app-1
-```
+`deploy/smoke/smoke.sh` measures only the **error path** (HTTP 500 until
+SC-015): its load figures are not capacity.
 
 ### VPS baseline, verified by the owner on the server
 
-**Current baseline (after the upgrade and reboot, verified at OS level on
-2026-12-01):** 2 vCPU, 7.8 GiB usable RAM with **5.7 GiB available** and
-swap unused, **35 GiB disk available**.
-
-Before the upgrade (for reference): 3.8 GiB RAM with 1.3 GiB available,
-16 GB disk available.
-
-These are the server **without** sazejchytre.cz. Its own consumption there
-is not measured until the first staging deploy.
-
-### Headroom against the configured limits
-
-Limits: production 768 MiB, staging 640 MiB (provisional; the HTTP 200 peak
-measured locally is ≈ 350 MiB with 15 synthetic tips).
-"Left" is the server's available memory minus the limits, i.e. the worst
-case where every container sits at its limit.
-
-| Scenario (by limit, worst case)                 | Needs   | Before upgrade (1.3 GiB) | Verified baseline (5.7 GiB) |
-| ----------------------------------------------- | ------- | ------------------------ | --------------------------- |
-| Production alone                                | 768 MiB | fits, ≈ 0.5 GiB left     | fits, ≈ 4.9 GiB left        |
-| Production + staging                            | 1.4 GiB | does not fit             | fits, ≈ 4.3 GiB left        |
-| Production deploy overlap (old + new)           | 1.5 GiB | does not fit             | fits, ≈ 4.2 GiB left        |
-| Both environments + a production deploy overlap | 2.1 GiB | does not fit             | fits, ≈ 3.6 GiB left        |
-| + migrator during a migration (768 MiB limit)   | 2.9 GiB | does not fit             | fits, ≈ 2.8 GiB left        |
-
-Disk: 35 GiB available against a worst case of a few GiB for this
-deployment (below).
-
-Disk per environment: the current image plus `KEEP_RELEASES` rollback images
-share their base layers, so each additional release costs ≈ 81 MB; a
-migration adds ≈ 1.5 GB for its duration; the backup image ≈ 0.8 GB once.
-Logs are capped at 10 MB × 3–5 files per container. `deploy.sh` refuses to
-pull with less than 3 GB free.
-
-**Headroom conclusion (for `docs/LAUNCH-CHECKLIST.md`):** on the verified
-upgraded server (5.7 GiB available, 35 GiB disk free), both environments, a
-production deploy overlap and a migration fit together at their hard limits
-with about 2.8 GiB of memory to spare, so capacity is not expected to block
-the launch. That conclusion holds only once the first staging deploy has
-confirmed sazejchytre.cz's own memory and CPU on the server; locally the
-render is CPU-bound, so CPU, not memory, is the first limit to watch.
+**After the upgrade (verified at OS level on 2026-12-01):** 2 vCPU,
+7.8 GiB usable RAM with 5.7 GiB available, swap unused, 35 GiB disk
+available — the server **without** sazejchytre.cz. Limits: production
+768 MiB / 1.5 CPU, staging 640 MiB / 1.0 CPU, preflight candidate and
+migrator 768 MiB / 1.0 CPU each. Memory-wise both environments, a deploy
+overlap and a migration fit at their limits (≈ 2.9 GiB of 5.7 GiB); **CPU
+does not**: the caps add up to more than the 2 shared vCPUs, and the history
+render is CPU-bound. That is acceptable only after the capacity gate above.
 
 ### Verification on the server (owner, read-only)
 
@@ -633,55 +706,53 @@ sudo EXISTING_PORTS="<ports of the other workloads>" \
   bash deploy/capacity/vps-network-check.sh 12001 12002
 ```
 
-`vps-capacity-check.sh` reports RAM, swap, memory pressure, recent OOM
-kills, top processes, disk (including Docker's root), Docker and Compose
-versions, live container usage, log options, the two ports and a computed
-headroom for the scenarios above. Run it once after the upgrade with the
-existing workloads running, and once more after the first staging deploy,
-with the staging container under the load command above. Both outputs name
-the server's processes and services: keep them in the owner's private notes,
-and put only the memory, disk and headroom figures into issue #9 and
-`docs/LAUNCH-CHECKLIST.md`, with the one-sentence conclusion.
-
-If the measured headroom is thin, the options for the owner are, in order of
-cost: run staging only when needed (`docker compose stop`); lower the limits
-toward the measured peak plus margin; `PREFLIGHT_CANDIDATE=0` (no overlap, a
-few seconds of outage per deploy); rely on swap with the hard limits that
-keep a single container from consuming it; a separate server.
+Both outputs name the server's processes and services: keep them in the
+owner's private notes; only memory, disk and headroom figures go into issue
+#9 and `docs/LAUNCH-CHECKLIST.md`.
 
 ## Monitoring
 
-Free, no new service required (D-007 decides on paid ones):
+`monitor/check.sh` (cron, every 10 minutes; read-only) alerts through
+`ALERT_COMMAND` when the app container is not healthy, an unfinished
+transition is older than 30 minutes, `sweep-lockouts` has not succeeded in
+26 h, `retry-document-delivery` in 2 h, the backup in 26 h, the disk is
+above 85 % or `MemAvailable` below 10 %. Also wanted: an external uptime check
+on `https://sazejchytre.cz/healthz` and `/`, and the D-025 observer health
+check (SC-023).
 
-- External uptime check on `https://sazejchytre.cz/healthz` and `/`, alert
-  after 2 minutes down.
-- `docker inspect -f '{{.State.Health.Status}}' sazejchytre-production-app-1`
-  from cron, alert when not `healthy`.
-- `logs/jobs.log` and `logs/backup.log`: alert on a `FAILED` line (the scripts
-  already call `ALERT_COMMAND`).
-- Disk above 85 %, `MemAvailable` below 10 %: one line each in the same cron
-  check.
-- D-025 observer health check (SC-023): stale heartbeat, failed job runs,
-  unobserved records, recovery in progress, each its own exit code.
-
-Logs: `docker logs` with rotation (json-file, 10 MB × 3–5 files per
-container, compressed), so the application can never fill the disk with logs.
+Logs: container logs json-file with rotation (10 MB × 3–5, compressed);
+`deploy.log`, `logs/jobs.log` and `logs/backup.log` rotate at ~5 MB.
 
 ## Local verification
 
 ```bash
-docker build --target runner   -t sazejchytre-web:smoke \
+bash deploy/tests/run.sh                               # deploy/jobs/backup regression tests (Docker or --inside on Linux)
+docker build --target runner -t sazejchytre-web:smoke \
   --build-arg NEXT_PUBLIC_SERVER_URL=http://localhost:3999 \
   --build-arg NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_smoke_only_not_a_real_key_0000000 .
 docker build --target migrator -t sazejchytre-web:smoke-migrator .
 bash deploy/smoke/inspect-image.sh sazejchytre-web:smoke
-bash deploy/smoke/smoke.sh            # contract checks; its load figures are ERROR-PATH only
-bash deploy/smoke/synthetic-smoke.sh  # HTTP 200 render and load, synthetic operator and data
+bash deploy/smoke/smoke.sh                             # contract checks; load figures are ERROR PATH only
+SYNTH_TIPS=1500 CAPACITY_GATE=1 bash deploy/smoke/synthetic-smoke.sh   # HTTP 200 render, capacity gate
 ```
 
-The smoke test uses a tmpfs PostgreSQL and placeholder configuration
-(`deploy/smoke/smoke.env`), and removes everything it started.
-`synthetic-smoke.sh` additionally builds a local, never-pushed image from a
-throwaway copy of the source with a synthetic operator identity, and seeds a
-disposable fixture database with the project's synthetic tips; see the
-header of the script for why that keeps SC-015's validation intact.
+The regression tests run in the pull-request check of `image.yml` with stub
+`docker` and `gh` (`deploy/tests/stubs`); they exercise the control flow,
+not GitHub's or Sigstore's cryptography, which only a real release on
+staging can show.
+
+## Open decisions and remaining assumptions
+
+- **Host isolation (F8):** none today; owner decision pending.
+- **Backup signing key model (F9):** implemented behind configuration,
+  pending owner approval; R2 lifecycle and bucket lock belong to SC-016.
+- **Recovery resume:** fail-closed until SC-027 provides the reconciliation
+  verifier.
+- **Capacity:** not accepted; history rendering is O(n) (SC-024 / SC-007).
+- **CI gate:** no release while `pnpm audit` fails (PR #42).
+- **Never exercised for real yet:** attestation creation and verification
+  against GitHub/Sigstore, GHCR publication, `gh` on the server, the role
+  check against Neon. The first staging release must show each.
+- **Trust anchors:** GitHub, Sigstore public-good, the protection of
+  `rebuild/v2` and of the environments, and the integrity of the server's
+  deploy user.

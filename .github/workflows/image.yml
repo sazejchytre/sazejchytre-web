@@ -1,64 +1,57 @@
 name: Image
 
-# Builds the application image in CI and publishes it to GHCR (SC-009).
-# D-004: images are built here, never on the VPS.
+# Builds and publishes the images of a release to GHCR (SC-009). D-004:
+# images are built here, never on the VPS.
 #
-#   push to rebuild/v2   -> <sha>-staging, <sha>-staging-migrator
-#   manual dispatch      -> <sha>-<environment>, <sha>-<environment>-migrator
-#                           for an explicit commit already on rebuild/v2 or main
+#   pull_request to rebuild/v2  build check + deploy regression tests, no push
+#   push to rebuild/v2          staging release of that commit
+#   manual dispatch             release of the CURRENT tip of rebuild/v2 (staging or
+#                               production): the attestation then names exactly
+#                               the commit that was built
 #
-# Every run also publishes the backup tool image as sazejchytre-backup:<sha>.
+# A RELEASE is three digests (runner, migrator, tools) and a SIGNED RELEASE
+# RECORD binding them to the commit, the environment, the successful CI run
+# and this workflow run. deploy/deploy.sh trusts only records signed by THIS
+# file on a trusted ref (refs/heads/rebuild/v2, protected), verified with
+# `gh attestation verify --cert-identity …/image.yml@refs/heads/rebuild/v2`.
+# A modified copy of this workflow on another branch can still push to GHCR,
+# but it cannot sign with that identity, so the server refuses its images.
 #
-# THIS WORKFLOW DEPLOYS NOTHING. It has no SSH key, no server address and no
-# step that reaches the VPS. A release goes live only when the owner runs
-# deploy/deploy.sh on the server with an explicit tag (deploy/README.md).
+# Tags are convenience pointers, set LAST (runner tag last of all = release
+# complete). GHCR does not enforce tag immutability; the release identity is
+# the attested digest, not the tag.
 #
-# Production images are published from a job bound to the `production`
-# GitHub environment. The run refuses to continue unless that environment
-# requires a reviewer, so the owner's approval in GitHub is a precondition of
-# every production image, not a convention.
-#
-# Tags are immutable: a run fails rather than overwrite a tag that exists.
+# THIS WORKFLOW DEPLOYS NOTHING. No SSH key, no server address.
 
 on:
   push:
     branches: [rebuild/v2]
-  # Build check only: nothing is pushed, no registry permission.
   pull_request:
     branches: [rebuild/v2]
   workflow_dispatch:
     inputs:
       environment:
-        description: Target environment of the image
+        description: Target environment of the release
         type: choice
         options: [staging, production]
         required: true
-      sha:
-        description: Full 40-character commit SHA (must be on rebuild/v2 or main)
-        type: string
-        required: true
 
-# No implicit permissions; each job asks for exactly what it uses.
 permissions: {}
 
 concurrency:
-  group: image-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || format('{0}-{1}', inputs.environment || 'staging', inputs.sha || github.sha) }}
-  # Only a superseded pull-request build is cancelled; publishing never is.
+  # One publication per environment and commit, whatever triggered it (push
+  # and dispatch share the group). Superseded pull-request checks are cancelled.
+  group: ${{ github.event_name == 'pull_request' && format('image-check-{0}', github.ref) || format('image-publish-{0}-{1}', inputs.environment || 'staging', github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
-  BACKUP_IMAGE: ghcr.io/${{ github.repository_owner }}/sazejchytre-backup
-  # docker/build-push-action otherwise uploads a build record artifact (the
-  # build log, build arguments and the full triggering event payload) and
-  # writes a build summary. The repository is public; publish nothing about a
-  # build beyond the digests the Summary step lists.
+  TOOLS_IMAGE: ghcr.io/${{ github.repository_owner }}/sazejchytre-backup
   DOCKER_BUILD_RECORD_UPLOAD: 'false'
   DOCKER_BUILD_SUMMARY: 'false'
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Pull requests: prove the images build and the runtime image is sound.
   check:
     name: image build check
     if: github.event_name == 'pull_request'
@@ -72,6 +65,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Deploy script regression tests
+        run: bash deploy/tests/run.sh --inside
+
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -84,7 +80,6 @@ jobs:
           push: false
           load: true
           tags: sazejchytre-web:check
-          # Public placeholders: a check build is never deployed.
           build-args: |
             NEXT_PUBLIC_SERVER_URL=https://staging.sazejchytre.invalid
             NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_image_check_not_a_real_key_0000
@@ -105,7 +100,7 @@ jobs:
           cache-from: type=gha,scope=migrator
           cache-to: type=gha,scope=migrator,mode=max
 
-      - name: Build backup tool image (not pushed)
+      - name: Build tools image (not pushed)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: deploy/backup
@@ -115,55 +110,64 @@ jobs:
           tags: sazejchytre-backup:check
 
       - name: Inspect runtime image
-        shell: bash
         run: bash deploy/smoke/inspect-image.sh sazejchytre-web:check
 
   # ---------------------------------------------------------------------------
-  image:
-    name: build and publish (${{ github.event_name == 'push' && 'staging' || inputs.environment }})
+  release:
+    name: release (${{ github.event_name == 'push' && 'staging' || inputs.environment }})
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     environment: ${{ github.event_name == 'push' && 'staging' || inputs.environment }}
     permissions:
       contents: read # checkout
-      packages: write # push to GHCR with GITHUB_TOKEN
+      actions: read # CI run lookup
+      packages: write # push to GHCR
+      id-token: write # Sigstore signing of the attestations
+      attestations: write # store the attestations
     env:
       TARGET_ENV: ${{ github.event_name == 'push' && 'staging' || inputs.environment }}
-      TARGET_SHA: ${{ github.event_name == 'push' && github.sha || inputs.sha }}
-      # Environment *variables* (not secrets): both values are public and are
-      # inlined into the browser bundle. Set per environment in
-      # Settings -> Environments.
+      # Always the commit this run is for. Building any other commit would
+      # make the attestation's source digest differ from the release.
+      TARGET_SHA: ${{ github.sha }}
       NEXT_PUBLIC_SERVER_URL: ${{ vars.NEXT_PUBLIC_SERVER_URL }}
       NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY }}
+      GH_TOKEN: ${{ github.token }}
 
     steps:
       - name: Validate inputs
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-character lowercase commit SHA"; exit 1; }
-          [[ "$TARGET_ENV" =~ ^(staging|production)$ ]] || { echo "::error::unknown environment $TARGET_ENV"; exit 1; }
-          [[ -n "$NEXT_PUBLIC_SERVER_URL" ]] || { echo "::error::environment variable NEXT_PUBLIC_SERVER_URL is not set for $TARGET_ENV"; exit 1; }
-          [[ "$NEXT_PUBLIC_SERVER_URL" =~ ^https://[a-z0-9.-]+$ ]] || { echo "::error::NEXT_PUBLIC_SERVER_URL must be https://<host> without a trailing slash"; exit 1; }
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-character lowercase SHA"; exit 1; }
+          [[ "$TARGET_ENV" =~ ^(staging|production)$ ]] || { echo "::error::unknown environment"; exit 1; }
+          [[ "$GITHUB_REF" == refs/heads/rebuild/v2 ]] || { echo "::error::releases are published only from rebuild/v2 (ran on $GITHUB_REF)"; exit 1; }
+          [[ "$NEXT_PUBLIC_SERVER_URL" =~ ^https://[a-z0-9.-]+$ ]] || { echo "::error::NEXT_PUBLIC_SERVER_URL missing or malformed for $TARGET_ENV"; exit 1; }
           [[ "$NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY" == pk_* ]] || { echo "::error::NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY must be a pk_ key"; exit 1; }
           if [[ "$TARGET_ENV" == staging && "$NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY" != pk_test_* ]]; then
             echo "::error::staging must use a pk_test_ key"; exit 1
           fi
 
-      - name: Require reviewer protection on production
-        if: env.TARGET_ENV == 'production'
+      - name: Environment protection must be in force
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          rules="$(gh api "repos/${GITHUB_REPOSITORY}/environments/production" --jq '[.protection_rules[]?.type] | join(",")')"
-          echo "production protection rules: ${rules:-none}"
-          [[ ",$rules," == *",required_reviewers,"* ]] || {
-            echo "::error::the production environment has no required reviewer; the owner must add one before production images can be published"
-            exit 1
-          }
+          env_json="$(gh api "repos/$GITHUB_REPOSITORY/environments/$TARGET_ENV")" || { echo "::error::cannot read environment $TARGET_ENV"; exit 1; }
+          bypass="$(jq -r '.can_admins_bypass' <<<"$env_json")"
+          [[ "$bypass" == false ]] || { echo "::error::administrators can bypass $TARGET_ENV protection"; exit 1; }
+          [[ "$(jq -c '.deployment_branch_policy' <<<"$env_json")" != null ]] || { echo "::error::$TARGET_ENV has no deployment branch policy"; exit 1; }
+          policies="$(gh api "repos/$GITHUB_REPOSITORY/environments/$TARGET_ENV/deployment-branch-policies" --jq '.branch_policies[] | "\(.type // "branch") \(.name)"')"
+          while read -r type name; do
+            [[ -z "$type" ]] && continue
+            [[ "$type" == branch && "$name" =~ ^(rebuild/v2|main)$ ]] || { echo "::error::$TARGET_ENV allows '$type $name'"; exit 1; }
+          done <<<"$policies"
+          if [[ "$TARGET_ENV" == production ]]; then
+            reviewers="$(jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers | length] | add // 0' <<<"$env_json")"
+            selfreview="$(jq '[.protection_rules[] | select(.type == "required_reviewers") | .prevent_self_review] | all' <<<"$env_json")"
+            ((reviewers >= 1)) || { echo "::error::production has no required reviewer"; exit 1; }
+            [[ "$selfreview" == true ]] || { echo "::error::production allows self-review"; exit 1; }
+          fi
+          echo "environment $TARGET_ENV: no admin bypass, branch policy in force"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -172,17 +176,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Commit must be on rebuild/v2 or main
+      - name: Commit must be on rebuild/v2
         shell: bash
         run: |
           set -euo pipefail
-          git fetch --no-tags origin rebuild/v2 main
-          if git merge-base --is-ancestor "$TARGET_SHA" origin/rebuild/v2 \
-            || git merge-base --is-ancestor "$TARGET_SHA" origin/main; then
-            echo "commit $TARGET_SHA is reviewed history"
-          else
-            echo "::error::commit $TARGET_SHA is not on rebuild/v2 or main"; exit 1
-          fi
+          git fetch --no-tags origin rebuild/v2
+          git merge-base --is-ancestor "$TARGET_SHA" origin/rebuild/v2 || { echo "::error::$TARGET_SHA is not on rebuild/v2"; exit 1; }
+
+      - name: CI must have passed for this exact commit
+        id: ci
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The newest CI run of ci.yml for TARGET_SHA triggered by a push.
+          # Pending, cancelled, skipped, failed or missing = no release.
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$TARGET_SHA&event=push&per_page=100" \
+            --jq '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml" and .head_sha == env.TARGET_SHA)] | sort_by(.created_at) | last // empty | [.id, .status, (.conclusion // "none")] | @tsv')"
+          [[ -n "$run" ]] || { echo "::error::no CI run for $TARGET_SHA"; exit 1; }
+          IFS=$'\t' read -r id status conclusion <<<"$run"
+          [[ "$status" == completed && "$conclusion" == success ]] ||
+            { echo "::error::CI run $id for $TARGET_SHA is $status/$conclusion"; exit 1; }
+          echo "id=$id" >>"$GITHUB_OUTPUT"
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -194,25 +208,25 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Refuse to overwrite existing tags
+      - name: Refuse a completed release (fail closed on registry errors)
         shell: bash
         run: |
           set -euo pipefail
-          for ref in "$IMAGE:$TARGET_SHA-$TARGET_ENV" "$IMAGE:$TARGET_SHA-$TARGET_ENV-migrator"; do
-            if docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
-              echo "::error::$ref already exists; tags are immutable"; exit 1
-            fi
-          done
+          ref="$IMAGE:$TARGET_SHA-$TARGET_ENV"
+          if out="$(docker buildx imagetools inspect "$ref" 2>&1)"; then
+            echo "::error::$ref exists: that release is complete; publish a new commit instead"; exit 1
+          fi
+          grep -Eqi 'not found|manifest unknown|name unknown' <<<"$out" ||
+            { echo "::error::registry inspection failed (not a not-found answer): $out"; exit 1; }
 
-      - name: Build and push application image
+      - name: Build and push runner (by digest)
         id: app
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           target: runner
           platforms: linux/amd64
-          push: true
-          tags: ${{ env.IMAGE }}:${{ env.TARGET_SHA }}-${{ env.TARGET_ENV }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             NEXT_PUBLIC_SERVER_URL=${{ env.NEXT_PUBLIC_SERVER_URL }}
             NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=${{ env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY }}
@@ -220,53 +234,117 @@ jobs:
             BUILD_ENVIRONMENT=${{ env.TARGET_ENV }}
           cache-from: type=gha,scope=app-${{ env.TARGET_ENV }}
           cache-to: type=gha,scope=app-${{ env.TARGET_ENV }},mode=max
-          provenance: true
-          sbom: true
+          provenance: false
+          sbom: false
 
-      - name: Build and push migrator image
+      - name: Build and push migrator (by digest)
         id: migrator
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           target: migrator
           platforms: linux/amd64
-          push: true
-          tags: ${{ env.IMAGE }}:${{ env.TARGET_SHA }}-${{ env.TARGET_ENV }}-migrator
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             GIT_SHA=${{ env.TARGET_SHA }}
             BUILD_ENVIRONMENT=${{ env.TARGET_ENV }}
           cache-from: type=gha,scope=migrator
           cache-to: type=gha,scope=migrator,mode=max
-          provenance: true
-          sbom: true
+          provenance: false
+          sbom: false
 
-      - name: Build and push backup tool image
-        id: backup
+      - name: Build and push tools (by digest)
+        id: tools
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: deploy/backup
           platforms: linux/amd64
-          push: true
-          tags: ${{ env.BACKUP_IMAGE }}:${{ env.TARGET_SHA }}-${{ env.TARGET_ENV }}
-          cache-from: type=gha,scope=backup
-          cache-to: type=gha,scope=backup,mode=max
-          provenance: true
+          outputs: type=image,name=${{ env.TOOLS_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=tools
+          cache-to: type=gha,scope=tools,mode=max
+          provenance: false
+          sbom: false
+
+      - name: Attest build provenance (runner)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.app.outputs.digest }}
+          push-to-registry: false
+
+      - name: Attest build provenance (migrator)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.migrator.outputs.digest }}
+          push-to-registry: false
+
+      - name: Attest build provenance (tools)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.TOOLS_IMAGE }}
+          subject-digest: ${{ steps.tools.outputs.digest }}
+          push-to-registry: false
+
+      - name: Release record predicate
+        id: record
+        shell: bash
+        env:
+          APP_DIGEST: ${{ steps.app.outputs.digest }}
+          MIGRATOR_DIGEST: ${{ steps.migrator.outputs.digest }}
+          TOOLS_DIGEST: ${{ steps.tools.outputs.digest }}
+          CI_RUN: ${{ steps.ci.outputs.id }}
+        run: |
+          set -euo pipefail
+          for d in "$APP_DIGEST" "$MIGRATOR_DIGEST" "$TOOLS_DIGEST"; do
+            [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::missing digest"; exit 1; }
+          done
+          jq -n --arg env "$TARGET_ENV" --arg sha "$TARGET_SHA" --arg app "$APP_DIGEST" \
+            --arg mig "$MIGRATOR_DIGEST" --arg tools "$TOOLS_DIGEST" \
+            --argjson ci "$CI_RUN" --argjson run "$GITHUB_RUN_ID" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{environment: $env, sourceCommit: $sha, runner: $app, migrator: $mig, tools: $tools,
+              ciRunId: $ci, workflowRunId: $run, publishedAt: $at}' >"$RUNNER_TEMP/release.json"
+          cat "$RUNNER_TEMP/release.json"
+
+      - name: Sign the release record
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.app.outputs.digest }}
+          predicate-type: https://sazejchytre.cz/attestations/release/v1
+          predicate-path: ${{ runner.temp }}/release.json
+          push-to-registry: false
+
+      - name: Tag (convenience pointers; runner tag last marks completion)
+        shell: bash
+        env:
+          APP_DIGEST: ${{ steps.app.outputs.digest }}
+          MIGRATOR_DIGEST: ${{ steps.migrator.outputs.digest }}
+          TOOLS_DIGEST: ${{ steps.tools.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # Component tags of an incomplete earlier attempt may be replaced;
+          # the runner tag never is (checked above).
+          docker buildx imagetools create -t "$IMAGE:$TARGET_SHA-$TARGET_ENV-migrator" "$IMAGE@$MIGRATOR_DIGEST"
+          docker buildx imagetools create -t "$TOOLS_IMAGE:$TARGET_SHA-$TARGET_ENV" "$TOOLS_IMAGE@$TOOLS_DIGEST"
+          docker buildx imagetools create -t "$IMAGE:$TARGET_SHA-$TARGET_ENV" "$IMAGE@$APP_DIGEST"
 
       - name: Summary
         shell: bash
         env:
           APP_DIGEST: ${{ steps.app.outputs.digest }}
           MIGRATOR_DIGEST: ${{ steps.migrator.outputs.digest }}
-          BACKUP_DIGEST: ${{ steps.backup.outputs.digest }}
+          TOOLS_DIGEST: ${{ steps.tools.outputs.digest }}
+          CI_RUN: ${{ steps.ci.outputs.id }}
         run: |
           {
-            echo "### Published for \`$TARGET_ENV\` (nothing was deployed)"
+            echo "### Release \`$TARGET_SHA-$TARGET_ENV\` (nothing was deployed)"
             echo
-            echo "| image | reference |"
+            echo "| image | digest |"
             echo "| --- | --- |"
-            echo "| app | \`$IMAGE:$TARGET_SHA-$TARGET_ENV\` (\`$APP_DIGEST\`) |"
-            echo "| migrator | \`$IMAGE:$TARGET_SHA-$TARGET_ENV-migrator\` (\`$MIGRATOR_DIGEST\`) |"
-            echo "| backup | \`$BACKUP_IMAGE@$BACKUP_DIGEST\` |"
+            echo "| runner | \`$IMAGE@$APP_DIGEST\` |"
+            echo "| migrator | \`$IMAGE@$MIGRATOR_DIGEST\` |"
+            echo "| tools | \`$TOOLS_IMAGE@$TOOLS_DIGEST\` |"
             echo
-            echo "Deploy on the server: \`./deploy.sh deploy $TARGET_SHA-$TARGET_ENV --no-migrate\` (or \`--migrate\`)."
+            echo "CI run: $CI_RUN. Verify on the server: \`./deploy.sh verify $TARGET_SHA-$TARGET_ENV\`."
           } >>"$GITHUB_STEP_SUMMARY"

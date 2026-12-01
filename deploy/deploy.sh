@@ -4,24 +4,31 @@
 # Lives in /srv/sazejchytre/<environment>/ next to compose.yml, deploy.conf
 # and app.env (see deploy/README.md for the layout and the runbook).
 #
-#   ./deploy.sh deploy <tag> (--migrate | --no-migrate) [options]
+#   ./deploy.sh verify <tag>
+#   ./deploy.sh deploy <tag> --no-migrate [--confirm <tag>]
+#   ./deploy.sh deploy <tag> --migrate --backward-compatible
+#               [--backup-ref <environment>/<stamp>] [--confirm <tag>]
 #   ./deploy.sh migrate-status <tag>
-#   ./deploy.sh rollback [--confirm <tag>]
+#   ./deploy.sh rollback [--to <repo@sha256:…>] [--schema-compatible] [--confirm <tag>]
+#   ./deploy.sh reconcile (--return-to-current | --accept-pending)
 #   ./deploy.sh status
-#   ./deploy.sh stop --recovery        (D-025: stop before a restore)
-#   ./deploy.sh resume --confirm <tag> (after the owner's recovery sign-off)
+#   ./deploy.sh stop --recovery
+#   ./deploy.sh resume --signoff <file> --confirm <tag>
 #
-# <tag> is `<40-hex commit sha>-<environment>`, exactly as published by
-# .github/workflows/image.yml. The image is pinned by digest the moment it is
-# pulled, and only digests are recorded and rolled back to.
+# <tag> is `<40-hex commit sha>-<environment>`. A tag is only a pointer: the
+# release is the set of digests in a SIGNED RELEASE RECORD (GitHub artifact
+# attestation) produced by .github/workflows/image.yml on a trusted ref. A
+# release without a verifiable record, CI pass and (production) approval is
+# refused. Only digests are recorded and rolled back to.
 #
 # What this script never does:
 #   - build an image (D-004: no builds on the server);
-#   - run a migration without --migrate, or any "down" migration;
+#   - run a migration without --migrate, with the runtime credential, or any
+#     "down" migration;
 #   - roll the database back. A rollback changes the application image only.
 #     Database recovery is Neon branching / restore / a verified backup, under
-#     the D-025 recovery procedure, and is a human decision.
-#   - deploy an image built for another environment.
+#     the D-025 recovery procedure, and is a human decision;
+#   - lift a recovery freeze without verified reconciliation (SC-027).
 
 set -Eeuo pipefail
 umask 077
@@ -29,10 +36,26 @@ umask 077
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF="$DIR/deploy.conf"
 APP_ENV="$DIR/app.env"
+MIGRATE_ENV="$DIR/migrate.env"
 COMPOSE_FILE="$DIR/compose.yml"
 STATE_DIR="$DIR/state"
 LOG_FILE="$DIR/deploy.log"
 MAINTENANCE_FLAG="$DIR/MAINTENANCE"
+OPS_LOCK="$STATE_DIR/ops.lock"
+
+# Trust anchors. Deliberately constants in this file, not in deploy.conf:
+# changing what is trusted is a reviewed code change.
+TRUSTED_REPO="sazejchytre/sazejchytre-web"
+TRUSTED_WORKFLOW_PATH=".github/workflows/image.yml"
+CI_WORKFLOW_PATH=".github/workflows/ci.yml"
+OIDC_ISSUER="https://token.actions.githubusercontent.com"
+RELEASE_PREDICATE="https://sazejchytre.cz/attestations/release/v1"
+PROVENANCE_PREDICATE="https://slsa.dev/provenance/v1"
+MIN_DOCKER_ENGINE="28.0.0"
+MIN_COMPOSE="2.24.0"
+
+GH="${GH:-gh}"
+TMP_FILES=()
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -49,75 +72,130 @@ die() {
   exit 1
 }
 
+cleanup_tmp() {
+  local f
+  for f in "${TMP_FILES[@]:-}"; do [[ -n "$f" ]] && rm -f "$f"; done
+}
+trap cleanup_tmp EXIT
+trap 'log "interrupted (signal); state/pending, if present, records the unfinished transition"; exit 130' INT TERM HUP
+
 usage() {
-  sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
-# Reads KEY=value from a dotenv file WITHOUT sourcing it: app.env holds
-# secrets and is never executed as shell.
-dotenv_value() {
-  local key="$1" file="$2" value
-  value="$(sed -n "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*//p" "$file" | tail -n 1)"
-  value="${value%$'\r'}"
-  value="${value%\"}"; value="${value#\"}"
-  value="${value%\'}"; value="${value#\'}"
-  printf '%s' "$value"
+# Every external command runs with the ops-lock descriptor CLOSED, so a child
+# that outlives this script (an orphaned `compose up`) cannot keep holding the
+# lock after an interruption.
+d() { docker "$@" 9>&-; }
+g() { "$GH" "$@" 9>&-; }
+
+rotate_log() {
+  local f="$1" max=$((5 * 1024 * 1024))
+  [[ -f "$f" ]] || return 0
+  if (($(stat -c %s "$f") > max)); then
+    [[ -f "$f.2" ]] && mv -f "$f.2" "$f.3"
+    [[ -f "$f.1" ]] && mv -f "$f.1" "$f.2"
+    mv -f "$f" "$f.1"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# configuration files: ONE grammar for every reader
+#
+# app.env, migrate.env and deploy.conf are read by this script, by Compose
+# (env_file) and by `docker run --env-file` (preflight). Their parsers differ
+# on quotes, `export`, `KEY: value`, inline comments, `$` interpolation and
+# surrounding whitespace. Anything outside the subset on which all three agree
+# is refused, as are duplicate keys, so every reader sees the same values.
+
+validate_env_file() {
+  local file="$1" n=0 line key
+  local -A seen=()
+  [[ -f "$file" ]] || die "missing $file"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    [[ "$line" == *$'\r'* ]] && die "$file:$n: carriage return (use LF line endings)"
+    [[ -z "$line" || "$line" =~ ^#.*$ ]] && continue
+    if [[ ! "$line" =~ ^([A-Z][A-Z0-9_]*)=([^[:space:]\"\'\$\\#]([^\"\'\$\\]*[^[:space:]\"\'\$\\])?)?$ ]]; then
+      die "$file:$n: not a plain KEY=value line (no export, quotes, '\$', backslash, spaces around '=' or at the ends, leading '#')"
+    fi
+    key="${BASH_REMATCH[1]}"
+    [[ "$line" =~ [[:space:]]# ]] && die "$file:$n: '<space>#' would start a comment for Compose but not for docker run"
+    [[ -n "${seen[$key]:-}" ]] && die "$file:$n: duplicate $key (first on line ${seen[$key]})"
+    seen[$key]=$n
+  done <"$file"
+}
+
+# Value of KEY from a file that passed validate_env_file. Never logged.
+env_value() {
+  local key="$1" file="$2"
+  sed -n "s/^${key}=//p" "$file"
+}
+
+check_secret_file() {
+  local file="$1" mode owner
+  mode="$(stat -c '%a' "$file")"
+  [[ "$mode" == 600 || "$mode" == 400 ]] || die "$file must be mode 600 (is $mode)"
+  owner="$(stat -c '%u' "$file")"
+  [[ "$owner" == "$(id -u)" ]] || die "$file must be owned by the deploy user"
+  validate_env_file "$file"
 }
 
 load_conf() {
   [[ -f "$CONF" ]] || die "missing $CONF (copy deploy/environments/<env>.conf)"
   [[ -f "$COMPOSE_FILE" ]] || die "missing $COMPOSE_FILE"
-  # deploy.conf is non-secret, owned by the deploy user and holds only
-  # KEY=value lines, so it is read the same way as app.env.
+  validate_env_file "$CONF"
   local key
   for key in DEPLOY_ENVIRONMENT COMPOSE_PROJECT_NAME APP_PORT IMAGE_REPOSITORY \
-    APP_MEM_LIMIT APP_NODE_HEAP_MB HEALTH_TIMEOUT_SECONDS PREFLIGHT_CANDIDATE \
-    KEEP_RELEASES REQUIRE_CONFIRMATION MIN_FREE_DISK_MB; do
-    printf -v "$key" '%s' "$(dotenv_value "$key" "$CONF")"
+    TOOLS_REPOSITORY APP_MEM_LIMIT APP_NODE_HEAP_MB APP_CPUS HEALTH_TIMEOUT_SECONDS \
+    PREFLIGHT_CANDIDATE KEEP_RELEASES MIN_FREE_DISK_MB TRUSTED_SOURCE_REFS \
+    MAX_BACKUP_AGE_MINUTES RECOVERY_RECONCILIATION_VERIFIER; do
+    printf -v "$key" '%s' "$(env_value "$key" "$CONF")"
   done
   [[ "$DEPLOY_ENVIRONMENT" =~ ^(staging|production)$ ]] ||
     die "DEPLOY_ENVIRONMENT must be staging or production"
   [[ "$APP_PORT" =~ ^[0-9]+$ ]] || die "APP_PORT must be a number"
   [[ -n "$COMPOSE_PROJECT_NAME" && -n "$IMAGE_REPOSITORY" ]] ||
     die "COMPOSE_PROJECT_NAME and IMAGE_REPOSITORY are required"
+  TOOLS_REPOSITORY="${TOOLS_REPOSITORY:-ghcr.io/sazejchytre/sazejchytre-backup}"
+  APP_CPUS="${APP_CPUS:-1.0}"
   HEALTH_TIMEOUT_SECONDS="${HEALTH_TIMEOUT_SECONDS:-150}"
   PREFLIGHT_CANDIDATE="${PREFLIGHT_CANDIDATE:-1}"
   KEEP_RELEASES="${KEEP_RELEASES:-2}"
   MIN_FREE_DISK_MB="${MIN_FREE_DISK_MB:-3072}"
-  if [[ "$DEPLOY_ENVIRONMENT" == production ]]; then
-    REQUIRE_CONFIRMATION=1
-  fi
+  TRUSTED_SOURCE_REFS="${TRUSTED_SOURCE_REFS:-refs/heads/rebuild/v2}"
+  MAX_BACKUP_AGE_MINUTES="${MAX_BACKUP_AGE_MINUTES:-120}"
   mkdir -p "$STATE_DIR"
+  rotate_log "$LOG_FILE"
+}
+
+# Effective configuration as Compose resolves it (env_file + environment +
+# interpolation), checked without ever printing a value.
+check_effective_config() {
+  local cfg
+  cfg="$(compose --profile migrate config --format json 2>/dev/null)" ||
+    die "docker compose config failed (values not shown)"
+  if [[ "$DEPLOY_ENVIRONMENT" == staging ]]; then
+    grep -Eq '"(STRIPE_SECRET_KEY|STRIPE_RESTRICTED_KEY)": *"(sk|rk)_live_' <<<"$cfg" &&
+      die "staging resolves a LIVE Stripe secret key (value not shown)"
+    grep -Eq '"(STRIPE_PUBLISHABLE_KEY|NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY)": *"pk_live_' <<<"$cfg" &&
+      die "staging resolves a LIVE Stripe publishable key (value not shown)"
+    if grep -Eo '"ACCOUNTING_PROVIDER": *"[^"]*"' <<<"$cfg" | grep -Evq '"FAKE"$'; then
+      die "staging must resolve ACCOUNTING_PROVIDER=FAKE (or leave it unset)"
+    fi
+  fi
+  return 0
 }
 
 check_app_env() {
   [[ -f "$APP_ENV" ]] || die "missing $APP_ENV"
-  local mode
-  mode="$(stat -c '%a' "$APP_ENV")"
-  [[ "$mode" == 600 || "$mode" == 400 ]] ||
-    die "$APP_ENV must be mode 600 (is $mode)"
-  if [[ -f "$DIR/migrate.env" ]]; then
-    mode="$(stat -c '%a' "$DIR/migrate.env")"
-    [[ "$mode" == 600 || "$mode" == 400 ]] ||
-      die "$DIR/migrate.env must be mode 600 (is $mode)"
-  fi
-  # One plain KEY=value per line. `docker run --env-file` (the preflight)
-  # does not strip quotes the way Compose does, so a quoted value would mean
-  # two different configurations.
-  if grep -Eq "^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=[\"']" "$APP_ENV"; then
-    die "$APP_ENV must not quote values (KEY=value, one per line)"
-  fi
-  local stripe
-  stripe="$(dotenv_value STRIPE_SECRET_KEY "$APP_ENV")"
-  if [[ "$DEPLOY_ENVIRONMENT" == staging && "$stripe" == sk_live_* ]]; then
-    die "staging must never hold a live Stripe key"
-  fi
-  local accounting
-  accounting="$(dotenv_value ACCOUNTING_PROVIDER "$APP_ENV")"
-  if [[ "$DEPLOY_ENVIRONMENT" == staging && -n "$accounting" && "$accounting" != FAKE ]]; then
-    die "staging must keep ACCOUNTING_PROVIDER=FAKE"
-  fi
+  check_secret_file "$APP_ENV"
+  [[ -f "$MIGRATE_ENV" ]] && check_secret_file "$MIGRATE_ENV"
+  # The runtime environment never holds a migration or observer credential.
+  grep -Eq '^(MIGRATION_DATABASE_URL|OBSERVER_DATABASE_URL)=' "$APP_ENV" &&
+    die "$APP_ENV must not contain a migration or observer credential (D-025 section 8)"
+  check_effective_config
 }
 
 compose() {
@@ -125,9 +203,25 @@ compose() {
   # a migration-only run before the first release exists.
   local app_image="${APP_IMAGE:-$(current_release || true)}"
   APP_IMAGE="${app_image:-no-release-yet}" \
-    MIGRATOR_IMAGE="${MIGRATOR_IMAGE:-}" \
-    docker compose --project-directory "$DIR" -f "$COMPOSE_FILE" \
+    MIGRATOR_IMAGE="${MIGRATOR_IMAGE:-migrator-not-set}" \
+    d compose --project-directory "$DIR" -f "$COMPOSE_FILE" \
     --env-file "$CONF" "$@"
+}
+
+version_ge() { [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n 1)" == "$2" ]]; }
+
+check_engine() {
+  local engine composev
+  engine="$(d version --format '{{.Server.Version}}' 2>/dev/null || true)"
+  [[ -n "$engine" ]] || die "cannot read the Docker Engine version"
+  # < 28: a port published on 127.0.0.1 is reachable from hosts on the same
+  # L2 segment; < 25: no healthcheck start_interval.
+  version_ge "${engine%%[-+]*}" "$MIN_DOCKER_ENGINE" ||
+    die "Docker Engine $engine is older than $MIN_DOCKER_ENGINE"
+  composev="$(d compose version --short 2>/dev/null || true)"
+  composev="${composev#v}"
+  version_ge "${composev%%[-+]*}" "$MIN_COMPOSE" ||
+    die "Docker Compose ${composev:-?} is older than $MIN_COMPOSE (env_file 'required' needs it)"
 }
 
 validate_tag() {
@@ -140,43 +234,34 @@ validate_tag() {
 
 require_confirmation() {
   local expected="$1" given="${2:-}"
-  if [[ "${REQUIRE_CONFIRMATION:-0}" == 1 && "$given" != "$expected" ]]; then
-    die "$DEPLOY_ENVIRONMENT requires --confirm $expected"
+  if [[ "$DEPLOY_ENVIRONMENT" == production && "$given" != "$expected" ]]; then
+    die "production requires --confirm $expected"
   fi
 }
 
 check_disk() {
   local root avail
-  root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)"
+  root="$(d info --format '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)"
   avail="$(df -Pm "$root" | awk 'NR==2 {print $4}')"
   [[ "$avail" =~ ^[0-9]+$ ]] || die "cannot read free disk space for $root"
-  # With Docker's containerd image store, layers live under
-  # /var/lib/containerd; check once that it is on the same filesystem.
   ((avail >= MIN_FREE_DISK_MB)) ||
     die "only ${avail} MB free under $root, need ${MIN_FREE_DISK_MB} MB. Free space without touching other projects' images; see deploy/README.md, 'Capacity'."
   log "disk: ${avail} MB free under $root"
 }
 
-# The loopback port must be free, or held by this environment's own app
-# container. Anything else (another project, the other environment) stops the
-# deploy before a container is created.
 check_port() {
-  command -v ss >/dev/null 2>&1 || { log "ss not installed: port check skipped"; return 0; }
+  command -v ss >/dev/null 2>&1 || die "ss (iproute2) is required for the port check"
   local holder own
-  holder="$(ss -H -ltn "( sport = :${APP_PORT} )" 2>/dev/null)"
+  holder="$(ss -H -ltn "( sport = :${APP_PORT} )" 2>/dev/null || true)"
   [[ -z "$holder" ]] && return 0
-  own="$(docker ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
-    --filter label=com.docker.compose.service=app --format '{{.Ports}}' 2>/dev/null)"
+  own="$(d ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
+    --filter label=com.docker.compose.service=app --format '{{.Ports}}' 2>/dev/null || true)"
   [[ "$own" == *"127.0.0.1:${APP_PORT}->"* ]] && return 0
-  die "port ${APP_PORT} is in use by something other than ${COMPOSE_PROJECT_NAME}: ${holder}"
+  die "port ${APP_PORT} is in use by something other than ${COMPOSE_PROJECT_NAME}"
 }
 
-# MemAvailable in MB.
-mem_available_mb() {
-  awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo
-}
+mem_available_mb() { awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo; }
 
-# "640m" / "1g" -> MB
 to_mb() {
   local v="${1,,}"
   case "$v" in
@@ -186,69 +271,283 @@ to_mb() {
   esac
 }
 
-pull_pinned() {
-  # Pulls <repository>:<tag> and prints the digest reference repo@sha256:...
-  local ref="$IMAGE_REPOSITORY:$1" digest
-  docker pull --quiet "$ref" >/dev/null || die "pull failed: $ref"
-  digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" |
-    grep -m1 "^${IMAGE_REPOSITORY}@sha256:" || true)"
+# ---------------------------------------------------------------------------
+# ops lock and recovery freeze
+#
+# One lock per environment: exclusive for anything that changes the running
+# release or the freeze, shared for scheduled jobs and backups (cron/run-job.sh,
+# backup/backup.sh), which therefore never run during a deploy or a recovery
+# stop. The MAINTENANCE flag is always (re)checked AFTER the lock is held and
+# again before every transition.
+
+lock_exclusive() {
+  exec 9>"$OPS_LOCK"
+  flock -w "${1:-5}" 9 || die "another operation holds the environment lock"
+}
+
+frozen() { [[ -e "$MAINTENANCE_FLAG" ]]; }
+
+assert_not_frozen() {
+  frozen && die "MAINTENANCE flag present (recovery in progress): ${1:-refusing}"
+  return 0
+}
+
+remove_ephemeral_containers() {
+  # The preflight candidate and every one-off `compose run` (migrations)
+  # of this project.
+  local id
+  d rm -f "${COMPOSE_PROJECT_NAME}-candidate" >/dev/null 2>&1 || true
+  while read -r id; do
+    [[ -n "$id" ]] && d rm -f "$id" >/dev/null 2>&1 || true
+  done < <(d ps -aq --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
+    --filter "label=com.docker.compose.oneoff=True" 2>/dev/null || true)
+}
+
+# ---------------------------------------------------------------------------
+# release state
+#
+# state/current          digest of the accepted runner image
+# state/current-release  key=value record of the accepted release
+# state/history          "<time> <action> <runner digest> <tag> migrated=<yes|no>"
+# state/pending          the transition in progress (written BEFORE switching)
+
+current_release() { [[ -s "$STATE_DIR/current" ]] && cat "$STATE_DIR/current"; }
+
+atomic_write() {
+  local target="$1" tmp
+  tmp="$(mktemp "$target.XXXXXX")"
+  cat >"$tmp"
+  sync "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$target"
+}
+
+write_pending() {
+  # write_pending <action> <target digest> <tag> <migrated> <release file>
+  {
+    printf 'action=%s\ntarget=%s\ntag=%s\nmigrated=%s\nfrom=%s\nstarted=%s\n' \
+      "$1" "$2" "$3" "$4" "$(current_release || echo none)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    [[ -n "${5:-}" && -f "$5" ]] && sed 's/^/release./' "$5"
+  } | atomic_write "$STATE_DIR/pending"
+}
+
+pending_value() { sed -n "s/^$1=//p" "$STATE_DIR/pending" 2>/dev/null | head -n 1; }
+
+commit_release() {
+  # commit_release <action> <digest> <tag> <migrated> <release file>
+  printf '%s\n' "$2" | atomic_write "$STATE_DIR/current"
+  [[ -n "${5:-}" && -f "$5" ]] && atomic_write "$STATE_DIR/current-release" <"$5"
+  printf '%s %s %s %s migrated=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "$3" "$4" >>"$STATE_DIR/history"
+  sync "$STATE_DIR/history" 2>/dev/null || true
+  rm -f "$STATE_DIR/pending"
+}
+
+container_id() { compose ps -q app 2>/dev/null | head -n 1; }
+
+running_image() {
+  local id
+  id="$(container_id)"
+  [[ -n "$id" ]] || return 0
+  d inspect --format '{{.Config.Image}}' "$id" 2>/dev/null || true
+}
+
+# Refuse to act on top of an unfinished transition or on a container that
+# does not run the recorded release.
+assert_consistent() {
+  if [[ -e "$STATE_DIR/pending" ]]; then
+    die "unfinished $(pending_value action) to $(pending_value tag) recorded in state/pending; run './deploy.sh reconcile --return-to-current' or '--accept-pending' first"
+  fi
+  local running current
+  running="$(running_image)"
+  current="$(current_release || true)"
+  if [[ -n "$running" && -n "$current" && "$running" != "$current" ]]; then
+    die "the app container runs $running but the recorded release is $current; run './deploy.sh reconcile' first"
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# provenance, CI and release authorisation (F1, F2)
+
+trusted_identity() {
+  # trusted_identity <ref>
+  printf 'https://github.com/%s/%s@%s' "$TRUSTED_REPO" "$TRUSTED_WORKFLOW_PATH" "$1"
+}
+
+# verify_attestation <image@digest> <predicate type> <source sha> <jq>
+# Succeeds only for an attestation signed by image.yml on one of the trusted
+# refs of this repository, on a GitHub-hosted runner, for this source commit.
+verify_attestation() {
+  local subject="$1" predicate="$2" sha="$3" jq="$4" ref out
+  for ref in $TRUSTED_SOURCE_REFS; do
+    if out="$(g attestation verify "oci://$subject" \
+      --repo "$TRUSTED_REPO" \
+      --cert-identity "$(trusted_identity "$ref")" \
+      --cert-oidc-issuer "$OIDC_ISSUER" \
+      --source-ref "$ref" \
+      --source-digest "$sha" \
+      --predicate-type "$predicate" \
+      --deny-self-hosted-runners \
+      --format json --jq "$jq" 2>/dev/null)" && [[ -n "$out" ]]; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Resolve a tag to a digest without trusting the tag for anything else.
+resolve_digest() {
+  local ref="$1" repo="$2" digest
+  d pull --quiet "$ref" >/dev/null || die "pull failed: $ref"
+  digest="$(d image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" |
+    grep -m1 "^${repo}@sha256:[0-9a-f]\{64\}$" || true)"
   [[ -n "$digest" ]] || die "no registry digest for $ref"
   printf '%s' "$digest"
 }
 
-check_labels() {
-  local image="$1" env_label url_label expected_url
-  env_label="$(docker image inspect --format '{{index .Config.Labels "cz.sazejchytre.environment"}}' "$image")"
-  [[ "$env_label" == "$DEPLOY_ENVIRONMENT" ]] ||
-    die "image $image is labelled environment=$env_label, expected $DEPLOY_ENVIRONMENT"
-  url_label="$(docker image inspect --format '{{index .Config.Labels "cz.sazejchytre.public-server-url"}}' "$image")"
-  expected_url="$(dotenv_value NEXT_PUBLIC_SERVER_URL "$APP_ENV")"
-  if [[ -n "$url_label" ]]; then
-    [[ "$url_label" == "$expected_url" ]] ||
-      die "image was built for $url_label but app.env says NEXT_PUBLIC_SERVER_URL=$expected_url"
+pull_digest() {
+  d image inspect "$1" >/dev/null 2>&1 || d pull --quiet "$1" >/dev/null || die "pull failed: $1"
+}
+
+# verify_release <tag> <out file>: writes the verified release record.
+verify_release() {
+  local tag="$1" out="$2" sha="${1%%-*}" app record n rec_env rec_sha rec_app rec_mig rec_tools rec_ci rec_run
+  app="$(resolve_digest "$IMAGE_REPOSITORY:$tag" "$IMAGE_REPOSITORY")"
+  log "verifying release $tag ($app)"
+
+  verify_attestation "$app" "$PROVENANCE_PREDICATE" "$sha" '.[].verificationResult.statement.predicateType' >/dev/null ||
+    die "no valid build provenance for $app from $TRUSTED_WORKFLOW_PATH on ${TRUSTED_SOURCE_REFS} at $sha"
+
+  record="$(verify_attestation "$app" "$RELEASE_PREDICATE" "$sha" \
+    '.[].verificationResult.statement.predicate | [.environment, .sourceCommit, .runner, .migrator, .tools, (.ciRunId|tostring), (.workflowRunId|tostring)] | @tsv')" ||
+    die "no valid signed release record for $app"
+  n="$(grep -c . <<<"$record")"
+  [[ "$n" == 1 ]] || die "expected exactly one release record for $app, found $n"
+  IFS=$'\t' read -r rec_env rec_sha rec_app rec_mig rec_tools rec_ci rec_run <<<"$record"
+  [[ "$rec_env" == "$DEPLOY_ENVIRONMENT" ]] || die "release record is for environment '$rec_env'"
+  [[ "$rec_sha" == "$sha" ]] || die "release record names commit $rec_sha, tag says $sha"
+  [[ "$rec_app" == "${app#*@}" ]] || die "release record names runner $rec_app, registry gave ${app#*@}"
+  [[ "$rec_mig" =~ ^sha256:[0-9a-f]{64}$ && "$rec_tools" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+    die "release record lacks migrator or tools digests"
+  [[ "$rec_ci" =~ ^[0-9]+$ && "$rec_run" =~ ^[0-9]+$ ]] || die "release record lacks run identifiers"
+
+  local migrator="$IMAGE_REPOSITORY@$rec_mig" tools="$TOOLS_REPOSITORY@$rec_tools"
+  verify_attestation "$migrator" "$PROVENANCE_PREDICATE" "$sha" '.[].verificationResult.statement.predicateType' >/dev/null ||
+    die "no valid build provenance for the migrator $migrator"
+  verify_attestation "$tools" "$PROVENANCE_PREDICATE" "$sha" '.[].verificationResult.statement.predicateType' >/dev/null ||
+    die "no valid build provenance for the tools image $tools"
+
+  # F2: the exact commit passed the trusted CI workflow (audit included).
+  local ci
+  ci="$(g api "repos/$TRUSTED_REPO/actions/runs/$rec_ci" --jq '[.path, .head_sha, .status, .conclusion] | @tsv' 2>/dev/null)" ||
+    die "cannot read CI run $rec_ci"
+  [[ "$ci" == "$CI_WORKFLOW_PATH"$'\t'"$sha"$'\t'completed$'\t'success ]] ||
+    die "CI run $rec_ci is not a completed, successful $CI_WORKFLOW_PATH run for $sha"
+
+  # The signing run itself: trusted workflow, trusted ref, this commit, success.
+  local run run_path run_sha run_branch run_event run_status run_concl
+  run="$(g api "repos/$TRUSTED_REPO/actions/runs/$rec_run" --jq '[.path, .head_sha, .head_branch, .event, .status, (.conclusion // "none")] | @tsv' 2>/dev/null)" ||
+    die "cannot read publishing run $rec_run"
+  IFS=$'\t' read -r run_path run_sha run_branch run_event run_status run_concl <<<"$run"
+  [[ "$run_path" == "$TRUSTED_WORKFLOW_PATH" && "$run_sha" == "$sha" ]] ||
+    die "publishing run $rec_run is not $TRUSTED_WORKFLOW_PATH at $sha"
+  [[ " $TRUSTED_SOURCE_REFS " == *" refs/heads/$run_branch "* ]] ||
+    die "publishing run $rec_run ran on '$run_branch', not a trusted ref"
+  [[ "$run_status" == completed && "$run_concl" == success ]] ||
+    die "publishing run $rec_run is $run_status/$run_concl, not completed/success"
+
+  # Production: the owner's approval of the `production` environment for
+  # that very run (GitHub records it; the workflow cannot fabricate it).
+  if [[ "$DEPLOY_ENVIRONMENT" == production ]]; then
+    [[ "$run_event" == workflow_dispatch ]] || die "production images come only from a manual dispatch"
+    local approved
+    approved="$(g api "repos/$TRUSTED_REPO/actions/runs/$rec_run/approvals" \
+      --jq '[.[] | select(.state == "approved") | .environments[].name] | map(ascii_downcase) | index("production") != null' 2>/dev/null || echo false)"
+    [[ "$approved" == true ]] || die "publishing run $rec_run has no recorded approval for the production environment"
   fi
+
+  pull_digest "$app"
+  local env_label url_label expected_url
+  env_label="$(d image inspect --format '{{index .Config.Labels "cz.sazejchytre.environment"}}' "$app")"
+  [[ "$env_label" == "$DEPLOY_ENVIRONMENT" ]] || die "attested image is labelled environment=$env_label"
+  url_label="$(d image inspect --format '{{index .Config.Labels "cz.sazejchytre.public-server-url"}}' "$app")"
+  expected_url="$(env_value NEXT_PUBLIC_SERVER_URL "$APP_ENV")"
+  [[ -n "$url_label" && "$url_label" == "$expected_url" ]] ||
+    die "image public-server-url label does not match NEXT_PUBLIC_SERVER_URL in app.env"
+
+  printf 'tag=%s\nsha=%s\nenvironment=%s\napp=%s\nmigrator=%s\ntools=%s\nci_run=%s\npublish_run=%s\nverified=%s\n' \
+    "$tag" "$sha" "$rec_env" "$app" "$migrator" "$tools" "$rec_ci" "$rec_run" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$out"
+  log "release verified: provenance, signed record, CI run $rec_ci, publishing run $rec_run${approved:+, production approval}"
 }
 
-current_release() {
-  [[ -s "$STATE_DIR/current" ]] && cat "$STATE_DIR/current"
+release_value() { sed -n "s/^$1=//p" "$2" | head -n 1; }
+
+# ---------------------------------------------------------------------------
+# database roles (F3)
+
+# run_tools <tools image> <env file> <args...>: the verified tools image, no
+# published port, read-only, bounded.
+run_tools() {
+  local image="$1" envfile="$2"
+  shift 2
+  d run --rm --env-file "$envfile" --network bridge \
+    --memory 256m --memory-swap 256m --cpus 0.5 --pids-limit 64 \
+    --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+    --cap-drop ALL --security-opt no-new-privileges:true --log-driver none \
+    "$image" "$@"
 }
 
-previous_release() {
-  local current
-  current="$(current_release || true)"
-  [[ -s "$STATE_DIR/history" ]] || return 1
-  # newest accepted release that is not the current one
-  tac "$STATE_DIR/history" | awk '{print $2}' | grep -v -x -F "${current:-none}" | head -n 1
+secret_tmp() {
+  local f
+  f="$(mktemp "$STATE_DIR/.tmp.XXXXXX")"
+  TMP_FILES+=("$f")
+  printf '%s' "$f"
 }
 
-record_release() {
-  local digest="$1" tag="$2"
-  printf '%s\n' "$digest" >"$STATE_DIR/current.tmp"
-  mv "$STATE_DIR/current.tmp" "$STATE_DIR/current"
-  printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$digest" "$tag" >>"$STATE_DIR/history"
+check_roles() {
+  # check_roles <tools image> <with-migration: yes|no>
+  local tools="$1" with_migration="$2" envfile
+  envfile="$(secret_tmp)"
+  printf 'RUNTIME_DATABASE_URL=%s\n' "$(env_value DATABASE_URL "$APP_ENV")" >"$envfile"
+  if [[ "$with_migration" == yes ]]; then
+    printf 'MIGRATION_DATABASE_URL=%s\n' "$(env_value DATABASE_URL "$MIGRATE_ENV")" >>"$envfile"
+  fi
+  run_tools "$tools" "$envfile" role-check 2>&1 | sed 's/^/  roles| /' >&2 ||
+    die "database role check failed (see above); nothing was changed"
+  rm -f "$envfile"
 }
 
-container_id() {
-  compose ps -q app 2>/dev/null | head -n 1
+check_backup_ref() {
+  # check_backup_ref <tools image> <environment>/<stamp>
+  local tools="$1" ref="$2" envfile
+  [[ "$ref" =~ ^(staging|production)/[0-9]{8}T[0-9]{6}Z$ ]] ||
+    die "--backup-ref must be <environment>/<UTC stamp> of a backup.sh manifest"
+  [[ "${ref%%/*}" == "$DEPLOY_ENVIRONMENT" ]] || die "--backup-ref belongs to another environment"
+  [[ -f "$DIR/backup.env" ]] || die "missing $DIR/backup.env (needed to verify the backup reference)"
+  check_secret_file "$DIR/backup.env"
+  [[ -f "$DIR/backup-allowed-signers" ]] || die "missing $DIR/backup-allowed-signers (backup signing is not configured)"
+  envfile="$(secret_tmp)"
+  cat "$DIR/backup.env" >"$envfile"
+  printf 'BACKUP_REF=%s\nMAX_BACKUP_AGE_MINUTES=%s\nBACKUP_ALLOWED_SIGNERS=%s\n' "$ref" "$MAX_BACKUP_AGE_MINUTES" \
+    "$(base64 -w0 <"$DIR/backup-allowed-signers")" >>"$envfile"
+  run_tools "$tools" "$envfile" backup-ref-check 2>&1 | sed 's/^/  backup| /' >&2 ||
+    die "--backup-ref $ref is not a verified, recent backup of $DEPLOY_ENVIRONMENT"
+  rm -f "$envfile"
 }
+
+# ---------------------------------------------------------------------------
+# health
 
 wait_healthy() {
-  # wait_healthy <container> <seconds>
   local id="$1" timeout="$2" waited=0 status
   while ((waited < timeout)); do
-    status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id" 2>/dev/null || echo missing)"
+    status="$(d inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id" 2>/dev/null || echo missing)"
     case "$status" in
       healthy) return 0 ;;
       missing) return 1 ;;
     esac
-    if [[ "$(docker inspect --format '{{.State.Running}}' "$id" 2>/dev/null)" != true ]]; then
-      return 1
-    fi
-    # A crash loop under `restart: unless-stopped` is never going to become
-    # healthy; do not wait out the whole timeout for it.
-    if (($(docker inspect --format '{{.RestartCount}}' "$id" 2>/dev/null || echo 0) >= 2)); then
-      return 1
-    fi
+    [[ "$(d inspect --format '{{.State.Running}}' "$id" 2>/dev/null)" == true ]] || return 1
+    (($(d inspect --format '{{.RestartCount}}' "$id" 2>/dev/null || echo 0) >= 2)) && return 1
     sleep 3
     waited=$((waited + 3))
   done
@@ -256,20 +555,18 @@ wait_healthy() {
 }
 
 probe_port() {
-  # The same check the reverse proxy depends on: loopback port answers 200.
+  command -v curl >/dev/null 2>&1 || die "curl is required for the loopback probe"
   local code
-  if command -v curl >/dev/null 2>&1; then
-    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${APP_PORT}/healthz" || true)"
-    [[ "$code" == 200 ]] || { log "probe 127.0.0.1:${APP_PORT}/healthz answered ${code:-nothing}"; return 1; }
-  else
-    log "curl not installed: loopback probe skipped, container health used alone"
-  fi
-  return 0
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${APP_PORT}/healthz" 9>&- || true)"
+  [[ "$code" == 200 ]] || { log "probe 127.0.0.1:${APP_PORT}/healthz answered ${code:-nothing}"; return 1; }
 }
 
-# Starts the candidate image beside the running release, without a published
-# port, and waits for its own healthcheck. Proves the image boots against the
-# real configuration before anything is switched.
+healthy_now() {
+  local id
+  id="$(container_id)"
+  [[ -n "$id" ]] && wait_healthy "$id" "$HEALTH_TIMEOUT_SECONDS" && probe_port
+}
+
 preflight() {
   local image="$1" name="${COMPOSE_PROJECT_NAME}-candidate" need avail
   if [[ "$PREFLIGHT_CANDIDATE" != 1 ]]; then
@@ -278,82 +575,108 @@ preflight() {
   fi
   need="$(to_mb "$APP_MEM_LIMIT")"
   avail="$(mem_available_mb)"
-  if ((avail < need + 256)); then
-    die "MemAvailable ${avail} MB < ${need} MB (candidate limit) + 256 MB margin. Not starting two containers. Free memory or set PREFLIGHT_CANDIDATE=0."
-  fi
-  docker rm -f "$name" >/dev/null 2>&1 || true
+  ((avail >= need + 256)) ||
+    die "MemAvailable ${avail} MB < ${need} MB (candidate limit) + 256 MB margin. Not starting two containers."
+  d rm -f "$name" >/dev/null 2>&1 || true
   log "preflight: starting candidate $image (MemAvailable ${avail} MB)"
-  docker run -d --name "$name" \
+  # Same env file as Compose: validate_env_file guarantees both parse it alike.
+  d run -d --name "$name" \
     --env-file "$APP_ENV" \
     -e NODE_ENV=production -e PORT=3000 -e HOSTNAME=0.0.0.0 \
     -e NODE_OPTIONS="--max-old-space-size=${APP_NODE_HEAP_MB}" \
-    --memory "$APP_MEM_LIMIT" --memory-swap "$APP_MEM_LIMIT" \
+    --memory "$APP_MEM_LIMIT" --memory-swap "$APP_MEM_LIMIT" --cpus "$APP_CPUS" \
     --pids-limit 256 --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
     --tmpfs /app/.next/cache:rw,noexec,nosuid,size=32m,uid=1000,gid=1000 \
     --tmpfs /app/.next/server/route-cache:rw,noexec,nosuid,size=8m,uid=1000,gid=1000 \
     --cap-drop ALL --security-opt no-new-privileges:true --init \
     --health-interval 5s --health-start-period 90s --health-retries 3 \
     --log-driver json-file --log-opt max-size=5m --log-opt max-file=1 \
-    --label cz.sazejchytre.environment="$DEPLOY_ENVIRONMENT" \
+    --label "com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
+    --label com.docker.compose.oneoff=True \
     --label cz.sazejchytre.role=candidate \
     "$image" >/dev/null
   if wait_healthy "$name" "$HEALTH_TIMEOUT_SECONDS"; then
     log "preflight: candidate healthy"
-    docker stop --time 30 "$name" >/dev/null || true
-    docker rm "$name" >/dev/null || true
+    d stop --time 30 "$name" >/dev/null || true
+    d rm "$name" >/dev/null || true
     return 0
   fi
   log "preflight: candidate NOT healthy; last log lines follow"
-  docker logs --tail 40 "$name" 2>&1 | sed 's/^/  candidate| /' >&2 || true
-  docker rm -f "$name" >/dev/null 2>&1 || true
-  die "release rejected before the switch; the running release is untouched"
+  d logs --tail 40 "$name" 2>&1 | sed 's/^/  candidate| /' >&2 || true
+  d rm -f "$name" >/dev/null 2>&1 || true
+  return 1
 }
 
-switch_to() {
-  # switch_to <digest-ref>: recreate the app container on this image.
-  APP_IMAGE="$1" compose up -d --no-deps --remove-orphans app
-}
+switch_to() { APP_IMAGE="$1" compose up -d --no-deps --remove-orphans app; }
 
 prune_images() {
-  # Keep the current release and the KEEP_RELEASES most recent others.
-  #
-  # Only images LABELLED FOR THIS ENVIRONMENT are candidates. Staging and
-  # production pull from the same repository, so without the label filter a
-  # staging deploy would delete production's rollback images. Images of any
-  # other repository or project are never listed, let alone removed, and an
-  # image a container still uses is refused by Docker (no --force here).
+  # Only images LABELLED FOR THIS ENVIRONMENT; never another project's.
   local keep line
   keep="$(
     {
       current_release || true
-      tac "$STATE_DIR/history" 2>/dev/null | awk '{print $2}' | awk '!seen[$0]++' | head -n "$((KEEP_RELEASES + 1))"
+      tac "$STATE_DIR/history" 2>/dev/null | awk '{print $3}' | awk '!seen[$0]++' | head -n "$((KEEP_RELEASES + 1))"
     } | sort -u
   )"
   while read -r line; do
     [[ -z "$line" ]] && continue
     if ! grep -qx -F "$line" <<<"$keep"; then
-      docker image rm "$line" >/dev/null 2>&1 && log "pruned $line" || true
+      d image rm "$line" >/dev/null 2>&1 && log "pruned $line" || true
     fi
-  done < <(docker image ls --digests \
+  done < <(d image ls --digests \
     --filter "label=cz.sazejchytre.environment=${DEPLOY_ENVIRONMENT}" \
     --format '{{.Repository}}@{{.Digest}}' "$IMAGE_REPOSITORY" |
     grep '@sha256:' || true)
 }
 
-lock() {
-  exec 9>"$DIR/.deploy.lock"
-  flock -n 9 || die "another deploy.sh run holds the lock"
+# ---------------------------------------------------------------------------
+# migrations
+
+migrate_status_clean() {
+  # Payload prints one row per migration with Ran = Yes/No. Any "No" (or an
+  # unreadable table) is a pending migration.
+  local migrator="$1" out
+  out="$(MIGRATOR_IMAGE="$migrator" compose --profile migrate run --rm -T migrate \
+    node node_modules/payload/bin.js migrate:status 2>&1)" || return 2
+  printf '%s\n' "$out" | sed 's/^/  status| /' >&2
+  grep -Eq '\bYes\b' <<<"$out" || return 2
+  grep -Eq '\|[[:space:]]*No[[:space:]]*\||[[:space:]]No[[:space:]]*$' <<<"$out" && return 1
+  return 0
+}
+
+run_migrations() {
+  local migrator="$1"
+  log "running migrations (forward only) with $migrator"
+  if ! MIGRATOR_IMAGE="$migrator" compose --profile migrate run --rm -T migrate 2>&1 | sed 's/^/  migrate| /' >&2; then
+    die "MIGRATION FAILED. The new release was NOT started; the running release is untouched. Migrations earlier in the same batch MAY have been applied (each migration is its own transaction): check './deploy.sh migrate-status $TAG'. Never run a down migration: deploy/README.md, 'Failed migration'."
+  fi
+  local rc=0
+  migrate_status_clean "$migrator" || rc=$?
+  ((rc == 0)) || die "migrations reported success but migrate:status shows pending or unreadable state (exit $rc). The new release was NOT started."
+  log "migrations applied and verified by migrate:status"
 }
 
 # ---------------------------------------------------------------------------
 # commands
 
+cmd_verify() {
+  local tag="${1:-}" rel
+  [[ -n "$tag" ]] || die "verify needs a tag"
+  validate_tag "$tag"
+  check_app_env
+  check_engine
+  rel="$(secret_tmp)"
+  verify_release "$tag" "$rel"
+  sed 's/^/  /' "$rel"
+}
+
 cmd_deploy() {
-  local tag="" migrate="" confirm="" backup_ref=""
+  local tag="" migrate="" confirm="" backup_ref="" compatible=""
   while (($#)); do
     case "$1" in
       --migrate) migrate=yes ;;
       --no-migrate) migrate=no ;;
+      --backward-compatible) compatible=yes ;;
       --confirm) confirm="${2:-}"; shift ;;
       --backup-ref) backup_ref="${2:-}"; shift ;;
       -*) die "unknown option $1" ;;
@@ -363,144 +686,244 @@ cmd_deploy() {
   done
   [[ -n "$tag" ]] || die "deploy needs a tag"
   [[ -n "$migrate" ]] || die "say --migrate or --no-migrate explicitly"
-  [[ ! -e "$MAINTENANCE_FLAG" ]] || die "MAINTENANCE flag present (recovery in progress); see deploy/README.md"
   validate_tag "$tag"
+  TAG="$tag"
   require_confirmation "$tag" "$confirm"
-  if [[ "$migrate" == yes && "$DEPLOY_ENVIRONMENT" == production && -z "$backup_ref" ]]; then
-    die "production --migrate needs --backup-ref <Neon restore point / backup object> taken before this run"
+  if [[ "$migrate" == yes ]]; then
+    [[ "$compatible" == yes ]] ||
+      die "--migrate needs --backward-compatible: the previous release keeps serving against the migrated schema and stays the rollback target. Incompatible migrations need the planned-maintenance procedure in deploy/README.md."
+    [[ -f "$MIGRATE_ENV" ]] || die "--migrate needs $MIGRATE_ENV with the migration role's DATABASE_URL; the runtime credential is never used for migrations"
+    [[ "$DEPLOY_ENVIRONMENT" != production || -n "$backup_ref" ]] ||
+      die "production --migrate needs --backup-ref <production/<stamp>> of a verified backup taken before this run"
   fi
+
+  lock_exclusive 5
+  assert_not_frozen "no deploy during recovery"
+  assert_consistent
   check_app_env
-  lock
+  check_engine
   check_disk
   check_port
 
-  local image previous
+  local rel previous app migrator tools
+  rel="$(secret_tmp)"
+  verify_release "$tag" "$rel"
+  app="$(release_value app "$rel")"
+  migrator="$(release_value migrator "$rel")"
+  tools="$(release_value tools "$rel")"
   previous="$(current_release || true)"
-  image="$(pull_pinned "$tag")"
-  check_labels "$image"
-  log "deploy $tag -> $image (previous: ${previous:-none}, migrate: $migrate${backup_ref:+, backup: $backup_ref})"
+  log "deploy $tag -> $app (previous: ${previous:-none}, migrate: $migrate${backup_ref:+, backup: $backup_ref})"
 
+  pull_digest "$tools"
+  check_roles "$tools" "$migrate"
   if [[ "$migrate" == yes ]]; then
-    local migrator
-    migrator="$(pull_pinned "$tag-migrator")"
-    log "migration status before:"
-    MIGRATOR_IMAGE="$migrator" compose --profile migrate run --rm -T migrate \
-      node node_modules/payload/bin.js migrate:status 2>&1 | sed 's/^/  status| /' >&2 ||
-      die "migrate:status failed; nothing was changed"
-    log "running migrations (forward only) with $migrator"
-    if ! MIGRATOR_IMAGE="$migrator" compose --profile migrate run --rm -T migrate 2>&1 | sed 's/^/  migrate| /' >&2; then
-      die "MIGRATION FAILED. The new release was NOT started; the running release is untouched. Do not retry blindly and never run a down migration: follow deploy/README.md, 'Failed migration' (D-025 recovery)."
-    fi
-    log "migrations applied"
-    docker image rm "$migrator" >/dev/null 2>&1 || true
+    [[ -n "$backup_ref" ]] && check_backup_ref "$tools" "$backup_ref"
+    assert_not_frozen "recovery started before the migration"
+    pull_digest "$migrator"
+    run_migrations "$migrator"
   fi
 
-  preflight "$image"
+  assert_not_frozen "recovery started before the preflight"
+  local note=""
+  [[ "$migrate" == yes ]] && note=" (the migrations stay applied; they were declared backward compatible)"
+  preflight "$app" || die "release rejected before the switch; the running release is untouched$note"
 
-  switch_to "$image"
-  local id
-  id="$(container_id)"
-  if [[ -n "$id" ]] && wait_healthy "$id" "$HEALTH_TIMEOUT_SECONDS" && probe_port; then
-    record_release "$image" "$tag"
-    log "release accepted: $tag ($image)"
+  assert_not_frozen "recovery started before the switch"
+  write_pending deploy "$app" "$tag" "$migrate" "$rel"
+  switch_to "$app"
+  if healthy_now && ! frozen; then
+    commit_release deploy "$app" "$tag" "$migrate" "$rel"
+    log "release accepted: $tag ($app)"
     prune_images
     return 0
   fi
+  frozen && die "recovery started during the switch; state/pending kept, the application will be stopped by 'stop --recovery'"
 
   log "new release unhealthy; last log lines follow"
-  [[ -n "$id" ]] && docker logs --tail 40 "$id" 2>&1 | sed 's/^/  app| /' >&2 || true
+  local id
+  id="$(container_id)"
+  [[ -n "$id" ]] && d logs --tail 40 "$id" 2>&1 | sed 's/^/  app| /' >&2 || true
   if [[ -n "$previous" ]]; then
-    log "automatic application rollback to $previous (database is NOT rolled back)"
+    log "automatic application rollback to $previous (database is NOT rolled back$note)"
     switch_to "$previous"
-    id="$(container_id)"
-    if [[ -n "$id" ]] && wait_healthy "$id" "$HEALTH_TIMEOUT_SECONDS"; then
+    if healthy_now; then
+      rm -f "$STATE_DIR/pending"
+      printf '%s rejected %s %s migrated=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$app" "$tag" "$migrate" >>"$STATE_DIR/history"
       die "release $tag rejected; previous release restored and healthy"
     fi
-    die "release $tag rejected AND previous release is not healthy: manual intervention required"
+    die "release $tag rejected AND previous release is not healthy: state/pending kept; manual intervention required"
   fi
-  die "release $tag rejected and there is no previous release to return to"
+  die "release $tag rejected and there is no previous release; state/pending kept"
 }
 
 cmd_migrate_status() {
-  local tag="${1:-}"
+  local tag="${1:-}" rel rc=0
   [[ -n "$tag" ]] || die "migrate-status needs a tag"
   validate_tag "$tag"
+  [[ -f "$MIGRATE_ENV" ]] || die "migrate-status needs $MIGRATE_ENV (migration role)"
   check_app_env
-  local migrator
-  migrator="$(pull_pinned "$tag-migrator")"
-  MIGRATOR_IMAGE="$migrator" compose --profile migrate run --rm -T migrate \
-    node node_modules/payload/bin.js migrate:status
+  rel="$(secret_tmp)"
+  verify_release "$tag" "$rel"
+  pull_digest "$(release_value migrator "$rel")"
+  migrate_status_clean "$(release_value migrator "$rel")" || rc=$?
+  case "$rc" in
+    0) log "no pending migrations" ;;
+    1) log "PENDING migrations (see above)"; exit 1 ;;
+    *) die "migrate:status unreadable" ;;
+  esac
 }
 
 cmd_rollback() {
-  local confirm="" target=""
+  local confirm="" target="" compatible=""
   while (($#)); do
     case "$1" in
       --confirm) confirm="${2:-}"; shift ;;
       --to) target="${2:-}"; shift ;;
+      --schema-compatible) compatible=yes ;;
       *) die "unknown option $1" ;;
     esac
     shift
   done
-  [[ ! -e "$MAINTENANCE_FLAG" ]] || die "MAINTENANCE flag present (recovery in progress)"
+  lock_exclusive 5
+  assert_not_frozen "no rollback during recovery"
+  assert_consistent
   check_app_env
-  lock
-  target="${target:-$(previous_release || true)}"
-  [[ -n "$target" ]] || die "no previous release recorded"
-  grep -q -F " $target " "$STATE_DIR/history" ||
+  check_engine
+  local current
+  current="$(current_release || true)"
+  [[ -n "$current" ]] || die "no current release recorded"
+  if [[ -z "$target" ]]; then
+    # The newest ACCEPTED release (deploy/rollback/reconcile) that is not the
+    # current one. Rejected or never-committed transitions do not count.
+    target="$(awk '$2 ~ /^(deploy|rollback|reconcile)$/ {print $3}' "$STATE_DIR/history" | tac | grep -v -x -F "$current" | head -n 1 || true)"
+  fi
+  [[ -n "$target" ]] || die "no previous accepted release recorded"
+  awk -v t="$target" '$2 ~ /^(deploy|rollback|reconcile)$/ && $3 == t {found=1} END {exit !found}' "$STATE_DIR/history" ||
     die "$target is not a release this environment ever accepted"
   local tag
-  tag="$(grep -F " $target " "$STATE_DIR/history" | tail -n 1 | awk '{print $3}')"
+  tag="$(awk -v t="$target" '$3 == t {tag=$4} END {print tag}' "$STATE_DIR/history")"
   require_confirmation "$tag" "$confirm"
-  docker image inspect "$target" >/dev/null 2>&1 || docker pull --quiet "$target" >/dev/null ||
-    die "rollback image $target is neither local nor pullable"
-  log "rollback (application only) to $tag ($target). The database is not changed: if the newer release ran a migration, the older code must be compatible with it; otherwise use the D-025 recovery procedure instead."
+
+  # Any migrating release accepted after the target means the schema moved.
+  if awk -v t="$target" '$3 == t {seen=1; m=0; next} seen && $5 == "migrated=yes" {m=1} END {exit !m}' "$STATE_DIR/history"; then
+    [[ "$compatible" == yes ]] ||
+      die "a release after $tag ran migrations. Roll back only if $tag's code is known to work on the current schema, then pass --schema-compatible; otherwise use the D-025 recovery procedure."
+  fi
+
+  local rel
+  rel="$(secret_tmp)"
+  verify_release "$tag" "$rel"
+  [[ "$(release_value app "$rel")" == "$target" ]] ||
+    die "the verified release for $tag is $(release_value app "$rel"), not the recorded $target"
+
+  log "rollback (application only) to $tag ($target). The database is not changed."
+  write_pending rollback "$target" "$tag" no "$rel"
   switch_to "$target"
-  local id
-  id="$(container_id)"
-  if [[ -n "$id" ]] && wait_healthy "$id" "$HEALTH_TIMEOUT_SECONDS" && probe_port; then
-    record_release "$target" "$tag"
+  if healthy_now && ! frozen; then
+    commit_release rollback "$target" "$tag" no "$rel"
     log "rollback accepted: $tag"
     return 0
   fi
-  die "rollback target is not healthy: manual intervention required"
+  die "rollback target is not healthy (or recovery started): state/pending kept; run './deploy.sh reconcile'"
+}
+
+cmd_reconcile() {
+  local mode="${1:-}"
+  [[ "$mode" == --return-to-current || "$mode" == --accept-pending ]] ||
+    die "reconcile needs --return-to-current or --accept-pending"
+  lock_exclusive 5
+  assert_not_frozen "reconcile after recovery is part of the recovery procedure"
+  check_app_env
+  local current running
+  current="$(current_release || true)"
+  running="$(running_image)"
+  log "reconcile: recorded=${current:-none} running=${running:-none} pending=$(pending_value target || true)"
+  if [[ "$mode" == --accept-pending ]]; then
+    [[ -e "$STATE_DIR/pending" ]] || die "nothing pending to accept"
+    local target tag rel
+    target="$(pending_value target)"
+    tag="$(pending_value tag)"
+    [[ "$running" == "$target" ]] || die "the running container is not the pending target"
+    rel="$(secret_tmp)"
+    verify_release "$tag" "$rel"
+    [[ "$(release_value app "$rel")" == "$target" ]] || die "pending target does not match the verified release"
+    healthy_now || die "the pending release is not healthy; use --return-to-current"
+    commit_release reconcile "$target" "$tag" "$(pending_value migrated)" "$rel"
+    log "reconcile: accepted the pending release $tag"
+    return 0
+  fi
+  [[ -n "$current" ]] || die "no recorded release to return to"
+  switch_to "$current"
+  healthy_now || die "recorded release $current is not healthy: manual intervention required"
+  rm -f "$STATE_DIR/pending"
+  printf '%s reconcile-return %s - migrated=no\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$current" >>"$STATE_DIR/history"
+  log "reconcile: running the recorded release again"
 }
 
 cmd_status() {
   echo "environment: $DEPLOY_ENVIRONMENT  project: $COMPOSE_PROJECT_NAME  port: 127.0.0.1:$APP_PORT"
-  echo "current:  $(current_release || echo none)"
-  echo "previous: $(previous_release || echo none)"
-  [[ -e "$MAINTENANCE_FLAG" ]] && echo "MAINTENANCE: $(cat "$MAINTENANCE_FLAG")"
-  echo "recent releases:"
+  echo "recorded: $(current_release || echo none)"
+  echo "running:  $(running_image || true)"
+  [[ -e "$STATE_DIR/pending" ]] && echo "PENDING:  $(pending_value action) to $(pending_value tag) since $(pending_value started)"
+  frozen && echo "MAINTENANCE: $(head -n 1 "$MAINTENANCE_FLAG")"
+  echo "recent history:"
   tail -n 5 "$STATE_DIR/history" 2>/dev/null | sed 's/^/  /' || echo "  none"
-  compose ps app || true
 }
 
 cmd_stop() {
   [[ "${1:-}" == --recovery ]] || die "stop needs --recovery (it stops the application and pauses its jobs)"
-  lock
-  printf 'stopped for recovery at %s by %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${SUDO_USER:-${USER:-$(id -un)}}" >"$MAINTENANCE_FLAG"
-  compose stop app
-  log "application stopped and jobs paused for recovery (MAINTENANCE flag set)"
+  # The flag goes down FIRST, so a deploy that already holds the lock aborts
+  # at its next check; then wait for the lock and stop everything.
+  if ! frozen; then
+    printf 'stopped for recovery at %s by %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${SUDO_USER:-${USER:-$(id -un)}}" |
+      atomic_write "$MAINTENANCE_FLAG"
+  fi
+  lock_exclusive 900
+  remove_ephemeral_containers
+  compose stop app || die "could not stop the application; MAINTENANCE stays set"
+  printf '%s stop-recovery %s - migrated=no\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(current_release || echo none)" >>"$STATE_DIR/history"
+  log "application stopped, candidate and one-off containers removed, jobs and deploys frozen (MAINTENANCE)"
 }
 
 cmd_resume() {
-  local confirm=""
-  [[ "${1:-}" == --confirm ]] && confirm="${2:-}"
-  [[ -e "$MAINTENANCE_FLAG" ]] || die "not in maintenance"
-  check_app_env
-  lock
+  local signoff="" confirm=""
+  while (($#)); do
+    case "$1" in
+      --signoff) signoff="${2:-}"; shift ;;
+      --confirm) confirm="${2:-}"; shift ;;
+      *) die "unknown option $1" ;;
+    esac
+    shift
+  done
+  lock_exclusive 5
+  frozen || die "not in maintenance"
+  # D-025 section 9: the freeze lifts only after the restoration log records
+  # a clean evidence comparison AND reconciliation of accounts,
+  # subscriptions, payments and invoices. That verifier is SC-027; until it
+  # exists, resume fails closed.
+  [[ -n "$RECOVERY_RECONCILIATION_VERIFIER" && -x "$RECOVERY_RECONCILIATION_VERIFIER" ]] ||
+    die "no reconciliation verifier configured (SC-027 not available). The freeze stays. Follow the owner's manual recovery procedure in deploy/README.md."
+  [[ -n "$signoff" && -f "$signoff" ]] || die "resume needs --signoff <owner sign-off file>"
+  grep -Eq '^restore_id=.+$' "$signoff" && grep -Eq '^owner=.+$' "$signoff" && grep -Eq '^reconciliation_report=.+$' "$signoff" ||
+    die "sign-off file must contain restore_id=, owner= and reconciliation_report="
   local current tag
   current="$(current_release || true)"
   [[ -n "$current" ]] || die "no current release recorded"
-  tag="$(grep -F " $current " "$STATE_DIR/history" | tail -n 1 | awk '{print $3}')"
-  [[ "$confirm" == "$tag" ]] || die "resume requires --confirm $tag, given only after the owner's recovery sign-off (D-025)"
-  rm -f "$MAINTENANCE_FLAG"
+  tag="$(awk -v t="$current" '$3 == t {tag=$4} END {print tag}' "$STATE_DIR/history")"
+  [[ "$confirm" == "$tag" ]] || die "resume requires --confirm $tag"
+  "$RECOVERY_RECONCILIATION_VERIFIER" "$signoff" 9>&- ||
+    die "reconciliation verifier refused the sign-off; the freeze stays"
+  check_app_env
   APP_IMAGE="$current" compose up -d --no-deps app
-  local id
-  id="$(container_id)"
-  wait_healthy "$id" "$HEALTH_TIMEOUT_SECONDS" || die "resumed release is not healthy"
-  log "resumed $tag after recovery sign-off"
+  if healthy_now; then
+    printf '%s resume %s %s migrated=no signoff=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$current" "$tag" "$(sha256sum "$signoff" | cut -c1-16)" >>"$STATE_DIR/history"
+    cat "$signoff" >>"$STATE_DIR/recovery-log"
+    rm -f "$MAINTENANCE_FLAG"
+    log "resumed $tag after verified reconciliation and owner sign-off"
+    return 0
+  fi
+  compose stop app || true
+  die "resumed release is not healthy: application stopped again, MAINTENANCE stays set"
 }
 
 main() {
@@ -509,9 +932,11 @@ main() {
   shift || true
   load_conf
   case "$command" in
+    verify) cmd_verify "$@" ;;
     deploy) cmd_deploy "$@" ;;
     migrate-status) cmd_migrate_status "$@" ;;
     rollback) cmd_rollback "$@" ;;
+    reconcile) cmd_reconcile "$@" ;;
     status) cmd_status ;;
     stop) cmd_stop "$@" ;;
     resume) cmd_resume "$@" ;;
