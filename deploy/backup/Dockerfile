@@ -14,12 +14,13 @@
 ARG BASE_IMAGE=postgres:17-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
 FROM ${BASE_IMAGE}
 
-# Exact package versions of the base image's Debian "trixie". A security update that
+# Exact BINARY package versions (Debian madison, including binNMU suffixes)
+# of the base image's Debian "trixie". A security update that
 # supersedes one of them makes this build fail until the pin is updated in a
 # reviewed change, which is the intent.
 RUN apt-get update \
  && apt-get install --yes --no-install-recommends \
-      age=1.2.1-1 \
+      age=1.2.1-1+b5 \
       rclone=1.60.1+dfsg-4 \
       openssh-client=1:10.0p1-7+deb13u4 \
       ca-certificates=20250419+deb13u1 \
