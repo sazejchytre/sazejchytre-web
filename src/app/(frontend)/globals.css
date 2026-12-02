@@ -220,6 +220,24 @@
   box-shadow: var(--glow);
 }
 
+/* A price: `text-data-xl`, made smaller only where it would not fit the line
+   that contains it. `--price-em` is the width of the text in ems, set beside
+   it by `price-fit.ts`. It may use 8px of the card's own padding, so that a
+   three-figure price keeps its full size in the desktop column. Text wider
+   than that wraps, so nothing is cut off. */
+@utility text-price {
+  flex: none;
+  max-width: calc(100% + 0.5rem);
+  font-size: min(
+    var(--text-data-xl),
+    calc((100cqi + 0.5rem) / var(--price-em))
+  );
+  font-weight: var(--text-data-xl--font-weight);
+  line-height: var(--text-data-xl--line-height);
+  letter-spacing: var(--text-data-xl--letter-spacing);
+  overflow-wrap: break-word;
+}
+
 @media (min-width: 80rem) {
   :root {
     --text-display-xl: 5rem;
@@ -261,6 +279,7 @@
 
   /* Figures that are compared line up. */
   .text-data-xl,
+  .text-price,
   .text-data,
   .text-data-sm {
     font-variant-numeric: tabular-nums;
