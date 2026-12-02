@@ -15,6 +15,7 @@ import { DEFAULT_LOCALE } from '@/i18n/config'
 import type { FeatureKey } from '@/lib/billing/constants'
 import { loadPublicTiers } from '@/lib/billing/pricing-loader'
 import { loadFaqEntries, loadSiteSettings } from '@/lib/content/loaders'
+import { isPublicFormEnabled } from '@/lib/forms/availability'
 import { turnstileSiteKey } from '@/lib/forms/site-key'
 import { formatDate, formatOdds } from '@/lib/format/czech'
 import { operatorForDisplay } from '@/lib/legal/operator-display'
@@ -105,7 +106,7 @@ export default async function HomePage() {
         data={jsonLdGraph([
           organisationJsonLd({
             operator,
-            contactEmail: settings.contactEmail,
+            contactEmail: operator.operator.email,
             sameAs: settings.socialLinks,
           }),
           webSiteJsonLd(),
@@ -350,17 +351,19 @@ export default async function HomePage() {
       {/* ================================================================ */}
       {/* Newsletter. The anchor the footer links to.                      */}
       {/* ================================================================ */}
-      <div className="page-shell page-gutter py-6">
-        <Section
-          id="novinky"
-          title={newsletter('heading')}
-          lead={newsletter('body')}
-        >
-          <Card className="max-w-xl">
-            <NewsletterForm siteKey={turnstileSiteKey()} />
-          </Card>
-        </Section>
-      </div>
+      {isPublicFormEnabled('newsletter') ? (
+        <div className="page-shell page-gutter py-6">
+          <Section
+            id="novinky"
+            title={newsletter('heading')}
+            lead={newsletter('body')}
+          >
+            <Card className="max-w-xl">
+              <NewsletterForm siteKey={turnstileSiteKey()} />
+            </Card>
+          </Section>
+        </div>
+      ) : null}
     </div>
   )
 }
