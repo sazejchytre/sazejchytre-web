@@ -225,8 +225,8 @@ chmod 755 "$W/probe" "$W/probe"/*
 probe_image() { # probe_image <tag> [entrypoint to use instead]
   docker create --name "sc-ti-p-$ID" "$TOOLS" help >/dev/null && docker cp -q "$W/probe" "sc-ti-p-$ID:/probe" &&
     { [[ -z "${2:-}" ]] || docker cp -q "$2" "sc-ti-p-$ID:/usr/local/bin/sc-backup-tool"; } &&
-    docker commit -q --change 'ENV PATH=/probe:/usr/lib/postgresql/17/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' "sc-ti-p-$ID" "$1" >/dev/null
-  docker rm -f "sc-ti-p-$ID" >/dev/null
+    docker commit --change 'ENV PATH=/probe:/usr/lib/postgresql/17/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' "sc-ti-p-$ID" "$1" >/dev/null || ko "harness: probe image $1 not built"
+  docker rm -f "sc-ti-p-$ID" >/dev/null 2>&1
 }
 probe_image "sc-ti-probe:$ID"
 probe_image "sc-ti-probe-old:$ID" "$OLD/deploy/backup/entrypoint.sh"
@@ -234,6 +234,7 @@ PW='runpw|migpw|bkpw|sc_restore:[0-9a-f]'
 # clean_run <what> <program> <passfile> <output>
 clean_run() {
   grep -q "^PROBE argv /usr/lib/postgresql/17/bin/$2 " <<<"$4" && ok "$1: $2's real command line was observed" || ko "$1: $2 not observed" "$(grep PROBE <<<"$4" | head -n 5)"
+  grep -q '^PROBE [a-z_]* env-passwords' <<<"$4" || { ko "$1: nothing observed for $2"; return; }
   grep '^PROBE argv' <<<"$4" | grep -Eq "$PW" && ko "$1: a password on a command line" "$(grep '^PROBE argv' <<<"$4" | grep -E "$PW" | head -n 3)" || ok "$1: no password on any command line"
   grep "^PROBE argv .*$2 " <<<"$4" | grep -q "passfile=/tmp/pgpass.$3" && ok "$1: $2 used the passfile $3" || ko "$1: $2 without passfile"
   grep '^PROBE [a-z_]* env-passwords' <<<"$4" | grep -vq '=0$' && ko "$1: a password in a process environment" "$(grep env-passwords <<<"$4" | sort | uniq -c)" || ok "$1: no password in any process environment"
@@ -243,14 +244,17 @@ clean_run "role check (runtime)" psql runtime "$out"; clean_run "role check (mig
 out="$( { backup_url; cat "$W/sign"; } | docker run --name "sc-ti-p-$ID" -i --network "$NET" -v "$VOL:/remote" --env-file "$W/backup.env" --read-only --tmpfs /tmp:rw,size=32m --cap-drop ALL "sc-ti-probe:$ID" backup 2>&1)"
 conf="$(docker inspect "sc-ti-p-$ID")"; docker rm -f "sc-ti-p-$ID" >/dev/null
 clean_run "backup" pg_dump backup "$out"; clean_run "backup" psql backup "$out"
+grep -q '"Config"' <<<"$conf" || ko "backup: container configuration not read"
 grep -Eq 'bkpw|BACKUP_DATABASE_URL' <<<"$conf" && ko "backup: the database credential is in the container's configuration" || ok "backup: no database credential in the container's configuration (docker inspect)"
 grep -q 'writer-secret' <<<"$conf" && ok "backup, known limit: the R2 writer pair IS in the container's configuration (control: inspect shows variables)" || ko "backup control: inspect"
 secrets "$(url sc_runtime runpw)" "$MIG" | docker run --name "sc-ti-p-$ID" -i --network "$NET" --read-only --tmpfs /tmp:rw,size=16m "$TOOLS" role-check >/dev/null 2>&1
 conf="$(docker inspect "sc-ti-p-$ID")"; docker rm -f "sc-ti-p-$ID" >/dev/null
+grep -q '"Config"' <<<"$conf" || ko "role check: container configuration not read"
 grep -Eq 'runpw|migpw|DATABASE_URL' <<<"$conf" && ko "role check: a credential in the container's configuration" || ok "role check: no database credential in the container's configuration"
 : >"$LOG"; out="$(PATH="$W/wrap:$PATH" bash "$REPO/deploy/backup/restore-verify.sh" --environment staging --identity "$W/age.key" --tools-image "sc-ti-probe:$ID" "${args[@]}" --signers "$W/allowed" 2>&1)"
 grep -q 'restore-check ok' <<<"$out" || ko "restore with the probe" "$out"
 clean_run "restore" pg_restore restore "$out"; clean_run "restore" psql restore "$out"
+grep -q 'restore-check' "$LOG" || ko "restore: docker calls not logged"
 grep -Eq 'sc_restore:[0-9a-f]' "$LOG" && ko "restore: the URL is on a docker command line" || ok "restore: the URL is on no docker command line and in no container variable"
 # Does the probe detect the original defect? Same probe, implementation f32c62d.
 printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_runtime runpw)" "$MIG" >"$W/old.env"
