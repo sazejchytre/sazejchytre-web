@@ -16,6 +16,9 @@
 /** Marks a value that still needs to be supplied from the business register. */
 const TODO_PREFIX = 'TODO:'
 
+/** The one confirmed public address, used for business and for support. */
+const CONTACT_EMAIL = 'info@sazejchytre.cz'
+
 export interface OperatorIdentity {
   /** Registered business name exactly as it appears in the public register. */
   readonly name: string
@@ -43,26 +46,29 @@ export interface OperatorIdentity {
 }
 
 /**
- * TODO(legal): replace every `TODO:` value with the real register data before
- * anything public ships. Values are intentionally NOT invented — an incorrect
- * IČO or address on a live commercial site is a compliance failure, and a
- * plausible-looking fake is far more dangerous than an obvious placeholder.
+ * Name, address, IČO and contact address were supplied by the product owner
+ * (SC-015).
  *
- * Once filled in, flip `OPERATOR_DETAILS_CONFIRMED` to `true`.
+ * TODO(legal): the register entry and the VAT status are still outstanding.
+ * They are intentionally NOT inferred — an incorrect statement on a live
+ * commercial site is a compliance failure, and a plausible-looking fake is far
+ * more dangerous than an obvious placeholder.
+ *
+ * Once both are supplied, flip `OPERATOR_DETAILS_CONFIRMED` to `true`.
  */
 export const OPERATOR: OperatorIdentity = Object.freeze({
-  name: `${TODO_PREFIX} registered business name`,
-  street: `${TODO_PREFIX} street and number`,
-  city: `${TODO_PREFIX} city`,
-  postalCode: `${TODO_PREFIX} postal code`,
+  name: 'Adam Veverka',
+  street: 'Karla Hynka Máchy 1617',
+  city: 'Frýdek-Místek',
+  postalCode: '738 01',
   countryCode: 'CZ',
-  ico: `${TODO_PREFIX} 8-digit IČO`,
+  ico: '23302828',
   // TODO(legal): confirm VAT status. `false` here is a placeholder, not a
   // finding — it is covered by OPERATOR_DETAILS_CONFIRMED below.
   vatPayer: false,
   registryNote: `${TODO_PREFIX} register entry / issuing trade licence office`,
-  email: `${TODO_PREFIX} info@sazejchytre.cz`,
-  supportEmail: `${TODO_PREFIX} podpora@sazejchytre.cz`,
+  email: CONTACT_EMAIL,
+  supportEmail: CONTACT_EMAIL,
 })
 
 /**

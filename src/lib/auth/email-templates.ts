@@ -15,7 +15,7 @@
  *    worse than no notice.
  *
  *  - Operator identity is IMPORTED, never written out. `src/lib/legal/`
- *    `operator.ts` is the single source of truth and is still placeholders;
+ *    `operator.ts` is the single source of truth and is not fully confirmed yet;
  *    `assertOperatorConfigured()` is what stops a guess reaching production.
  *
  *  - No token, code or secret appears in a subject line, and nothing here is
@@ -72,7 +72,12 @@ const operatorFooter = (
     }
   }
 
-  const lines = [OPERATOR.name, formatOperatorAddress(), `IČO: ${OPERATOR.ico}`]
+  const lines = [
+    OPERATOR.name,
+    formatOperatorAddress(),
+    `IČO: ${OPERATOR.ico}`,
+    `E-mail: ${OPERATOR.email}`,
+  ]
 
   return {
     html: `<p style="color:#888;font-size:12px">${lines.map(escapeHtml).join('<br>')}</p>`,
