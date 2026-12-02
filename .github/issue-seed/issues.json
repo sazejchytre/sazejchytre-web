@@ -77,7 +77,7 @@
     "prio": "P1",
     "agent": "Codex + owner",
     "phase": "B",
-    "deps": ["SC-014"]
+    "deps": ["SC-014", "SC-025"]
   },
   {
     "id": "SC-011",
@@ -109,7 +109,7 @@
     "prio": "P1",
     "agent": "Claude Code",
     "phase": "B",
-    "deps": ["SC-008"]
+    "deps": ["SC-025", "SC-008"]
   },
   {
     "id": "SC-015",
@@ -201,10 +201,34 @@
   },
   {
     "id": "SC-025",
-    "title": "Billing and accounting integrity",
+    "title": "Billing and accounting integrity, plus the D-006 reservation and allocation schema and backend contract",
     "prio": "P1",
-    "agent": "Codex",
+    "agent": "Claude Code",
     "phase": "B",
-    "deps": ["SC-010"]
+    "deps": []
+  },
+  {
+    "id": "SC-027",
+    "title": "Recovery reconciliation of accounts and billing (D-025)",
+    "prio": "P1",
+    "agent": "Claude Code",
+    "phase": "A",
+    "deps": ["SC-023", "SC-019", "SC-026", "SC-016"]
+  },
+  {
+    "id": "SC-028",
+    "title": "Dependency hotfix: cross-spawn 7.1.2 and ws 8.23.1 (GHSA-ghv9-86vm-4v8m, GHSA-37g9-w4hg-h9qr)",
+    "prio": "P0",
+    "agent": "Claude Code",
+    "phase": "A",
+    "deps": ["SC-003"]
+  },
+  {
+    "id": "SC-029",
+    "title": "Dependency maintenance: cross-spawn and ws protection, fast-uri, minimatch, Next.js bundled copies",
+    "prio": "P2",
+    "agent": "Claude Code",
+    "phase": "A",
+    "deps": ["SC-028", "SC-005", "SC-026"]
   }
 ]
