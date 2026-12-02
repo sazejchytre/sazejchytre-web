@@ -41,6 +41,7 @@ against a shared database or deploys. **Not production-ready:** see
 | `deploy/compose.yml`                    | One environment: `app` service and the `migrate` profile. Same file for both.          |
 | `deploy/environments/*.conf`            | Non-secret settings per environment (project name, port, limits, trusted refs).        |
 | `deploy/deploy.sh`                      | Verify, deploy, migrate, roll back, reconcile, stop for recovery, resume.              |
+| `deploy/start-gate.sh`                  | First process of every container: refuses to start during a recovery freeze.           |
 | `deploy/cron/run-job.sh`                | Runs one application job (replaces Vercel Cron).                                       |
 | `deploy/cron/crontab.example`           | The schedule, both environments, including the monitor.                                |
 | `deploy/backup/`                        | Tools image, nightly `backup.sh`, `restore-verify.sh`, `backup.env.example`.           |
@@ -48,7 +49,7 @@ against a shared database or deploys. **Not production-ready:** see
 | `deploy/capacity/vps-capacity-check.sh` | Read-only capacity check for the owner to run on the server.                           |
 | `deploy/capacity/vps-network-check.sh`  | Read-only firewall listing and port-collision check.                                   |
 | `deploy/smoke/`                         | Local disposable smoke tests (error path and synthetic HTTP 200) and image inspection. |
-| `deploy/tests/`                         | Regression tests of the deploy scripts against stub `docker`/`gh` (run in CI).         |
+| `deploy/tests/`                         | Tests: stubs (`run.sh`, `hardening.sh`), `mutation.sh` (do they detect the defects?), real PostgreSQL and real containers (`*-integration.sh`). Run in CI. |
 
 ## Trust model
 
@@ -137,8 +138,10 @@ all refs; staging limited to `rebuild/v2`; reviewers and variables pending):
    `read:packages` token on the server.
 4. **A read-only token for the server:** a fine-grained token limited to this
    repository with **Actions: read** (CI and publishing runs, approvals) and
-   attestation read access, stored for the deploy user's `gh` (`gh auth login
---with-token`). It cannot publish, approve or deploy anything.
+   attestation read access, stored as `/srv/sazejchytre/<env>/gh-token` (one
+   line, mode 600, owned by the environment's user). `deploy.sh` reads only
+   this file; a token from the environment or from `gh auth login` is not
+   used. It cannot publish, approve or deploy anything.
 
 ## One-time setup: server
 
@@ -185,6 +188,8 @@ d=/srv/sazejchytre/$env
 install -m 600 deploy/compose.yml            $d/compose.yml
 install -m 600 deploy/environments/$env.conf $d/deploy.conf    # DEPLOY_USER=sc-$env
 install -m 700 deploy/deploy.sh              $d/deploy.sh
+install -m 755 deploy/start-gate.sh          $d/start-gate.sh  # read inside the containers
+install -m 600 /dev/null                     $d/gh-token       # then paste the read-only token
 install -d -m 700 $d/cron $d/backup $d/monitor
 install -m 700 deploy/cron/run-job.sh        $d/cron/run-job.sh
 install -m 700 deploy/backup/backup.sh       $d/backup/backup.sh
@@ -241,10 +246,53 @@ everything. Moving staging to separate infrastructure remains the stronger
 alternative if the hosting provider cannot support rootless Docker with
 cgroup delegation (owner decision; private notes).
 
-Command lines are visible to every local user (`/proc/<pid>/cmdline`), even
-for processes inside rootless containers. The scripts therefore never put a
-secret on a command line: env files for `docker run`, a mode-600 libpq
-passfile inside the tools container, and the cron bearer through curl's stdin.
+### What may run, and with which configuration
+
+`deploy.sh` decides whether a release is genuine, so the caller's shell must
+not be able to change the answer. It (and `backup.sh`):
+
+- starts through `/bin/bash -p`, so no `BASH_ENV` and no inherited shell
+  functions. **Run `./deploy.sh`, never `bash deploy.sh`**;
+- replaces itself with a copy that has exactly five environment variables
+  (an allowlist, checked against `/proc/self/environ`);
+- uses a fixed `PATH` (`/usr/sbin:/usr/bin:/sbin:/bin`) and, before every
+  operation except `stop --recovery` and `status`, checks that `gh`,
+  `docker`, `flock`, `curl` and `ss`, and all directories above them, belong
+  to root and are not writable by others. A per-user Docker CLI plugin is
+  refused (it would run instead of the system's Compose);
+- runs `gh` with an empty private configuration, for `github.com` only, and
+  with the token from `gh-token`.
+
+Limits. Whoever can write the deploy user's files, or can set variables that
+act before the first line runs (`LD_PRELOAD`), already is that user. Root, the
+system's CA store and the installed programs are trusted. `~/.docker/config.json`
+is still read (registry login). `run-job.sh` and `check.sh` use the fixed
+`PATH` only. `restore-verify.sh` runs on the owner's machine with the owner's
+own `PATH`.
+
+### Where database credentials can be seen
+
+Two different questions, with different answers:
+
+1. **Other users of the server, through the process list**
+   (`/proc/<pid>/cmdline`): the database passwords used by `psql`, `pg_dump`,
+   `pg_restore` and the role check are on **no** command line. They travel to
+   the tools container on standard input and reach the programs through a
+   mode-600 libpq passfile on the container's private tmpfs. They are not in
+   the container's configuration (`docker inspect`) and in no process
+   environment. Measured on the real processes in
+   `deploy/tests/tools-integration.sh`.
+2. **Whoever controls the environment's Docker daemon** (the environment's
+   own Unix user, and root): can read everything, by entering the container or
+   reading its memory and files. **Rootless Docker does not change that and is
+   not meant to**; it separates staging's user from production's.
+
+Still in the container's configuration, so visible to (2) and nobody else: the
+application's and the migration's `DATABASE_URL` (the application reads its
+environment, `app.env` / `migrate.env`), the R2 keys of the tools container,
+and the random password of the disposable restore database. The files
+themselves are mode 600 in a mode-700 directory.
+
 As defence in depth, mount `/proc` with `hidepid=invisible` (owner, server
 setup; not done by these scripts).
 
@@ -541,9 +589,55 @@ Recovery (restore of a database), owner only:
 ./deploy.sh stop --recovery
 ```
 
-It sets MAINTENANCE **first**, then takes the environment lock (waiting for a
-running deploy, which aborts at its next check), removes the preflight
-candidate and any one-off migration container, and stops the application.
+**Guarantee:** once the freeze is set, nothing starts the application again
+until `resume`: not a deploy that is already running, not a Docker client left
+behind by a killed script, not the restart policy, a daemon restart or a
+`docker start` by hand.
+
+How. Every container (application, preflight candidate, migration) begins with
+`start-gate.sh`. It compares the start token the container was created with to
+the one in `state/gate/open` and exits if they differ or the file is missing.
+The order of `stop --recovery`:
+
+1. under a short lock that protects only file operations (`state/gate.lock`,
+   never held across a Docker call): delete the token, then write MAINTENANCE
+   with a new `freeze_id`. If this fails, the application is stopped anyway and
+   the command fails loudly;
+2. check the host isolation;
+3. stop every running application and candidate container, **without waiting
+   for the environment lock**, and repeat until two checks a second apart find
+   none;
+4. wait for the environment lock (900 s, or `--wait <seconds>`). With the
+   lock: remove candidate and one-off containers, stop once more, record it.
+   **If the lock is not released:** the command fails and says so, but the
+   application is stopped and cannot come back. Run it again until it succeeds.
+
+A start before step 1 is a running container, which step 3 stops. A start after
+step 1 refuses by itself. `resume` writes a **new** token, so a container
+created before the freeze never starts again. It can open the gate and lift
+MAINTENANCE only for the `freeze_id` it began with: a second
+`stop --recovery` during a resume always wins. A failed or interrupted
+(Ctrl-C) resume closes the gate and stops the application.
+
+What this does **not** cover:
+
+- A start that passed the gate in the instant before it closed is caught by
+  step 3, which watches for about two seconds. A daemon that takes longer to
+  report a container as running could escape that watch. `stop --recovery` can
+  be repeated, and the monitor alerts when an application container runs while
+  MAINTENANCE is set.
+- If `stop --recovery` itself is killed after step 1, the application may still
+  be running (it cannot be *re*started). Run it again.
+- `resume` killed with SIGKILL leaves MAINTENANCE set and the gate open for
+  the release it was starting. `status` shows it; `stop --recovery` closes it.
+- A Docker client left over from before the freeze cannot start its release
+  after a resume, but it can still replace the resumed container with one that
+  refuses to start: an outage, not a wrong release. `reconcile` repairs it.
+- When the lock is not released, a migration that was already running is left
+  alone (killing it is a decision, not a side effect).
+- The gate is bypassed by someone who deliberately writes the token file or
+  starts the image with another entrypoint, i.e. the environment's own user.
+
 From then on every deploy, rollback, reconcile, job and backup refuses or
 skips.
 
@@ -561,7 +655,9 @@ accept; MAINTENANCE is removed only after the resumed release is healthy, and
 a failed resume stops the application again and keeps the freeze. **Until
 SC-027 provides that verifier, `resume` always refuses**; lifting the freeze
 is then a manual owner action outside this tool, recorded in the owner's
-recovery log.
+recovery log: confirm that nothing runs, remove `state/gate` and then
+MAINTENANCE, and start with `reconcile --return-to-current` (the next operation
+creates a new gate).
 
 ## Scheduled jobs
 

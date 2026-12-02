@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # sazejchytre.cz — nightly encrypted database backup to R2, on the VPS.
 #
 #   backup.sh <environment-dir>     e.g. /srv/sazejchytre/production
@@ -23,6 +23,14 @@
 
 set -Eeuo pipefail
 umask 077
+
+# The caller's shell decides neither what runs nor how (same rules as
+# deploy.sh): fixed constants, and an environment of exactly five variables.
+TRUSTED_PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+PATH="$TRUSTED_PATH"
+export PATH
+USER_HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 ENV_DIR="${1:-}"
 [[ -d "$ENV_DIR" && -f "$ENV_DIR/backup.env" && -f "$ENV_DIR/deploy.conf" ]] || {
@@ -72,6 +80,21 @@ for v in $(compgen -e); do
   esac
 done
 
+# Only now (a forbidden variable has to be REFUSED above, not silently
+# dropped): continue in a clean environment, decided from /proc/self/environ.
+clean=1 n=0
+while IFS= read -r -d '' entry; do
+  n=$((n + 1))
+  case "$entry" in
+    "PATH=$TRUSTED_PATH" | "HOME=$USER_HOME" | LC_ALL=C | "XDG_RUNTIME_DIR=/run/user/$(id -u)" | DOCKER_HOST=*) ;;
+    *) clean=0 ;;
+  esac
+done <"/proc/$$/environ"
+if [[ $clean != 1 || $n != 5 ]]; then
+  exec /usr/bin/env -i "PATH=$TRUSTED_PATH" "HOME=$USER_HOME" LC_ALL=C "XDG_RUNTIME_DIR=/run/user/$(id -u)" \
+    "DOCKER_HOST=${DOCKER_HOST:-}" /bin/bash -p "$SELF" "$ENV_DIR"
+fi
+
 # Host isolation (as deploy.sh): this environment's own Unix user and its own
 # rootless Docker daemon, never the rootful `docker` group.
 uid="$(id -u)"
@@ -104,36 +127,42 @@ if [[ -z "$RELEASED_TOOLS" || "$IMAGE" != "$RELEASED_TOOLS" ]]; then
   exit 1
 fi
 
+# What the container gets. Its environment: only these settings, so nothing
+# else in backup.env (PATH, LD_PRELOAD, ...) can reach it. Its standard input:
+# the database URL, then the signing key; neither is on a command line or in
+# the container's configuration.
+DB_URL="$(conf_value BACKUP_DATABASE_URL "$ENV_DIR/backup.env")"
+[[ -n "$DB_URL" ]] || { log "FAILED: backup.env has no BACKUP_DATABASE_URL"; alert "backup.env incomplete"; exit 1; }
+CONTAINER_ENV="$(mktemp "$ENV_DIR/state/.backup-env.XXXXXX")"
+trap 'rm -f "$CONTAINER_ENV"' EXIT
+for key in AGE_RECIPIENT R2_BACKUP_ACCOUNT_ID R2_BACKUP_JURISDICTION R2_BACKUP_BUCKET R2_BACKUP_ACCESS_KEY_ID R2_BACKUP_SECRET_ACCESS_KEY; do
+  value="$(conf_value "$key" "$ENV_DIR/backup.env")"
+  [[ -z "$value" ]] || printf '%s=%s\n' "$key" "$value" >>"$CONTAINER_ENV"
+done
+
 SIGNING_KEY="$ENV_DIR/backup-signing.key"
 sign_args=()
 if [[ -f "$SIGNING_KEY" ]]; then
   kmode="$(stat -c '%a' "$SIGNING_KEY")"
   [[ "$kmode" == 600 || "$kmode" == 400 ]] || { log "FAILED: backup-signing.key must be mode 600"; exit 1; }
-  sign_args=(-i -e BACKUP_SIGNING_KEY_STDIN=1)
+  sign_args=(-e BACKUP_SIGNING_KEY_STDIN=1)
 else
   log "WARNING: no backup-signing.key: the manifest will be UNSIGNED and restore-verify.sh will refuse it"
 fi
 
 started=$SECONDS
 set +e
-if [[ -f "$SIGNING_KEY" ]]; then
-  docker run --rm --pull=never "${sign_args[@]}" \
-    --name "sazejchytre-${ENVIRONMENT}-backup" \
-    --env-file "$ENV_DIR/backup.env" -e BACKUP_PREFIX="$ENVIRONMENT" \
-    --memory 384m --memory-swap 384m --cpus 0.5 --pids-limit 64 \
-    --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
-    --cap-drop ALL --security-opt no-new-privileges:true --log-driver none \
-    "$IMAGE" backup <"$SIGNING_KEY" >>"$LOG_FILE" 2>&1
-else
-  docker run --rm --pull=never \
-    --name "sazejchytre-${ENVIRONMENT}-backup" \
-    --env-file "$ENV_DIR/backup.env" -e BACKUP_PREFIX="$ENVIRONMENT" \
-    --memory 384m --memory-swap 384m --cpus 0.5 --pids-limit 64 \
-    --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
-    --cap-drop ALL --security-opt no-new-privileges:true --log-driver none \
-    "$IMAGE" backup >>"$LOG_FILE" 2>&1
-fi
-status=$?
+{
+  printf 'BACKUP_DATABASE_URL=%s\n--\n' "$DB_URL"
+  if [[ -f "$SIGNING_KEY" ]]; then cat "$SIGNING_KEY"; fi
+} | docker run --rm -i --pull=never "${sign_args[@]}" \
+  --name "sazejchytre-${ENVIRONMENT}-backup" \
+  --env-file "$CONTAINER_ENV" -e BACKUP_PREFIX="$ENVIRONMENT" \
+  --memory 384m --memory-swap 384m --cpus 0.5 --pids-limit 64 \
+  --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+  --cap-drop ALL --security-opt no-new-privileges:true --log-driver none \
+  "$IMAGE" backup >>"$LOG_FILE" 2>&1
+status=${PIPESTATUS[1]}
 set -e
 
 if [[ $status -eq 0 ]]; then

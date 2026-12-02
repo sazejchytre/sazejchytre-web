@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # sazejchytre.cz — run ONE application job for ONE environment.
 #
 #   run-job.sh <environment-dir> <job>
@@ -31,6 +31,9 @@
 
 set -Eeuo pipefail
 umask 077
+# Programs come from the system directories, whatever the caller's PATH says.
+PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
 
 ENV_DIR="${1:-}"
 JOB="${2:-}"

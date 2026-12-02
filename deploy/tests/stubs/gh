@@ -12,6 +12,11 @@
 set -u
 F="${FAKE:?}"
 echo "gh $*" >>"$F/calls.log"
+compgen -e | sort -u | tr '\n' ' ' >>"$F/env-gh.log"; echo >>"$F/env-gh.log"
+# The authentication and configuration context, without the token itself.
+printf 'host=%s token=%s config_entries=%s home=%s\n' "${GH_HOST:-}" \
+  "$([[ "${GH_TOKEN:-}" == "$(cat "$F/expected_token" 2>/dev/null)" && -n "${GH_TOKEN:-}" ]] && echo expected || echo other)" \
+  "$(ls -A "${GH_CONFIG_DIR:-/nonexistent}" 2>/dev/null | wc -l | tr -d ' ')" "${HOME:-}" >>"$F/gh-context.log"
 case "${1:-} ${2:-}" in
   "attestation verify")
     shift 2

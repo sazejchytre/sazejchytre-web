@@ -56,7 +56,7 @@ jobs:
     name: image build check
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: read
     steps:
@@ -64,9 +64,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The mutation checks run the tests against earlier implementations.
+          fetch-depth: 0
 
       - name: Deploy script regression tests
         run: bash deploy/tests/run.sh --inside
+
+      - name: Hardening regression tests (recovery concurrency, trust boundary, credentials)
+        run: bash deploy/tests/hardening.sh
+
+      - name: Mutation checks (do the tests detect the defects?)
+        run: bash deploy/tests/mutation.sh
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -114,6 +122,9 @@ jobs:
 
       - name: Tools image integration (roles, signed backup, restore verification)
         run: bash deploy/tests/tools-integration.sh sazejchytre-backup:check sazejchytre-web:check-migrator
+
+      - name: Start gate on real containers
+        run: bash deploy/tests/gate-integration.sh sazejchytre-web:check sazejchytre-web:check-migrator
 
   # ---------------------------------------------------------------------------
   release:

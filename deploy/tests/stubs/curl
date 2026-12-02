@@ -11,5 +11,9 @@ while (($#)); do
   shift
 done
 ((cfg)) && cat >/dev/null
+if [[ -e "$F/barrier_curl" ]]; then
+  rm -f "$F/barrier_curl"; touch "$F/reached_curl"
+  for i in $(seq 1 600); do [[ -e "$F/release_curl" ]] && break; sleep 0.1; done
+fi
 [[ -n "$out" && "$out" != /dev/null ]] && printf '{"ok":true,"task":"stub"}' >"$out"
 cat "$F/curl_code" 2>/dev/null || printf 200

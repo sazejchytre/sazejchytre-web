@@ -11,7 +11,8 @@
 #
 # Always run it through deploy/deploy.sh, which passes both files, pins the
 # image by digest and checks health before accepting a release. Running
-# `docker compose up` by hand works but skips those checks.
+# `docker compose up` by hand skips those checks and does not start the
+# application: the start gate needs the token deploy.sh passes.
 #
 # External services only: Neon (PostgreSQL), Upstash (Redis), Cloudflare R2.
 # There is deliberately no database service in this file.
@@ -22,6 +23,23 @@ services:
   app:
     # A digest-pinned reference written by deploy.sh (`repo@sha256:...`).
     image: ${APP_IMAGE:?deploy.sh sets APP_IMAGE}
+    entrypoint: ['/bin/sh', '/run/sc-start-gate.sh']
+    command: ['node', 'server.js']
+    volumes:
+      # Start gate (start-gate.sh): refused at start during a recovery freeze.
+      # Never created by Docker: a missing source fails the start (closed).
+      - type: bind
+        source: ./state/gate
+        target: /run/sc-gate
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./start-gate.sh
+        target: /run/sc-start-gate.sh
+        read_only: true
+        bind:
+          create_host_path: false
     env_file:
       - path: ./app.env
         required: true
@@ -33,6 +51,7 @@ services:
       # V8 heap ceiling below the container limit, so the process collects
       # garbage hard before the kernel OOM-kills it.
       NODE_OPTIONS: --max-old-space-size=${APP_NODE_HEAP_MB:?set APP_NODE_HEAP_MB}
+      SC_START_TOKEN: ${SC_START_TOKEN:-none}
     ports:
       # Loopback only. The public side is VPS Centrum's reverse proxy (TLS).
       # Docker's published ports bypass host firewalls such as ufw, so the
@@ -94,6 +113,24 @@ services:
   migrate:
     profiles: ['migrate']
     image: ${MIGRATOR_IMAGE:-migrator-image-not-set}
+    entrypoint: ['/bin/sh', '/run/sc-start-gate.sh']
+    # The migrator image's own CMD, repeated because `entrypoint` clears it.
+    command: ['sh', '-c', 'node node_modules/payload/bin.js migrate && node src/scripts/auth-migrate.ts']
+    volumes:
+      # Start gate (start-gate.sh): refused at start during a recovery freeze.
+      # Never created by Docker: a missing source fails the start (closed).
+      - type: bind
+        source: ./state/gate
+        target: /run/sc-gate
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./start-gate.sh
+        target: /run/sc-start-gate.sh
+        read_only: true
+        bind:
+          create_host_path: false
     env_file:
       - path: ./app.env
         required: true
@@ -104,6 +141,7 @@ services:
         required: false
     environment:
       NODE_ENV: production
+      SC_START_TOKEN: ${SC_START_TOKEN:-none}
     restart: 'no'
     mem_limit: ${MIGRATE_MEM_LIMIT:-768m}
     memswap_limit: ${MIGRATE_MEM_LIMIT:-768m}

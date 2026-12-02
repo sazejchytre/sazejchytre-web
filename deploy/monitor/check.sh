@@ -1,11 +1,12 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # sazejchytre.cz — read-only health and dead-man check for one environment.
 #
 #   check.sh <environment-dir>          (cron, every 10 minutes)
 #
 # Alerts (ALERT_COMMAND in deploy.conf, one line on stdin) and exits non-zero
 # when any of these holds:
-#   - the app container is not healthy (unless MAINTENANCE is set on purpose);
+#   - the app container is not healthy (unless MAINTENANCE is set on purpose),
+#     or MAINTENANCE is set and an app container runs all the same;
 #   - an unfinished deploy/rollback (state/pending) is older than 30 minutes;
 #   - a scheduled job has not succeeded within its window (a job that keeps
 #     skipping, never runs, or fails is caught here, not only when it fails
@@ -15,6 +16,9 @@
 # It changes nothing.
 
 set -uo pipefail
+# Programs come from the system directories, whatever the caller's PATH says.
+PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
 ENV_DIR="${1:-}"
 [[ -d "$ENV_DIR" && -f "$ENV_DIR/deploy.conf" ]] || { echo "usage: $0 <environment-dir>" >&2; exit 2; }
 conf() { sed -n "s/^$1=//p" "$ENV_DIR/deploy.conf" | tail -n 1; }
@@ -27,6 +31,8 @@ age_s() { [[ -s "$1" ]] && echo $((now - $(date -u -d "$(head -n 1 "$1")" +%s)))
 
 if [[ -e "$ENV_DIR/MAINTENANCE" ]]; then
   echo "MAINTENANCE set: application and jobs intentionally stopped"
+  id="$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=app | head -n 1)"
+  [[ -z "$id" ]] || problems+=("MAINTENANCE is set but an app container is running: run 'deploy.sh stop --recovery' again")
 else
   id="$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=app | head -n 1)"
   health="$([[ -n "$id" ]] && docker inspect -f '{{.State.Health.Status}}' "$id" 2>/dev/null || echo missing)"

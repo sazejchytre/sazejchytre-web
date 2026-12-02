@@ -16,8 +16,14 @@
 #   remote-config     print the endpoint/bucket a role would use, no secrets
 #
 # `backup` uses the WRITER credentials, every other remote command the READER
-# credentials. Configuration arrives as environment variables; secrets never
-# on argv, never in messages.
+# credentials. Configuration arrives as environment variables. DATABASE
+# credentials never do: they arrive on standard input ("KEY=value" lines up to
+# a line "--"; restore-check: a file in its input stream), so they are not in
+# the container's configuration (docker inspect) and in no process environment.
+# Inside they live in shell memory and in a mode-600 libpq passfile on the
+# container's private tmpfs. Whoever controls the Docker daemon can still read
+# them there; nothing in a container can prevent that. Secrets are never on
+# argv and never in messages.
 set -Eeuo pipefail
 umask 077
 
@@ -34,6 +40,19 @@ pg_url() {
   local url="$1" tag="$2" scheme rest userinfo user pw esc file
   [[ "$url" =~ ^(postgres(ql)?://)(.+)$ ]] || die "$tag database URL must start with postgresql://"
   scheme="${BASH_REMATCH[1]}" rest="${BASH_REMATCH[3]}"
+  # A credential can also hide in a URL parameter; libpq would accept it, and
+  # it would stay on the command line. Parameter names are plain words.
+  if [[ "$rest" == *\?* ]]; then
+    local params="${rest#*\?}" p
+    while [[ -n "$params" ]]; do
+      p="${params%%&*}"
+      [[ "$params" == *"&"* ]] && params="${params#*&}" || params=""
+      [[ "${p%%=*}" =~ ^[a-z_]+$ ]] || die "$tag database URL: unexpected parameter name"
+      case "${p%%=*}" in
+        password | passfile | sslpassword | service) die "$tag database URL: ${p%%=*} is not allowed as a parameter" ;;
+      esac
+    done
+  fi
   [[ "$rest" == *@* ]] || { printf '%s' "$url"; return 0; }
   userinfo="${rest%@*}" rest="${rest##*@}"
   [[ "$userinfo" == *:* ]] || { printf '%s' "$url"; return 0; }
@@ -142,13 +161,32 @@ select 'trigger=' || c.relnamespace::regnamespace::text || '.' || c.relname::tex
  order by 1;
 "
 
+# read_secrets <key>...: the database credentials, into shell variables that
+# are never exported. Byte-exact up to the "--" line; what follows (the
+# signing key) stays on standard input.
+read_secrets() {
+  local line key allowed=" $* "
+  while IFS= read -r line; do
+    [[ "$line" == -- ]] && return 0
+    key="${line%%=*}"
+    [[ "$line" == *=* && "$allowed" == *" $key "* ]] || die "unexpected entry on standard input (expected:$allowed)"
+    printf -v "$key" '%s' "${line#*=}"
+  done
+  die "database credentials expected on standard input, ended by a line --"
+}
+
 cmd_backup() {
+  local BACKUP_DATABASE_URL=""
+  read_secrets BACKUP_DATABASE_URL
   require BACKUP_DATABASE_URL AGE_RECIPIENT R2_BACKUP_BUCKET BACKUP_PREFIX
   [[ "$AGE_RECIPIENT" == age1* ]] || die "AGE_RECIPIENT must be an age public key (age1...)"
   [[ "$BACKUP_PREFIX" =~ ^(staging|production)$ ]] || die "BACKUP_PREFIX must be staging or production"
   configure_remote writer "$BACKUP_PREFIX"
   local db
   db="$(pg_url "$BACKUP_DATABASE_URL" backup)"
+  BACKUP_DATABASE_URL=""
+  # For __dump: the URL without the password, which is in the passfile.
+  export SC_DUMP_URL="$db"
 
   local key=""
   if [[ "${BACKUP_SIGNING_KEY_STDIN:-0}" == 1 ]]; then
@@ -225,12 +263,10 @@ cmd_backup() {
 # Internal: run by psql's \! inside the open snapshot transaction.
 cmd_dump() {
   # Inherits the remote that configure_remote built in cmd_backup (writer).
-  require BACKUP_DATABASE_URL AGE_RECIPIENT SC_REMOTE SC_SNAPSHOT SC_OBJECT SC_SHA_FILE SC_STATUS
+  require SC_DUMP_URL AGE_RECIPIENT SC_REMOTE SC_SNAPSHOT SC_OBJECT SC_SHA_FILE SC_STATUS
   printf '%s' "$SC_SNAPSHOT" >/tmp/snapshot.id
-  local db
-  db="$(pg_url "$BACKUP_DATABASE_URL" dump)"
   set +e
-  pg_dump --format=custom --compress=6 --no-password --snapshot="$SC_SNAPSHOT" "$db" |
+  pg_dump --format=custom --compress=6 --no-password --snapshot="$SC_SNAPSHOT" "$SC_DUMP_URL" |
     age --encrypt --recipient "$AGE_RECIPIENT" |
     tee >(sha256sum | awk '{print $1}' >"$SC_SHA_FILE") |
     rclone rcat --s3-upload-cutoff 64M "${SC_REMOTE}/${SC_OBJECT}"
@@ -250,15 +286,17 @@ verify_manifest() {
 mval() { sed -n "s/^$1=//p" "$2" | head -n 1; }
 
 cmd_restore_check() {
-  require RESTORE_DATABASE_URL RESTORE_ENVIRONMENT
-  [[ "$RESTORE_DATABASE_URL" =~ ^postgresql://sc_restore:[^@]+@sc-restore-db-[a-z0-9]+:5432/sc_restore_verify$ ]] ||
-    die "refusing: RESTORE_DATABASE_URL is not a restore-verify.sh disposable database"
+  require RESTORE_ENVIRONMENT
   [[ "${1:-}" == - ]] || die "restore-check reads its inputs from stdin (restore-verify.sh)"
-  local rdb
-  rdb="$(pg_url "$RESTORE_DATABASE_URL" restore)"
   tar -C /work -xf - || die "could not read the input stream"
-  local w=/work
+  local w=/work rdb target
   [[ -s $w/backup.dump.age && -s $w/identity.txt && -s $w/backup.manifest ]] || die "archive, identity or manifest missing"
+  target="$(cat $w/restore.url 2>/dev/null || true)"
+  rm -f $w/restore.url
+  [[ "$target" =~ ^postgresql://sc_restore:[^@]+@sc-restore-db-[a-z0-9]+:5432/sc_restore_verify$ ]] ||
+    die "refusing: the target is not a restore-verify.sh disposable database"
+  rdb="$(pg_url "$target" restore)"
+  target=""
 
   if [[ "${RESTORE_ALLOW_UNSIGNED:-0}" == 1 ]]; then
     echo "WARNING: --allow-unsigned: the manifest is NOT authenticated (local tests only)" >&2
@@ -317,8 +355,11 @@ cmd_restore_check() {
 }
 
 cmd_role_check() {
+  local RUNTIME_DATABASE_URL="" MIGRATION_DATABASE_URL=""
+  [[ -z "${1:-}" || "$1" == --migration-required ]] || die "role-check takes only --migration-required"
+  read_secrets RUNTIME_DATABASE_URL MIGRATION_DATABASE_URL
   require RUNTIME_DATABASE_URL
-  if [[ "${ROLE_CHECK_MIGRATION:-0}" == 1 ]]; then
+  if [[ "${1:-}" == --migration-required ]]; then
     require MIGRATION_DATABASE_URL
   fi
   local fail=0 runtime_user rt mg=""
@@ -486,6 +527,8 @@ guard_environment() {
   fi
   for v in $(compgen -e); do
     case "$v" in
+      BACKUP_DATABASE_URL | RUNTIME_DATABASE_URL | MIGRATION_DATABASE_URL | RESTORE_DATABASE_URL | DATABASE_URL)
+        die "refusing: $v is set in the environment (database credentials come on standard input)" ;;
       # Set by the postgres base image; not read by libpq.
       PGDATA | PG_MAJOR | PG_VERSION | PG_SHA256) ;;
       SSL_CERT_FILE | SSL_CERT_DIR | HTTP_PROXY | HTTPS_PROXY | ALL_PROXY | NO_PROXY | \

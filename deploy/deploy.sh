@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # sazejchytre.cz — deploy, migrate, roll back one environment on the VPS.
 #
 # Lives in /srv/sazejchytre/<environment>/ next to compose.yml, deploy.conf
@@ -12,7 +12,7 @@
 #   ./deploy.sh rollback [--to <repo@sha256:…>] [--schema-compatible] [--confirm <tag>]
 #   ./deploy.sh reconcile (--return-to-current | --accept-pending)
 #   ./deploy.sh status
-#   ./deploy.sh stop --recovery
+#   ./deploy.sh stop --recovery [--wait <seconds>]
 #   ./deploy.sh resume --signoff <file> --confirm <tag>
 #
 # <tag> is `<40-hex commit sha>-<environment>`. A tag is only a pointer: the
@@ -20,6 +20,9 @@
 # attestation) produced by .github/workflows/image.yml on a trusted ref. A
 # release without a verifiable record, CI pass and (production) approval is
 # refused. Only digests are recorded and rolled back to.
+#
+# Run it as ./deploy.sh (not `bash deploy.sh`): the first line starts bash
+# without BASH_ENV and without functions inherited from the caller.
 #
 # What this script never does:
 #   - build an image (D-004: no builds on the server);
@@ -42,6 +45,9 @@ STATE_DIR="$DIR/state"
 LOG_FILE="$DIR/deploy.log"
 MAINTENANCE_FLAG="$DIR/MAINTENANCE"
 OPS_LOCK="$STATE_DIR/ops.lock"
+GATE_DIR="$STATE_DIR/gate"
+GATE_LOCK="$STATE_DIR/gate.lock"
+GH_TOKEN_FILE="$DIR/gh-token"
 
 # Trust anchors. Deliberately constants in this file, not in deploy.conf:
 # changing what is trusted is a reviewed code change.
@@ -54,8 +60,45 @@ PROVENANCE_PREDICATE="https://slsa.dev/provenance/v1"
 MIN_DOCKER_ENGINE="28.0.0"
 MIN_COMPOSE="2.24.0"
 
-GH="${GH:-gh}"
 TMP_FILES=()
+TMP_DIRS=()
+START_TOKEN=""
+RESUMING=""
+
+# ---------------------------------------------------------------------------
+# trusted execution environment
+#
+# What is executed, and with which configuration, must not depend on the
+# caller's shell. These are constants (changing them is a reviewed code
+# change), never read from the environment:
+TRUSTED_PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+TRUSTED_UIDS="0"
+TRUSTED_ROOT="/"
+PATH="$TRUSTED_PATH"
+export PATH
+USER_HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+
+# clean_environment <args...>: an ALLOWLIST, not a denylist. If this process
+# was started with anything other than exactly five variables with the
+# expected values, replace it with a copy that was. Read from
+# /proc/self/environ (what the kernel was given), not from the shell's view,
+# so nothing the shell ignores or hides is passed on. There is no "already
+# clean" marker that a caller could set.
+clean_environment() {
+  local uid clean=1 entry n=0
+  uid="$(id -u)"
+  [[ -r "/proc/$$/environ" ]] || { echo "deploy.sh: cannot read its own environment" >&2; exit 1; }
+  while IFS= read -r -d '' entry; do
+    n=$((n + 1))
+    case "$entry" in
+      "PATH=$TRUSTED_PATH" | "HOME=$USER_HOME" | LC_ALL=C | "XDG_RUNTIME_DIR=/run/user/$uid" | DOCKER_HOST=*) ;;
+      *) clean=0 ;;
+    esac
+  done <"/proc/$$/environ"
+  [[ $clean == 1 && $n == 5 ]] && return 0
+  exec /usr/bin/env -i "PATH=$TRUSTED_PATH" "HOME=$USER_HOME" LC_ALL=C "XDG_RUNTIME_DIR=/run/user/$uid" \
+    "DOCKER_HOST=${DOCKER_HOST:-}" /bin/bash -p "$DIR/deploy.sh" "$@"
+}
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -74,7 +117,16 @@ die() {
 
 cleanup_tmp() {
   local f
+  # An interrupted resume closes the gate again; SIGKILL cannot be caught
+  # (the MAINTENANCE flag stays, see cmd_resume).
+  if [[ -n "$RESUMING" ]]; then
+    RESUMING=""
+    with_gate_lock gate_reclose || true
+    stop_app_now >/dev/null 2>&1 || true
+  fi
   for f in "${TMP_FILES[@]:-}"; do [[ -n "$f" ]] && rm -f "$f"; done
+  for f in "${TMP_DIRS[@]:-}"; do [[ -n "$f" ]] && rm -rf "$f"; done
+  return 0
 }
 trap cleanup_tmp EXIT
 trap 'log "interrupted (signal); state/pending, if present, records the unfinished transition"; exit 130' INT TERM HUP
@@ -88,7 +140,66 @@ usage() {
 # that outlives this script (an orphaned `compose up`) cannot keep holding the
 # lock after an interruption.
 d() { docker "$@" 9>&-; }
-g() { "$GH" "$@" 9>&-; }
+
+# gh decides whether a release is genuine, so it runs in an environment built
+# here from nothing: the fixed executable, an EMPTY private configuration
+# directory and home (no aliases, extensions, saved hosts, proxies or cached
+# trust material), github.com only, and the token from the environment's own
+# file. The token is exported inside the subshell, never put on argv.
+g() {
+  (
+    exec 9>&-
+    export HOME="$GH_PRIVATE_HOME" GH_CONFIG_DIR="$GH_PRIVATE_HOME/config" DOCKER_CONFIG="$USER_HOME/.docker" \
+      GH_HOST=github.com GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
+    GH_TOKEN="$(cat "$GH_TOKEN_FILE")"
+    export GH_TOKEN
+    exec gh "$@"
+  )
+}
+
+GH_PRIVATE_HOME=""
+gh_begin() {
+  [[ -z "$GH_PRIVATE_HOME" ]] || return 0
+  [[ -f "$GH_TOKEN_FILE" && ! -L "$GH_TOKEN_FILE" ]] || die "missing $GH_TOKEN_FILE (read-only GitHub token, mode 600)"
+  local mode
+  mode="$(stat -c '%a' "$GH_TOKEN_FILE")"
+  [[ "$mode" == 600 || "$mode" == 400 ]] || die "$GH_TOKEN_FILE must be mode 600 (is $mode)"
+  [[ "$(stat -c '%u' "$GH_TOKEN_FILE")" == "$(id -u)" ]] || die "$GH_TOKEN_FILE must be owned by the deploy user"
+  [[ "$(cat "$GH_TOKEN_FILE")" =~ ^[A-Za-z0-9_]{20,255}$ ]] || die "$GH_TOKEN_FILE must hold exactly one token"
+  GH_PRIVATE_HOME="$(mktemp -d "$STATE_DIR/.gh.XXXXXX")"
+  TMP_DIRS+=("$GH_PRIVATE_HOME")
+  mkdir "$GH_PRIVATE_HOME/config"
+}
+
+# trusted_path <absolute path>: it and every directory above it (up to
+# TRUSTED_ROOT) belong to a trusted owner and are not writable by others.
+trusted_path() {
+  local p="$1" uid mode
+  while :; do
+    read -r uid mode < <(stat -L -c '%u %a' "$p" 2>/dev/null) || return 1
+    [[ " $TRUSTED_UIDS " == *" $uid "* ]] || return 1
+    (((8#$mode & 8#022) == 0)) || return 1
+    [[ "$p" == "$TRUSTED_ROOT" || "$p" == / ]] && return 0
+    p="$(dirname "$p")"
+  done
+}
+
+# The executables a verification depends on, and what could replace them.
+check_executables() {
+  local name path real
+  for name in gh docker flock curl ss; do
+    path="$(type -P "$name" || true)"
+    [[ -n "$path" ]] || die "required program not found in $TRUSTED_PATH: $name"
+    real="$(readlink -f "$path")"
+    [[ -f "$real" && -x "$real" ]] && trusted_path "$(dirname "$path")" && trusted_path "$real" ||
+      die "untrusted executable: $path (it and its directories must belong to root and not be writable by others)"
+  done
+  # A per-user Compose plugin would be run instead of the system's.
+  if [[ -n "$(ls -A "$USER_HOME/.docker/cli-plugins" 2>/dev/null || true)" ]] ||
+    grep -q cliPluginsExtraDirs "$USER_HOME/.docker/config.json" 2>/dev/null; then
+    die "per-user Docker CLI plugins in $USER_HOME/.docker replace the system's; remove them"
+  fi
+}
 
 rotate_log() {
   local f="$1" max=$((5 * 1024 * 1024))
@@ -146,13 +257,8 @@ load_conf() {
   [[ -f "$CONF" ]] || die "missing $CONF (copy deploy/environments/<env>.conf)"
   [[ -f "$COMPOSE_FILE" ]] || die "missing $COMPOSE_FILE"
   validate_env_file "$CONF"
-  # Nothing inherited from the calling shell may change what Compose
-  # interpolates (the shell environment wins over --env-file) or which GitHub
-  # host gh talks to: every such variable comes from deploy.conf or this
-  # script, or it is unset.
-  unset APP_IMAGE MIGRATOR_IMAGE APP_HEALTH_INTERVAL APP_LOG_MAX_SIZE APP_LOG_MAX_FILE \
-    MIGRATE_MEM_LIMIT MIGRATE_CPUS GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_REPO
-  export GH_HOST=github.com
+  # Nothing is inherited from the calling shell (clean_environment): what
+  # Compose interpolates comes from deploy.conf or this script only.
   local key
   for key in DEPLOY_ENVIRONMENT COMPOSE_PROJECT_NAME APP_PORT IMAGE_REPOSITORY \
     TOOLS_REPOSITORY APP_MEM_LIMIT APP_NODE_HEAP_MB APP_CPUS HEALTH_TIMEOUT_SECONDS \
@@ -215,6 +321,7 @@ check_effective_config() {
 check_app_env() {
   # Isolation first: nothing is read or started on a host not set up for it.
   check_isolation
+  check_executables
   [[ -f "$APP_ENV" ]] || die "missing $APP_ENV"
   check_secret_file "$APP_ENV"
   [[ -f "$MIGRATE_ENV" ]] && check_secret_file "$MIGRATE_ENV"
@@ -229,6 +336,7 @@ compose() {
   # a migration-only run before the first release exists.
   local app_image="${APP_IMAGE:-$(current_release || true)}"
   APP_IMAGE="${app_image:-no-release-yet}" \
+    SC_START_TOKEN="${START_TOKEN:-none}" \
     MIGRATOR_IMAGE="${MIGRATOR_IMAGE:-migrator-not-set}" \
     d compose --project-directory "$DIR" -f "$COMPOSE_FILE" \
     --env-file "$CONF" "$@"
@@ -336,17 +444,119 @@ to_mb() {
 # backup/backup.sh), which therefore never run during a deploy or a recovery
 # stop. The MAINTENANCE flag is always (re)checked AFTER the lock is held and
 # again before every transition.
+#
+# That lock alone cannot carry the freeze: whoever waits for it may time out,
+# and an operation killed with SIGKILL frees it while its `docker compose`
+# child still runs. So the freeze is enforced where the application starts:
+#
+#   state/gate/open   the start token. start-gate.sh, the first process of
+#                     every container, compares it with the token the
+#                     container was created with and exits when they differ.
+#
+#   freeze  = (1) delete the token  (2) write MAINTENANCE with a new freeze_id
+#             (3) stop every running container of the application, repeatedly,
+#             until none is left. Steps 1-2 hold gate.lock, which protects file
+#             operations only and is never held across a docker call.
+#   resume  = (1) write a NEW token, only if the freeze_id is the one the
+#             sign-off was checked under (2) start (3) remove MAINTENANCE, only
+#             if the freeze_id is STILL that one.
+#
+# Every start after (1) finds no token, or a different one, and refuses by
+# itself. Every start before (1) is a running container that (3) stops.
+
+with_gate_lock() {
+  (
+    flock -w 10 8 || { log "ERROR: cannot take $GATE_LOCK"; exit 1; }
+    exec 9>&-
+    "$@"
+  ) 8>"$GATE_LOCK"
+}
+
+random_id() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
+gate_token() { cat "$GATE_DIR/open" 2>/dev/null || true; }
+freeze_id() { sed -n 's/^freeze_id=//p' "$MAINTENANCE_FLAG" 2>/dev/null | head -n 1; }
+
+# Only for an environment that has never had a gate. An existing gate without
+# a token is a freeze (also when MAINTENANCE could not be written any more).
+gate_init() {
+  [[ -e "$MAINTENANCE_FLAG" ]] && return 1
+  [[ -e "$GATE_DIR" ]] && return 0
+  local tmp
+  tmp="$(mktemp -d "$STATE_DIR/.gate.XXXXXX")" || return 1
+  random_id >"$tmp/open" && chmod 644 "$tmp/open" && chmod 755 "$tmp" && mv -T "$tmp" "$GATE_DIR"
+}
+
+gate_close() {
+  local first
+  rm -f "$GATE_DIR/open" || return 1
+  [[ -d "$GATE_DIR" ]] || { mkdir "$GATE_DIR" && chmod 755 "$GATE_DIR"; } || return 1
+  [[ ! -e "$GATE_DIR/open" ]] || return 1
+  first="$(head -n 1 "$MAINTENANCE_FLAG" 2>/dev/null || true)"
+  [[ -n "$first" ]] || first="stopped for recovery at $(date -u +%Y-%m-%dT%H:%M:%SZ) by $(id -un)"
+  printf '%s\nfreeze_id=%s\n' "$first" "$(random_id)" | atomic_write "$MAINTENANCE_FLAG"
+}
+
+gate_reclose() { rm -f "$GATE_DIR/open"; }
+
+# gate_open <freeze_id>: only for the freeze the sign-off was checked under.
+gate_open() {
+  [[ -n "$1" && "$(freeze_id)" == "$1" && -d "$GATE_DIR" ]] || return 1
+  local tmp
+  tmp="$(mktemp "$GATE_DIR/.open.XXXXXX")" || return 1
+  random_id >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$GATE_DIR/open"
+}
+
+# gate_unfreeze <freeze_id> <token>: lift MAINTENANCE unless another
+# stop --recovery arrived in the meantime.
+gate_unfreeze() {
+  [[ -n "$1" && "$(freeze_id)" == "$1" && -n "$2" && "$(gate_token)" == "$2" ]] || return 1
+  rm -f "$MAINTENANCE_FLAG"
+}
+
+# The authorisation to start containers for this operation.
+gate_begin() {
+  with_gate_lock gate_init || die "MAINTENANCE flag present (recovery in progress): no start authorised"
+  START_TOKEN="$(gate_token)"
+  [[ -n "$START_TOKEN" ]] || die "the start gate is closed (an interrupted 'stop --recovery'): run './deploy.sh stop --recovery' again"
+}
 
 lock_exclusive() {
   exec 9>"$OPS_LOCK"
   flock -w "${1:-5}" 9 || die "another operation holds the environment lock"
 }
 
-frozen() { [[ -e "$MAINTENANCE_FLAG" ]]; }
+frozen() { [[ -e "$MAINTENANCE_FLAG" ]] || [[ -d "$GATE_DIR" && ! -s "$GATE_DIR/open" ]]; }
 
 assert_not_frozen() {
-  frozen && die "MAINTENANCE flag present (recovery in progress): ${1:-refusing}"
-  return 0
+  frozen || return 0
+  [[ -e "$MAINTENANCE_FLAG" ]] || die "start gate closed without MAINTENANCE (an interrupted 'stop --recovery'); run it again: ${1:-refusing}"
+  die "MAINTENANCE flag present (recovery in progress): ${1:-refusing}"
+}
+
+# Stop every running container of the application (service app and the
+# preflight candidate) and keep looking until two checks in a row, a second
+# apart, find none: a start that passed the gate just before it closed may
+# still be on its way to "running". An unreadable daemon is never "none".
+stop_app_now() {
+  local round ids cand quiet=0
+  for round in $(seq 1 20); do
+    ids="$(d ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
+      --filter label=com.docker.compose.service=app)" || return 1
+    cand="$(d ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
+      --filter label=cz.sazejchytre.role=candidate)" || return 1
+    if [[ -z "$ids$cand" ]]; then
+      quiet=$((quiet + 1))
+      ((quiet >= 2)) && return 0
+      sleep 1
+      continue
+    fi
+    quiet=0
+    # shellcheck disable=SC2086 -- container ids, one per word
+    [[ -z "$ids" ]] || d stop --time 30 $ids >/dev/null 2>&1 || log "stop attempt $round: docker stop failed"
+    # shellcheck disable=SC2086
+    [[ -z "$cand" ]] || d rm -f $cand >/dev/null 2>&1 || log "stop attempt $round: candidate not removed"
+  done
+  return 1
 }
 
 remove_ephemeral_containers() {
@@ -468,6 +678,7 @@ pull_digest() {
 
 # verify_release <tag> <out file>: writes the verified release record.
 verify_release() {
+  gh_begin
   local tag="$1" out="$2" sha="${1%%-*}" app record n rec_env rec_sha rec_app rec_mig rec_tools rec_ci rec_run
   app="$(resolve_digest "$IMAGE_REPOSITORY:$tag" "$IMAGE_REPOSITORY")"
   log "verifying release $tag ($app)"
@@ -542,12 +753,13 @@ release_value() { sed -n "s/^$1=//p" "$2" | head -n 1; }
 # ---------------------------------------------------------------------------
 # database roles (F3)
 
-# run_tools <tools image> <env file> <args...>: the verified tools image, no
-# published port, read-only, bounded.
+# run_tools <tools image> <env file or -> <args...>: the verified tools image,
+# no published port, read-only, bounded. Its standard input is the caller's.
 run_tools() {
-  local image="$1" envfile="$2"
+  local image="$1" envfile="$2" env_args=()
   shift 2
-  d run --rm --env-file "$envfile" --network bridge \
+  [[ "$envfile" == - ]] || env_args=(--env-file "$envfile")
+  d run --rm -i "${env_args[@]}" --network bridge \
     --memory 256m --memory-swap 256m --cpus 0.5 --pids-limit 64 \
     --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
     --cap-drop ALL --security-opt no-new-privileges:true --log-driver none \
@@ -566,11 +778,11 @@ secret_tmp() {
 
 check_roles() {
   # check_roles <tools image> <with-migration: yes|no>
-  local tools="$1" with_migration="$2" envfile runtime_url migration_url
+  # The database URLs go to the container on STANDARD INPUT: never on a command
+  # line, in the container's configuration (docker inspect) or in a file.
+  local tools="$1" with_migration="$2" runtime_url migration_url="" command=(role-check)
   runtime_url="$(env_value DATABASE_URL "$APP_ENV")"
   [[ -n "$runtime_url" ]] || die "app.env has no DATABASE_URL"
-  secret_tmp envfile
-  printf 'RUNTIME_DATABASE_URL=%s\n' "$runtime_url" >"$envfile"
   if [[ "$with_migration" == yes ]]; then
     # Never let a migration fall back to the runtime credential: migrate.env
     # must name its own, different DATABASE_URL, and the tools container is
@@ -578,11 +790,14 @@ check_roles() {
     migration_url="$(env_value DATABASE_URL "$MIGRATE_ENV")"
     [[ -n "$migration_url" ]] || die "migrate.env has no DATABASE_URL (a migration never uses the runtime credential)"
     [[ "$migration_url" != "$runtime_url" ]] || die "migrate.env DATABASE_URL equals the runtime credential in app.env"
-    printf 'MIGRATION_DATABASE_URL=%s\nROLE_CHECK_MIGRATION=1\n' "$migration_url" >>"$envfile"
+    command+=(--migration-required)
   fi
-  run_tools "$tools" "$envfile" role-check 2>&1 | sed 's/^/  roles| /' >&2 ||
+  {
+    printf 'RUNTIME_DATABASE_URL=%s\n' "$runtime_url"
+    [[ -z "$migration_url" ]] || printf 'MIGRATION_DATABASE_URL=%s\n' "$migration_url"
+    printf -- '--\n'
+  } | run_tools "$tools" - "${command[@]}" 2>&1 | sed 's/^/  roles| /' >&2 ||
     die "database role check failed (see above); nothing was changed"
-  rm -f "$envfile"
 }
 
 check_backup_ref() {
@@ -607,7 +822,7 @@ check_backup_ref() {
   done
   printf 'BACKUP_REF=%s\nMAX_BACKUP_AGE_MINUTES=%s\nBACKUP_ALLOWED_SIGNERS=%s\n' "$ref" "$MAX_BACKUP_AGE_MINUTES" \
     "$(base64 -w0 <"$DIR/backup-allowed-signers")" >>"$envfile"
-  run_tools "$tools" "$envfile" backup-ref-check 2>&1 | sed 's/^/  backup| /' >&2 ||
+  run_tools "$tools" "$envfile" backup-ref-check </dev/null 2>&1 | sed 's/^/  backup| /' >&2 ||
     die "--backup-ref $ref is not a verified, recent backup of $DEPLOY_ENVIRONMENT"
   rm -f "$envfile"
 }
@@ -663,6 +878,10 @@ preflight() {
   d run -d --name "$name" \
     --env-file "$APP_ENV" \
     -e NODE_ENV=production -e PORT=3000 -e HOSTNAME=0.0.0.0 \
+    -e SC_START_TOKEN="$START_TOKEN" \
+    --mount "type=bind,source=$GATE_DIR,target=/run/sc-gate,readonly" \
+    --mount "type=bind,source=$DIR/start-gate.sh,target=/run/sc-start-gate.sh,readonly" \
+    --entrypoint /bin/sh \
     -e NODE_OPTIONS="--max-old-space-size=${APP_NODE_HEAP_MB}" \
     --memory "$APP_MEM_LIMIT" --memory-swap "$APP_MEM_LIMIT" --cpus "$APP_CPUS" \
     --pids-limit 256 --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
@@ -674,7 +893,7 @@ preflight() {
     --label "com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
     --label com.docker.compose.oneoff=True \
     --label cz.sazejchytre.role=candidate \
-    "$image" >/dev/null
+    "$image" /run/sc-start-gate.sh node server.js >/dev/null
   if wait_healthy "$name" "$HEALTH_TIMEOUT_SECONDS"; then
     log "preflight: candidate healthy"
     d stop --time 30 "$name" >/dev/null || true
@@ -687,7 +906,12 @@ preflight() {
   return 1
 }
 
-switch_to() { APP_IMAGE="$1" compose up -d --no-deps --remove-orphans app; }
+# Every start of the application outside a resume goes through here. The check
+# gives an early, clear refusal; the start gate is what makes it certain.
+switch_to() {
+  assert_not_frozen "the application is not started"
+  APP_IMAGE="$1" compose up -d --no-deps --remove-orphans app
+}
 
 prune_images() {
   # Only images LABELLED FOR THIS ENVIRONMENT; never another project's.
@@ -792,6 +1016,7 @@ cmd_deploy() {
   lock_exclusive 5
   assert_not_frozen "no deploy during recovery"
   check_app_env
+  gate_begin
   assert_consistent
   check_engine
   check_disk
@@ -823,7 +1048,10 @@ cmd_deploy() {
   assert_not_frozen "recovery started before the preflight"
   local note=""
   [[ "$migrate" == yes ]] && note=" (the migrations stay applied; they were declared backward compatible)"
-  preflight "$app" || die "release rejected before the switch; the running release is untouched$note"
+  preflight "$app" || {
+    assert_not_frozen "recovery started during the preflight"
+    die "release rejected before the switch; the running release is untouched$note"
+  }
 
   assert_not_frozen "recovery started before the switch"
   write_pending deploy "$app" "$tag" "$migrate" "$rel"
@@ -841,9 +1069,10 @@ cmd_deploy() {
   id="$(container_id)"
   [[ -n "$id" ]] && d logs --tail 40 "$id" 2>&1 | sed 's/^/  app| /' >&2 || true
   if [[ -n "$previous" ]]; then
+    assert_not_frozen "recovery started before the automatic rollback; state/pending kept"
     log "automatic application rollback to $previous (database is NOT rolled back$note)"
     switch_to "$previous"
-    if healthy_now; then
+    if healthy_now && ! frozen; then
       rm -f "$STATE_DIR/pending"
       printf '%s rejected %s %s migrated=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$app" "$tag" "$migrate" >>"$STATE_DIR/history"
       die "release $tag rejected; previous release restored and healthy"
@@ -863,6 +1092,7 @@ cmd_migrate_status() {
   lock_exclusive 5
   assert_not_frozen "migrate-status during recovery is part of the recovery procedure"
   check_app_env
+  gate_begin
   check_engine
   secret_tmp rel
   verify_release "$tag" "$rel"
@@ -889,6 +1119,7 @@ cmd_rollback() {
   lock_exclusive 5
   assert_not_frozen "no rollback during recovery"
   check_app_env
+  gate_begin
   assert_consistent
   check_engine
   local current
@@ -936,6 +1167,7 @@ cmd_reconcile() {
   lock_exclusive 5
   assert_not_frozen "reconcile after recovery is part of the recovery procedure"
   check_app_env
+  gate_begin
   check_engine
   local current running
   current="$(current_release || true)"
@@ -951,6 +1183,7 @@ cmd_reconcile() {
     verify_release "$tag" "$rel"
     [[ "$(release_value app "$rel")" == "$target" ]] || die "pending target does not match the verified release"
     healthy_now || die "the pending release is not healthy; use --return-to-current"
+    assert_not_frozen "recovery started during the reconcile; state/pending kept"
     commit_release reconcile "$target" "$tag" "$(pending_value migrated)" "$rel"
     log "reconcile: accepted the pending release $tag"
     return 0
@@ -961,6 +1194,7 @@ cmd_reconcile() {
   [[ "$pending_migrated" == yes ]] || pending_migrated=no
   switch_to "$current"
   healthy_now || die "recorded release $current is not healthy: manual intervention required"
+  assert_not_frozen "recovery started during the reconcile; state/pending kept"
   rm -f "$STATE_DIR/pending"
   printf '%s reconcile-return %s - migrated=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$current" "$pending_migrated" >>"$STATE_DIR/history"
   log "reconcile: running the recorded release again"
@@ -971,31 +1205,52 @@ cmd_status() {
   echo "recorded: $(current_release || echo none)"
   echo "running:  $(running_image || true)"
   [[ -e "$STATE_DIR/pending" ]] && echo "PENDING:  $(pending_value action) to $(pending_value tag) since $(pending_value started)"
-  frozen && echo "MAINTENANCE: $(head -n 1 "$MAINTENANCE_FLAG")"
+  [[ -e "$MAINTENANCE_FLAG" ]] && echo "MAINTENANCE: $(head -n 1 "$MAINTENANCE_FLAG")"
+  if [[ -n "$(gate_token)" ]]; then
+    echo "start gate: open"
+    [[ -e "$MAINTENANCE_FLAG" ]] && echo "WARNING: gate open while MAINTENANCE is set (a resume is running or was killed); run './deploy.sh stop --recovery' to close it"
+  else
+    echo "start gate: closed (or not created yet)"
+  fi
   echo "recent history:"
   tail -n 5 "$STATE_DIR/history" 2>/dev/null | sed 's/^/  /' || echo "  none"
 }
 
 cmd_stop() {
-  [[ "${1:-}" == --recovery ]] || die "stop needs --recovery (it stops the application and pauses its jobs)"
-  # The flag goes down FIRST, so a deploy that already holds the lock aborts
-  # at its next check; then wait for the lock and stop everything.
-  if ! frozen; then
-    printf 'stopped for recovery at %s by %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${SUDO_USER:-${USER:-$(id -un)}}" |
-      atomic_write "$MAINTENANCE_FLAG"
-  fi
-  exec 9>"$OPS_LOCK"
-  if ! flock -w 900 9; then
-    # A backup or a deploy still holds the lock. Recovery must not leave the
-    # application serving: stop it anyway (one-off containers stay, they may
-    # be a migration in progress) and say plainly what is left to do.
-    check_isolation
-    compose stop app || true
-    die "the environment lock was not released within 900 s. The application was stopped WITHOUT the lock and MAINTENANCE stays set; a transition still running may start it again, so run 'stop --recovery' again until it reports success."
-  fi
+  local recovery="" wait=900
+  while (($#)); do
+    case "$1" in
+      --recovery) recovery=yes ;;
+      --wait) wait="${2:-}"; shift ;;
+      *) die "unknown option $1" ;;
+    esac
+    shift || true
+  done
+  [[ -n "$recovery" ]] || die "stop needs --recovery (it stops the application and pauses its jobs)"
+  [[ "$wait" =~ ^[0-9]{1,4}$ ]] && ((10#$wait <= 900)) || die "--wait takes 0 to 900 seconds"
+
+  # 1. The freeze, before anything that can wait or fail. From here no
+  #    container of the application starts (start-gate.sh).
+  local freeze=ok
+  with_gate_lock gate_close || freeze=failed
+  [[ $freeze == ok ]] || log "ERROR: the freeze could not be recorded; stopping the application anyway"
   check_isolation
+
+  # 2. The emergency stop itself does NOT wait for the lock.
+  local stopped=ok
+  stop_app_now || stopped=failed
+
+  # 3. Wait for whatever still runs, then clean up what it left behind.
+  exec 9>"$OPS_LOCK"
+  if ! flock -w "$wait" 9; then
+    [[ $freeze == ok && $stopped == ok ]] ||
+      die "EMERGENCY STOP INCOMPLETE (freeze: $freeze, stop: $stopped) and the environment lock is held; run 'stop --recovery' again now"
+    die "application stopped and frozen, but the environment lock was not released within $wait s: another operation is still finishing. It cannot start the application again (start gate closed). A migration it started may still be running and was left alone. Run 'stop --recovery' again until it reports success."
+  fi
   remove_ephemeral_containers
-  compose stop app || die "could not stop the application; MAINTENANCE stays set"
+  stop_app_now || stopped=failed
+  [[ $freeze == ok ]] || die "the application was stopped but the FREEZE IS NOT RECORDED (disk full? permissions?): fix it and run 'stop --recovery' again"
+  [[ $stopped == ok ]] || die "could not confirm that the application is stopped; the freeze holds (nothing new can start). Run 'stop --recovery' again"
   printf '%s stop-recovery %s - migrated=no\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(current_release || echo none)" >>"$STATE_DIR/history"
   log "application stopped, candidate and one-off containers removed, jobs and deploys frozen (MAINTENANCE)"
 }
@@ -1011,7 +1266,12 @@ cmd_resume() {
     shift
   done
   lock_exclusive 5
-  frozen || die "not in maintenance"
+  [[ -e "$MAINTENANCE_FLAG" ]] || die "not in maintenance"
+  # The freeze this resume is for. A later stop --recovery gives the freeze a
+  # new id, and then this resume can neither open the gate nor lift the flag.
+  local fid
+  fid="$(freeze_id)"
+  [[ -n "$fid" ]] || die "MAINTENANCE carries no freeze_id; run './deploy.sh stop --recovery' first"
   # D-025 section 9: the freeze lifts only after the restoration log records
   # a clean evidence comparison AND reconciliation of accounts,
   # subscriptions, payments and invoices. That verifier is SC-027; until it
@@ -1030,19 +1290,27 @@ cmd_resume() {
     die "reconciliation verifier refused the sign-off; the freeze stays"
   check_app_env
   check_engine
+  # Nothing left over may still be running when the gate opens.
+  stop_app_now || die "could not confirm that the application is stopped; the freeze stays"
+  RESUMING=yes
+  with_gate_lock gate_open "$fid" || die "a new recovery stop was requested; the freeze stays"
+  START_TOKEN="$(gate_token)"
+  [[ -n "$START_TOKEN" ]] || die "a new recovery stop was requested; the freeze stays"
   APP_IMAGE="$current" compose up -d --no-deps app
   if healthy_now; then
-    printf '%s resume %s %s migrated=no signoff=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$current" "$tag" "$(sha256sum "$signoff" | cut -c1-16)" >>"$STATE_DIR/history"
     cat "$signoff" >>"$STATE_DIR/recovery-log"
-    rm -f "$MAINTENANCE_FLAG"
+    with_gate_lock gate_unfreeze "$fid" "$START_TOKEN" ||
+      die "a new recovery stop was requested during the resume: application stopped again, the freeze stays"
+    RESUMING=""
+    printf '%s resume %s %s migrated=no signoff=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$current" "$tag" "$(sha256sum "$signoff" | cut -c1-16)" >>"$STATE_DIR/history"
     log "resumed $tag after verified reconciliation and owner sign-off"
     return 0
   fi
-  compose stop app || true
   die "resumed release is not healthy: application stopped again, MAINTENANCE stays set"
 }
 
 main() {
+  clean_environment "$@"
   local command="${1:-}"
   [[ -n "$command" ]] || usage
   shift || true

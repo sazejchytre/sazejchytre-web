@@ -21,7 +21,7 @@ NET="sc-ti-net-$ID" DB="sc-ti-db-$ID" VOL="sc-ti-vol-$ID"
 W="$(mktemp -d)"
 PG=postgres:17-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
 PASS=0 FAIL=0
-cleanup() { docker rm -f "$DB" >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1; docker volume rm "$VOL" >/dev/null 2>&1; rm -rf "$W"; }
+cleanup() { docker rm -f "$DB" "sc-ti-p-$ID" >/dev/null 2>&1; docker image rm -f "sc-ti-probe:$ID" "sc-ti-probe-old:$ID" >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1; docker volume rm "$VOL" >/dev/null 2>&1; rm -rf "$W"; }
 trap cleanup EXIT
 ok() { PASS=$((PASS + 1)); echo "PASS  $1"; }
 ko() { FAIL=$((FAIL + 1)); echo "FAIL  $1"; [[ -n "${2:-}" ]] && printf '%s\n' "$2" | tail -n 15 | sed 's/^/      /'; }
@@ -74,12 +74,24 @@ printf 'WARN: No email adapter provided.\n' | migrate_status_verdict; rc=$?
 [[ $rc == 2 ]] && ok "log lines alone are unreadable, not clean" || ko "verdict on log lines alone ($rc)"
 
 echo "== role-check"
-printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_runtime runpw)" "$(url sc_migrator migpw)" >"$W/roles-ok.env"
-expect_pass "separated runtime and migration roles accepted" tools --env-file "$W/roles-ok.env" "$TOOLS" role-check
-printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_migrator migpw)" "$(url sc_migrator migpw)" >"$W/roles-same.env"
-expect_fail "runtime = migration role (schema owner) refused" "owns no table|same role" tools --env-file "$W/roles-same.env" "$TOOLS" role-check
-printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_member mempw)" "$(url sc_migrator migpw)" >"$W/roles-member.env"
-expect_fail "runtime that is a member of the migration role refused" "owns no table|member of the migration role" tools --env-file "$W/roles-member.env" "$TOOLS" role-check
+# The URLs go in on standard input, as deploy.sh sends them.
+secrets() { printf 'RUNTIME_DATABASE_URL=%s\n' "$1"; [[ -z "$2" ]] || printf 'MIGRATION_DATABASE_URL=%s\n' "$2"; printf -- '--\n'; }
+roles() { secrets "$1" "$2" | docker run --rm -i --network "$NET" --read-only --tmpfs /tmp:rw,size=16m --cap-drop ALL "${ROLES_IMAGE:-$TOOLS}" role-check --migration-required; }
+MIG="$(url sc_migrator migpw)"
+# roles_fail <name> <the FAIL lines expected, exactly and in order> <runtime url>
+roles_fail() {
+  local out; out="$(roles "$3" "$MIG" 2>&1)" && { ko "$1 (unexpectedly accepted)" "$out"; return; }
+  if [[ "$(grep '^FAIL' <<<"$out" | sed 's/^FAIL  //; s/ (got .*//')" == "$2" ]]; then ok "$1"; else ko "$1 (other reasons than expected)" "$out"; fi
+}
+expect_pass "separated runtime and migration roles accepted" roles "$(url sc_runtime runpw)" "$MIG"
+expect_fail "runtime = migration role (schema owner) refused" "FAIL  migration and runtime credentials are the same role" roles "$MIG" "$MIG"
+expect_fail "runtime that is a member of the migration role refused" "FAIL  runtime role is not a member of the migration role" roles "$(url sc_member mempw)" "$MIG"
+expect_fail "a database URL in the container's environment refused" "RUNTIME_DATABASE_URL is set in the environment" \
+  tools -e RUNTIME_DATABASE_URL="$(url sc_runtime runpw)" "$TOOLS" role-check
+expect_fail "missing secret input refused" "database credentials expected on standard input" tools "$TOOLS" role-check
+pgurl_fail() { expect_fail "$1" "$2" bash -c 'printf "RUNTIME_DATABASE_URL=%s\n--\n" "$1" | docker run --rm -i --network "$2" "$3" role-check' _ "$3" "$NET" "$TOOLS"; }
+pgurl_fail "password as a URL parameter refused" "password is not allowed as a parameter" "postgresql://u@$DB/app?password=x"
+pgurl_fail "encoded parameter name refused" "unexpected parameter name" "postgresql://u@$DB/app?pass%77ord=x"
 # M4: NOINHERIT membership still allows SET ROLE, so it counts.
 psql_owner <<'SQL'
 CREATE ROLE sc_tableowner NOLOGIN;
@@ -90,18 +102,25 @@ CREATE ROLE sc_srr LOGIN PASSWORD 'srrpw';
 GRANT SET ON PARAMETER session_replication_role TO sc_srr;
 GRANT USAGE ON SCHEMA public, auth TO sc_noinherit, sc_srr;
 SQL
-printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_noinherit nipw)" "$(url sc_migrator migpw)" >"$W/roles-noinherit.env"
-expect_fail "M4 runtime with NOINHERIT membership in a table owner refused" "owns no table" tools --env-file "$W/roles-noinherit.env" "$TOOLS" role-check
-printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_srr srrpw)" "$(url sc_migrator migpw)" >"$W/roles-srr.env"
-expect_fail "M4 runtime allowed to SET session_replication_role refused" "session_replication_role" tools --env-file "$W/roles-srr.env" "$TOOLS" role-check
+roles_fail "M4 runtime with NOINHERIT membership in a table owner refused" \
+  "$(printf '%s\n' 'runtime role owns no table, view, sequence or index, directly or through any membership (cannot ALTER/DISABLE TRIGGER)' 'no role the runtime role can become may TRUNCATE any table')" \
+  "$(url sc_noinherit nipw)"
+roles_fail "M4 runtime allowed to SET session_replication_role refused (the only reason)" \
+  'no role the runtime role can become may SET session_replication_role (would bypass the triggers)' "$(url sc_srr srrpw)"
+# Do these two tests detect the original defect? The role check BEFORE that fix
+# (f32c62d) must accept both roles.
+OLD="$W/old"; mkdir -p "$OLD"; git -C "$REPO" archive f32c62d deploy/backup | tar -C "$OLD" -xf - || ko "cannot read f32c62d (shallow clone?)"
+chmod -R a+rX "$W/old"; chmod 711 "$W"
+old_roles() { printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$1" "$MIG" >"$W/old.env"; tools --env-file "$W/old.env" -v "$OLD/deploy/backup/entrypoint.sh:/usr/local/bin/sc-backup-tool:ro" "$TOOLS" role-check; }
+expect_pass "M4 detection: the role check before the fix accepted the NOINHERIT member" old_roles "$(url sc_noinherit nipw)"
+expect_pass "M4 detection: the role check before the fix accepted SET session_replication_role" old_roles "$(url sc_srr srrpw)"
 psql_owner <<'SQL'
 DROP TABLE public.sc_probe;
 REVOKE USAGE ON SCHEMA public, auth FROM sc_noinherit, sc_srr;
 REVOKE SET ON PARAMETER session_replication_role FROM sc_srr;
 DROP ROLE sc_noinherit; DROP ROLE sc_srr; DROP ROLE sc_tableowner;
 SQL
-printf 'RUNTIME_DATABASE_URL=%s\nROLE_CHECK_MIGRATION=1\n' "$(url sc_runtime runpw)" >"$W/roles-nomig.env"
-expect_fail "M1 migration requested without a migration credential refused" "MIGRATION_DATABASE_URL is not set" tools --env-file "$W/roles-nomig.env" "$TOOLS" role-check
+expect_fail "M1 migration requested without a migration credential refused" "MIGRATION_DATABASE_URL is not set" roles "$(url sc_runtime runpw)" ""
 
 echo "== H1: no database password on any command line"
 # psql's own argv, read by a \! child from /proc/<psql>/cmdline, with the URL
@@ -130,10 +149,11 @@ MARK=TESTMARK-credential-value-must-never-be-printed
 common() { printf 'R2_BACKUP_ACCOUNT_ID=%s\nR2_BACKUP_JURISDICTION=eu\nR2_BACKUP_BUCKET=%s\nSC_BACKUP_TEST_REMOTE=1\nRCLONE_CONFIG_BACKUP_TYPE=local\nSC_BACKUP_TEST_ROOT=/remote\n' "$ACCT" "$BUCKET"; }
 writer_pair() { printf 'R2_BACKUP_ACCESS_KEY_ID=writer-id-%s\nR2_BACKUP_SECRET_ACCESS_KEY=writer-secret-%s\n' "$MARK" "$MARK"; }
 reader_pair() { printf 'R2_BACKUP_READ_ACCESS_KEY_ID=reader-id-%s\nR2_BACKUP_READ_SECRET_ACCESS_KEY=reader-secret-%s\n' "$MARK" "$MARK"; }
-{ common; writer_pair; printf 'BACKUP_DATABASE_URL=%s\nAGE_RECIPIENT=%s\nBACKUP_PREFIX=staging\nBACKUP_SIGNING_KEY_STDIN=1\n' "$(url backup_ro bkpw)" "$AGE_PUB"; } >"$W/backup.env"
+{ common; writer_pair; printf 'AGE_RECIPIENT=%s\nBACKUP_PREFIX=staging\nBACKUP_SIGNING_KEY_STDIN=1\n' "$AGE_PUB"; } >"$W/backup.env"
 { common; reader_pair; } >"$W/reader.env"
 { common; writer_pair; } >"$W/writer-only.env"
-backup() { docker run --rm -i --network "$NET" -v "$VOL:/remote" --env-file "$W/backup.env" --read-only --tmpfs /tmp:rw,size=32m --cap-drop ALL "$TOOLS" backup <"$1"; }
+backup_url() { printf 'BACKUP_DATABASE_URL=%s\n--\n' "$(url backup_ro bkpw)"; }
+backup() { { backup_url; cat "$1"; } | docker run --rm -i --network "$NET" -v "$VOL:/remote" --env-file "$W/backup.env" --read-only --tmpfs /tmp:rw,size=32m --cap-drop ALL "$TOOLS" backup; }
 tc() { docker run --rm -v "$VOL:/remote" --read-only --tmpfs /tmp:rw,size=16m --tmpfs /work:rw,size=64m,uid=65534,gid=65534 --cap-drop ALL "$@"; }
 expect_pass "signed backup written (writer credentials)" backup "$W/sign"
 BASE="/remote/$BUCKET/staging"
@@ -187,11 +207,65 @@ expect_fail "B11 reader env containing the writer pair refused" "contains the wr
 expect_fail "test remote in a reader env refused without an explicit test volume" "rclone or test settings" \
   RV --fetch "staging/$S1" --reader-env "$W/reader.env" --signers "$W/allowed"
 
+echo "== credentials of each program: real process arguments, environments, container configuration"
+# A probe in front of psql, pg_dump and pg_restore. It reports on the
+# container's stderr what /proc shows for the REAL program after exec: its
+# command line, and whether its environment holds a password. Synthetic
+# passwords only.
+mkdir -p "$W/probe"
+for p in psql pg_dump pg_restore; do
+  cat >"$W/probe/$p" <<PROBE
+#!/bin/bash
+echo "PROBE $p env-passwords=\$(tr '\\0' '\\n' </proc/\$\$/environ | grep -cE 'runpw|migpw|bkpw|sc_restore:')" >/proc/1/fd/2
+( for i in \$(seq 1 60); do echo "PROBE argv \$(tr '\\0' ' ' </proc/\$\$/cmdline)"; sleep 0.005; done 2>/dev/null >/proc/1/fd/2 ) </dev/null &
+exec /usr/lib/postgresql/17/bin/$p "\$@"
+PROBE
+done
+chmod 755 "$W/probe" "$W/probe"/*
+probe_image() { # probe_image <tag> [entrypoint to use instead]
+  docker create --name "sc-ti-p-$ID" "$TOOLS" help >/dev/null && docker cp -q "$W/probe" "sc-ti-p-$ID:/probe" &&
+    { [[ -z "${2:-}" ]] || docker cp -q "$2" "sc-ti-p-$ID:/usr/local/bin/sc-backup-tool"; } &&
+    docker commit -q --change 'ENV PATH=/probe:/usr/lib/postgresql/17/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' "sc-ti-p-$ID" "$1" >/dev/null
+  docker rm -f "sc-ti-p-$ID" >/dev/null
+}
+probe_image "sc-ti-probe:$ID"
+probe_image "sc-ti-probe-old:$ID" "$OLD/deploy/backup/entrypoint.sh"
+PW='runpw|migpw|bkpw|sc_restore:[0-9a-f]'
+# clean_run <what> <program> <passfile> <output>
+clean_run() {
+  grep -q "^PROBE argv /usr/lib/postgresql/17/bin/$2 " <<<"$4" && ok "$1: $2's real command line was observed" || ko "$1: $2 not observed" "$(grep PROBE <<<"$4" | head -n 5)"
+  grep '^PROBE argv' <<<"$4" | grep -Eq "$PW" && ko "$1: a password on a command line" "$(grep '^PROBE argv' <<<"$4" | grep -E "$PW" | head -n 3)" || ok "$1: no password on any command line"
+  grep "^PROBE argv .*$2 " <<<"$4" | grep -q "passfile=/tmp/pgpass.$3" && ok "$1: $2 used the passfile $3" || ko "$1: $2 without passfile"
+  grep '^PROBE [a-z_]* env-passwords' <<<"$4" | grep -vq '=0$' && ko "$1: a password in a process environment" "$(grep env-passwords <<<"$4" | sort | uniq -c)" || ok "$1: no password in any process environment"
+}
+out="$(ROLES_IMAGE="sc-ti-probe:$ID" roles "$(url sc_runtime runpw)" "$MIG" 2>&1)"
+clean_run "role check (runtime)" psql runtime "$out"; clean_run "role check (migration)" psql migration "$out"
+out="$( { backup_url; cat "$W/sign"; } | docker run --name "sc-ti-p-$ID" -i --network "$NET" -v "$VOL:/remote" --env-file "$W/backup.env" --read-only --tmpfs /tmp:rw,size=32m --cap-drop ALL "sc-ti-probe:$ID" backup 2>&1)"
+conf="$(docker inspect "sc-ti-p-$ID")"; docker rm -f "sc-ti-p-$ID" >/dev/null
+clean_run "backup" pg_dump backup "$out"; clean_run "backup" psql backup "$out"
+grep -Eq 'bkpw|BACKUP_DATABASE_URL' <<<"$conf" && ko "backup: the database credential is in the container's configuration" || ok "backup: no database credential in the container's configuration (docker inspect)"
+grep -q 'writer-secret' <<<"$conf" && ok "backup, known limit: the R2 writer pair IS in the container's configuration (control: inspect shows variables)" || ko "backup control: inspect"
+secrets "$(url sc_runtime runpw)" "$MIG" | docker run --name "sc-ti-p-$ID" -i --network "$NET" --read-only --tmpfs /tmp:rw,size=16m "$TOOLS" role-check >/dev/null 2>&1
+conf="$(docker inspect "sc-ti-p-$ID")"; docker rm -f "sc-ti-p-$ID" >/dev/null
+grep -Eq 'runpw|migpw|DATABASE_URL' <<<"$conf" && ko "role check: a credential in the container's configuration" || ok "role check: no database credential in the container's configuration"
+: >"$LOG"; out="$(PATH="$W/wrap:$PATH" bash "$REPO/deploy/backup/restore-verify.sh" --environment staging --identity "$W/age.key" --tools-image "sc-ti-probe:$ID" "${args[@]}" --signers "$W/allowed" 2>&1)"
+grep -q 'restore-check ok' <<<"$out" || ko "restore with the probe" "$out"
+clean_run "restore" pg_restore restore "$out"; clean_run "restore" psql restore "$out"
+grep -Eq 'sc_restore:[0-9a-f]' "$LOG" && ko "restore: the URL is on a docker command line" || ok "restore: the URL is on no docker command line and in no container variable"
+# Does the probe detect the original defect? Same probe, implementation f32c62d.
+printf 'RUNTIME_DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' "$(url sc_runtime runpw)" "$MIG" >"$W/old.env"
+out="$(tools --env-file "$W/old.env" "sc-ti-probe-old:$ID" role-check 2>&1)"
+grep -q '^PROBE argv .*psql .*runpw' <<<"$out" && grep -q '^PROBE argv .*psql .*migpw' <<<"$out" && ok "detection: the earlier role check showed both passwords in psql's command line" || ko "detection role check" "$(grep PROBE <<<"$out" | head -n 4)"
+out="$(docker run --rm -i --network "$NET" -v "$VOL:/remote" --env-file "$W/backup.env" -e BACKUP_DATABASE_URL="$(url backup_ro bkpw)" --read-only --tmpfs /tmp:rw,size=32m "sc-ti-probe-old:$ID" backup <"$W/sign" 2>&1)"
+grep -q '^PROBE argv .*pg_dump .*bkpw' <<<"$out" && ok "detection: the earlier backup showed the password in pg_dump's command line" || ko "detection backup" "$(grep PROBE <<<"$out" | head -n 4)"
+out="$(bash "$OLD/deploy/backup/restore-verify.sh" --environment staging --identity "$W/age.key" --tools-image "sc-ti-probe-old:$ID" "${args[@]}" --signers "$W/allowed" 2>&1)"
+grep -q '^PROBE argv .*pg_restore .*sc_restore:[0-9a-f]' <<<"$out" && ok "detection: the earlier restore showed the password in pg_restore's command line" || ko "detection restore" "$(grep PROBE <<<"$out" | head -n 4)"
+
 echo "== integrity triggers"
 psql_owner -c 'ALTER TABLE public.tips DISABLE TRIGGER tips_immutable_after_publication'
 expect_pass "backup of a database with a disabled trigger written" backup "$W/sign"
 S3="$(fetch)"
-expect_fail "disabled integrity trigger refused at restore" "missing or not enabled|trigger is disabled" \
+expect_fail "disabled integrity trigger refused at restore" "required integrity trigger public.tips:tips_immutable_after_publication missing or not enabled" \
   RV --archive "$W/$S3.dump.age" --manifest "$W/$S3.manifest" --signature "$W/$S3.manifest.sig" --signers "$W/allowed"
 psql_owner -c 'ALTER TABLE public.tips ENABLE TRIGGER tips_immutable_after_publication'
 
@@ -252,9 +326,9 @@ ROLE=writer cfg_fail "B10 writer role without the writer pair refused" "writer c
 expect_fail "B9 backup-ref-check with only the writer pair refused" "reader credentials" \
   tc --env-file "$W/writer-only.env" -e BACKUP_REF="staging/$S2" -e MAX_BACKUP_AGE_MINUTES=120 -e BACKUP_ALLOWED_SIGNERS="$SIGNERS64" "$TOOLS" backup-ref-check
 expect_fail "B9 list-incomplete with only the writer pair refused" "reader credentials" tc --env-file "$W/writer-only.env" "${P[@]}" "$TOOLS" list-incomplete
-{ common; reader_pair; printf 'BACKUP_DATABASE_URL=%s\nAGE_RECIPIENT=%s\nBACKUP_PREFIX=staging\n' "$(url backup_ro bkpw)" "$AGE_PUB"; } >"$W/backup-reader-only.env"
+{ common; reader_pair; printf 'AGE_RECIPIENT=%s\nBACKUP_PREFIX=staging\n' "$AGE_PUB"; } >"$W/backup-reader-only.env"
 expect_fail "B10 backup with only the reader pair refused" "writer credentials" \
-  docker run --rm --network "$NET" -v "$VOL:/remote" --env-file "$W/backup-reader-only.env" --read-only --tmpfs /tmp:rw,size=32m --cap-drop ALL "$TOOLS" backup
+  bash -c 'printf "BACKUP_DATABASE_URL=%s\n--\n" "$1" | docker run --rm -i --network "$2" --env-file "$3" --read-only --tmpfs /tmp:rw,size=32m --cap-drop ALL "$4" backup' _ "$(url backup_ro bkpw)" "$NET" "$W/backup-reader-only.env" "$TOOLS"
 grep -q "$MARK" "$B15" && ko "B15 a credential value appeared in an error message" "$(grep "$MARK" "$B15" | head -n 3)" || ok "B15 no credential value in any configuration message"
 
 echo "== B13: incomplete objects"
