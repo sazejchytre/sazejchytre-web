@@ -30,7 +30,7 @@ cid() { docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --fil
 app_alive() { # is the application's own process running in any app container?
   local id
   for id in $(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=app); do
-    docker top "$id" -eo args 2>/dev/null | grep -q 'setInterval' && return 0
+    docker top "$id" -eo pid,args 2>/dev/null | grep -q 'setInterval' && return 0
   done
   return 1
 }
@@ -66,18 +66,21 @@ out="$(SC_START_TOKEN=tok2 compose --profile migrate run --rm -T migrate node -e
 
 # The race for real: clients keep recreating the application with a valid token
 # while the gate closes and deploy.sh's own stop_app_now runs.
-set_token tok3; up tok3 >/dev/null
-for c in 1 2 3; do ( for _ in $(seq 1 12); do SC_START_TOKEN=tok3 compose up -d --no-deps --force-recreate app >/dev/null 2>&1; done ) & done
+set_token tok3; up tok3 >/dev/null; alive "race control: the application runs before the race"
+for c in 1 2 3; do ( for _ in $(seq 1 12); do SC_START_TOKEN=tok3 compose up -d --no-deps --force-recreate app >/dev/null 2>&1; done; touch "$E/client-$c-done" ) & done
 sleep 3
+first="$(cid)"
 rm "$E/state/gate/open"
 COMPOSE_PROJECT_NAME="$PROJECT"
 d() { docker "$@"; }
 log() { :; }
 eval "$(sed -n '/^stop_app_now() {$/,/^}$/p' "$REPO/deploy/deploy.sh")"
 stop_app_now; echo "note: stop_app_now returned $? while three clients kept recreating"
+[[ ! -e "$E/client-1-done" || ! -e "$E/client-2-done" || ! -e "$E/client-3-done" ]] && ok "race control: clients were still recreating when the stop finished" || ko "race control: the clients had already finished"
 app_alive && ko "race: the application runs after the stop, clients still active" || ok "race: no application process after the stop, clients still active"
 wait
 sleep 3
+[[ -n "$(cid)" && "$(cid)" != "$first" ]] && closed_log && ok "race control: the clients created containers after the gate closed, and the gate refused them" || ko "race control: no refused container" "$(docker logs "$(cid)" 2>&1 | tail -n 3)"
 app_alive && ko "race: the application runs after the clients finished" || ok "race: no application process after the clients finished"
 stop_app_now && ok "race: afterwards the stop confirms that nothing runs" || ko "race: stop not confirmed" "$(docker ps -a --filter "label=com.docker.compose.project=$PROJECT")"
 
