@@ -274,7 +274,8 @@ t_path_jobs() { # backup.sh and run-job.sh do not take programs from the caller 
   evil_setup; rm -rf $FAKE/att; cp -r "$T/evilfake/att" $FAKE/att
   D deploy "$SHA_A-staging" --no-migrate >/dev/null; backup_env
   (cd $E && env PATH="$T/evil:$PATH" BASH_ENV="$T/evil/bash-env" ./backup/backup.sh $E) >/dev/null 2>&1
-  [[ ! -e "$T/evil/docker-ran" ]] && grep -q 'backup ok' $E/logs/backup.log && ok "path_jobs/backup the caller's docker was not used" || ko "path_jobs/backup" "$(tail -n 2 $E/logs/backup.log)"
+  [[ ! -e "$T/evil/docker-ran" ]] && ok "path_jobs/backup the caller's docker was not used" || ko "path_jobs/backup the caller's docker RAN"
+  grep -q 'backup ok' $E/logs/backup.log && ok "path_jobs/backup-control the backup itself ran" || ko "path_jobs/backup-control no backup" "$(tail -n 2 $E/logs/backup.log)"
   printf '#!/bin/sh\ntouch %s\ncat >/dev/null\nprintf 200\n' "$T/evil/curl-ran" >"$T/evil/curl"; chmod 755 "$T/evil/curl"
   (cd $E && env PATH="$T/evil:$PATH" BASH_ENV="$T/evil/bash-env" ./cron/run-job.sh $E sweep-lockouts) >/dev/null 2>&1
   [[ ! -e "$T/evil/curl-ran" ]] && ok "path_jobs/job the caller's curl (it would get the bearer) was not used" || ko "path_jobs/job the caller's curl ran"
