@@ -47,7 +47,6 @@ import { truncateIpAddress } from '../auth/client-identity.ts'
 import { sendEmail } from '../auth/email.ts'
 import { loadSiteSettings } from '../content/loaders.ts'
 import { env, isProduction } from '../env.ts'
-import { operatorForDisplay } from '../legal/operator-display.ts'
 import { isPublicFormEnabled } from './availability.ts'
 import { contactNotificationTemplate } from './email-templates.ts'
 import { emailHandle, formLog } from './logging.ts'
@@ -74,20 +73,26 @@ export const submitContactForm = async (
   _previous: ContactFormState | null,
   formData: FormData,
 ): Promise<ContactFormState> => {
+  /* 0. Switch ----------------------------------------------------------- */
+  // Before the submission is read: a closed form keeps nothing, calls nobody
+  // and never reports success, whoever posts to it and however.
+  //
+  // The message carries no address on purpose. Reading one means reading the
+  // operator's identity, which throws in production while it is incomplete,
+  // and a refusal must not depend on that.
+  if (!isPublicFormEnabled('contact')) {
+    const generic = await getTranslations({
+      locale: DEFAULT_LOCALE,
+      namespace: 'errors.generic',
+    })
+
+    return errorState(generic('body'))
+  }
+
   const t = await getTranslations({
     locale: DEFAULT_LOCALE,
     namespace: 'contact.form',
   })
-
-  /* 0. Switch ----------------------------------------------------------- */
-  // Before the submission is read: a closed form keeps nothing, calls nobody
-  // and never reports success, whoever posts to it and however.
-  if (!isPublicFormEnabled('contact')) {
-    return errorState(
-      t('failure', { email: operatorForDisplay().operator.email }),
-    )
-  }
-
   const settings = await loadSiteSettings(DEFAULT_LOCALE)
 
   /* 1. Honeypot --------------------------------------------------------- */

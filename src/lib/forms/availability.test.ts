@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import path from 'node:path'
-import { after, beforeEach, describe, it } from 'node:test'
+import { after, before, beforeEach, describe, it } from 'node:test'
 
 import { type PublicForm, isPublicFormEnabled } from './availability.ts'
 import type { FormState } from './state.ts'
@@ -68,6 +68,18 @@ const STUBS: Readonly<Record<string, string>> = {
 
 const FORCED_ON = '?forced-on'
 
+/** Loads the real `operator.ts` with its data made unusable. */
+const BROKEN_OPERATOR = '?broken-operator'
+
+const breakOperator = (source: string): string =>
+  source
+    .replace(
+      /(export const OPERATOR_DETAILS_CONFIRMED[^=]*=) *(true|false)/,
+      '$1 false',
+    )
+    .replace(/^( {2}ico:).*$/m, "$1 '',")
+    .replace(/^( {2}email:).*$/m, "$1 '',")
+
 const asModule = (source: string): string =>
   `data:text/javascript,${encodeURIComponent(source)}`
 
@@ -94,7 +106,19 @@ const hooks = registerHooks({
       }
     }
 
-    return next(specifier, context)
+    const resolved = next(specifier, context)
+
+    // Carry the marker down to operator.ts through whatever imports it.
+    return parent.endsWith(BROKEN_OPERATOR) && specifier.startsWith('.')
+      ? { ...resolved, url: `${resolved.url}${BROKEN_OPERATOR}` }
+      : resolved
+  },
+  load(url, context, next) {
+    const loaded = next(url, context)
+
+    return url.endsWith(`/legal/operator.ts${BROKEN_OPERATOR}`)
+      ? { ...loaded, source: breakOperator(String(loaded.source)) }
+      : loaded
   },
 })
 
@@ -113,17 +137,22 @@ type Action = (
 ) => Promise<FormState<string>>
 
 const ACTIONS: Readonly<
-  Record<PublicForm, { file: string; exportName: string; provider: string }>
+  Record<
+    PublicForm,
+    { file: string; exportName: string; provider: string; refusal: string }
+  >
 > = {
   contact: {
     file: './contact.ts',
     exportName: 'submitContactForm',
     provider: 'resend',
+    refusal: 'body',
   },
   newsletter: {
     file: './newsletter.ts',
     exportName: 'submitNewsletterForm',
     provider: 'ecomail',
+    refusal: 'failure',
   },
 }
 
@@ -210,7 +239,7 @@ describe('direct submissions to a closed form', () => {
         const state = await action(null, data as FormData)
 
         assert.equal(state.status, 'error')
-        assert.equal(state.message, 'failure')
+        assert.equal(state.message, ACTIONS[form].refusal)
         // No provider, no database, no header or settings read, no secret.
         assert.deepEqual(calls, [])
       })
@@ -232,6 +261,37 @@ describe('direct submissions to a closed form', () => {
       }
     })
   }
+
+  describe('while the operator identity is incomplete, in production', () => {
+    const previous = process.env.NODE_ENV
+    const setNodeEnv = (value: string | undefined): void => {
+      if (value === undefined) Reflect.deleteProperty(process.env, 'NODE_ENV')
+      else Reflect.set(process.env, 'NODE_ENV', value)
+    }
+
+    before(() => setNodeEnv('production'))
+    after(() => setNodeEnv(previous))
+
+    it('the identity really is refused, or these tests prove nothing', async () => {
+      const file = '../legal/operator-display.ts'
+      const { operatorForDisplay } = (await import(
+        `${file}${BROKEN_OPERATOR}`
+      )) as { operatorForDisplay: () => unknown }
+
+      assert.throws(operatorForDisplay, /Operator identity is not configured/)
+    })
+
+    for (const form of FORMS) {
+      it(`${form}: still refused, and nothing is touched`, async () => {
+        const action = await loadAction(form, BROKEN_OPERATOR)
+        const state = await action(null, formData(VALID))
+
+        assert.equal(state.status, 'error')
+        assert.equal(state.message, ACTIONS[form].refusal)
+        assert.deepEqual(calls, [])
+      })
+    }
+  })
 
   it('every server action in this folder asks the switch', () => {
     const folder = path.join(process.cwd(), 'src', 'lib', 'forms')
