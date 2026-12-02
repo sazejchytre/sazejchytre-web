@@ -13,10 +13,10 @@
  * ──────────────────────────────────────────────────────────────────────────
  * NINE COLUMNS, AND WHAT HAPPENS TO THEM ON A PHONE
  *
- * The row becomes a card and each cell grows its own label, through the
- * `.data-table` rules in `globals.css`. The labels come from `data-label`,
- * set here from the same strings the `<th>`s use, so a column cannot be
- * renamed in the heading and not in the card.
+ * Below 64rem each tip becomes three lines (DESIGN.md rule 60) through
+ * `history.css`: match and profit, tip and odds, date and result. A CSS
+ * `display` other than `table` takes the table meaning away from a screen
+ * reader, so every part states its role.
  *
  * Horizontal scrolling across nine columns is explicitly not acceptable: a
  * reader would have to scroll right to see whether a tip won and left again
@@ -32,6 +32,7 @@
  */
 import Link from 'next/link'
 
+import { HISTORY_COPY } from './history-copy'
 import { ResultIndicator } from '@/components/ui/ResultIndicator'
 import {
   formatDate,
@@ -112,7 +113,13 @@ const SortableHeading = ({
   const active = query.sort === column
 
   return (
-    <th scope="col" aria-sort={ariaSort(column, query)} data-align={align}>
+    <th
+      scope="col"
+      role="columnheader"
+      aria-sort={ariaSort(column, query)}
+      data-align={align}
+      data-sortable=""
+    >
       <Link
         href={href}
         className="inline-flex min-h-11 items-center gap-1 text-label text-ink-muted underline-offset-4 hover:text-brand-text hover:underline"
@@ -146,11 +153,13 @@ export const TipsTable = ({
   labels,
   basePath,
 }: TipsTableProps) => (
-  <table className="data-table">
-    <caption>{labels.caption}</caption>
+  <table className="history-table" role="table">
+    <caption>
+      {labels.caption} {HISTORY_COPY.oddsNote}
+    </caption>
 
-    <thead>
-      <tr>
+    <thead role="rowgroup">
+      <tr role="row">
         <SortableHeading
           column="date"
           label={labels.columns.date}
@@ -165,8 +174,12 @@ export const TipsTable = ({
           basePath={basePath}
           labels={labels}
         />
-        <th scope="col">{labels.columns.event}</th>
-        <th scope="col">{labels.columns.selection}</th>
+        <th scope="col" role="columnheader">
+          {labels.columns.event}
+        </th>
+        <th scope="col" role="columnheader">
+          {labels.columns.selection}
+        </th>
         <SortableHeading
           column="odds"
           label={labels.columns.odds}
@@ -183,7 +196,9 @@ export const TipsTable = ({
           labels={labels}
           align="end"
         />
-        <th scope="col">{labels.columns.result}</th>
+        <th scope="col" role="columnheader">
+          {labels.columns.result}
+        </th>
         <SortableHeading
           column="profit"
           label={labels.columns.profit}
@@ -203,10 +218,10 @@ export const TipsTable = ({
       </tr>
     </thead>
 
-    <tbody>
+    <tbody role="rowgroup">
       {rows.map((row) => (
-        <tr key={String(row.id)}>
-          <td data-label={labels.columns.date}>
+        <tr key={String(row.id)} role="row">
+          <td role="cell" data-col="date">
             {row.publishedAt ? (
               // `dateTime` so the date is machine-readable as well as
               // readable: a crawler and an assistant both get the ISO form.
@@ -214,11 +229,14 @@ export const TipsTable = ({
                 {formatDate(row.publishedAt)}
               </time>
             ) : null}
+            <span className="history-mobile-label"> · {row.sportName}</span>
           </td>
 
-          <td data-label={labels.columns.sport}>{row.sportName}</td>
+          <td role="cell" data-col="sport">
+            {row.sportName}
+          </td>
 
-          <td data-label={labels.columns.event}>
+          <td role="cell" data-col="event">
             {/* The tip page is where the analysis lives. A settled tip's
                 result is public there too, in every state. */}
             {/*
@@ -239,7 +257,7 @@ export const TipsTable = ({
             </Link>
           </td>
 
-          <td data-label={labels.columns.selection}>
+          <td role="cell" data-col="selection">
             {row.selectionLabel}
             {row.legs > 1 ? (
               <span className="text-ink-muted">
@@ -249,23 +267,30 @@ export const TipsTable = ({
             ) : null}
           </td>
 
-          <td data-label={labels.columns.odds} data-align="end">
+          <td role="cell" data-col="odds" data-align="end">
             <span className="text-data-sm">
+              <span className="history-mobile-label">
+                {HISTORY_COPY.oddsShort}{' '}
+              </span>
               {formatOdds(row.oddsThousandths)}
+              <span className="history-mobile-label">
+                {' · '}
+                {HISTORY_COPY.stakeShort} {formatStakeUnits(row.stakeUnits)}
+              </span>
             </span>
           </td>
 
-          <td data-label={labels.columns.stake} data-align="end">
+          <td role="cell" data-col="stake" data-align="end">
             <span className="text-data-sm">
               {formatStakeUnits(row.stakeUnits)}
             </span>
           </td>
 
-          <td data-label={labels.columns.result}>
+          <td role="cell" data-col="result">
             <ResultIndicator outcome={row.result} compact />
           </td>
 
-          <td data-label={labels.columns.profit} data-align="end">
+          <td role="cell" data-col="profit" data-align="end">
             <span
               className={`text-data-sm ${profitTone(row.profitHundredths)}`}
             >
@@ -273,7 +298,7 @@ export const TipsTable = ({
             </span>
           </td>
 
-          <td data-label={labels.columns.cumulative} data-align="end">
+          <td role="cell" data-col="cumulative" data-align="end">
             <span
               className={`text-data-sm ${profitTone(row.cumulativeHundredths)}`}
             >

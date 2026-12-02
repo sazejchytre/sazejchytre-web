@@ -1,0 +1,137 @@
+/* The history table. Wide screens get a table. Below 64rem each tip is three
+   lines: match and profit, tip and odds, date and result (DESIGN.md rule 60).
+   `globals.css` (`.data-table`) is owned by PR #21, so this has its own class. */
+.history-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-data-sm);
+  line-height: var(--text-data-sm--line-height);
+}
+
+.history-table caption {
+  text-align: start;
+  padding-block-end: 0.75rem;
+  color: var(--color-ink-muted);
+  font-size: var(--text-body-sm);
+  line-height: var(--text-body-sm--line-height);
+}
+
+.history-table th,
+.history-table td {
+  text-align: start;
+  padding: 0.25rem 0.5rem;
+  border-block-end: 1px solid var(--color-border-subtle);
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.history-table thead th {
+  font-size: var(--text-label);
+  line-height: var(--text-label--line-height);
+  font-weight: var(--text-label--font-weight);
+  color: var(--color-ink-muted);
+  white-space: nowrap;
+  border-block-end: 1px solid var(--color-ink);
+}
+
+.history-table tbody tr:hover {
+  background-color: color-mix(in srgb, var(--color-ink) 4%, transparent);
+}
+
+.history-table [data-align='end'] {
+  text-align: end;
+  font-family: var(--font-mono);
+}
+
+.history-table [data-col='date'],
+.history-table [data-align='end'] {
+  white-space: nowrap;
+}
+
+.history-mobile-label {
+  display: none;
+}
+
+@media (max-width: 63.999rem) {
+  .history-table,
+  .history-table tbody,
+  .history-table caption {
+    display: block;
+  }
+
+  /* The sort links stay visible and reachable, as one wrapping line. */
+  .history-table thead {
+    display: block;
+    border-block-end: 1px solid var(--color-ink);
+  }
+
+  .history-table thead tr {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 1rem;
+  }
+
+  .history-table thead th {
+    padding: 0;
+    border: 0;
+  }
+
+  .history-table thead th:not([data-sortable]) {
+    display: none;
+  }
+
+  .history-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 1rem;
+    row-gap: 0.25rem;
+    align-items: center;
+    padding-block: 0.75rem;
+    border-block-end: 1px solid var(--color-border-subtle);
+  }
+
+  .history-table tbody td {
+    padding: 0;
+    border: 0;
+  }
+
+  .history-table td[data-col='event'] {
+    grid-area: 1 / 1;
+  }
+
+  .history-table td[data-col='profit'] {
+    grid-area: 1 / 2;
+  }
+
+  .history-table td[data-col='selection'] {
+    grid-area: 2 / 1;
+  }
+
+  .history-table td[data-col='odds'] {
+    grid-area: 2 / 2;
+  }
+
+  .history-table td[data-col='date'] {
+    grid-area: 3 / 1;
+    white-space: normal;
+  }
+
+  .history-table td[data-col='result'] {
+    grid-area: 3 / 2;
+    justify-self: end;
+  }
+
+  /* Stake joins the odds and sport joins the date, as small text. The running
+     total is drawn by the chart above and has its own column on wide screens. */
+  .history-table td[data-col='stake'],
+  .history-table td[data-col='sport'],
+  .history-table td[data-col='cumulative'] {
+    display: none;
+  }
+
+  .history-mobile-label {
+    display: inline;
+    color: var(--color-ink-muted);
+  }
+}

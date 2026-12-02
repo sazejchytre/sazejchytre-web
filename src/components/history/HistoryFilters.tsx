@@ -66,9 +66,9 @@ export const HistoryFilters = ({
     className="flex flex-col gap-4"
     aria-labelledby="filtr-nadpis"
   >
-    <h3 id="filtr-nadpis" className="text-label text-ink">
+    <h2 id="filtr-nadpis" className="text-heading text-ink">
       {labels.heading}
-    </h3>
+    </h2>
 
     {/* The sort, preserved. Only emitted when it differs from the default,
         so the common case produces a clean URL. */}
