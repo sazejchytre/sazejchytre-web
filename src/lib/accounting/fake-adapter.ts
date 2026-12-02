@@ -39,6 +39,7 @@ import {
   accountingFail,
   accountingOk,
 } from './port.ts'
+import { SYNTHETIC_NUMBER_PREFIX, renderSyntheticPdf } from './synthetic.ts'
 
 export type ScriptedAccountingFailure = {
   code: AccountingFailureCode
@@ -140,8 +141,8 @@ export const createFakeAccountingPort = (
     const year = now().getUTCFullYear()
     const number =
       type === 'INVOICE'
-        ? `TEST-${String(year)}-${String(++invoiceSeq).padStart(4, '0')}`
-        : `TEST-${String(year)}-C${String(++creditSeq).padStart(4, '0')}`
+        ? `${SYNTHETIC_NUMBER_PREFIX}${String(year)}-${String(++invoiceSeq).padStart(4, '0')}`
+        : `${SYNTHETIC_NUMBER_PREFIX}${String(year)}-C${String(++creditSeq).padStart(4, '0')}`
 
     issuedNumbers.push(number)
 
@@ -335,11 +336,12 @@ export const createFakeAccountingPort = (
         return accountingOk({ ready: false, reason: 'GENERATING' })
       }
 
-      // A minimal but genuinely well-formed PDF, so a caller that stores or
-      // attaches it is handling something a reader would accept.
-      const body = `%PDF-1.4\n% TEST - NOT AN ACCOUNTING DOCUMENT ${stored.number}\n%%EOF\n`
-
-      return accountingOk({ ready: true, pdf: Buffer.from(body, 'latin1') })
+      // A real page, visibly marked TEST: a person opening it must see at once
+      // that it is not an accounting document.
+      return accountingOk({
+        ready: true,
+        pdf: renderSyntheticPdf(stored.number),
+      })
     },
 
     async getDocument(

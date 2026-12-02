@@ -84,27 +84,54 @@ function isValidIco(ico: string): boolean {
   return digits[7] === (11 - (sum % 11)) % 10
 }
 
+/** A real, trimmed value: not blank and not a placeholder in any spelling. */
+const isText = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  value.trim() !== '' &&
+  value === value.trim() &&
+  !/^todo\b/i.test(value)
+
+/** Addresses on these domains can never reach anybody (RFC 2606). */
+const RESERVED_DOMAIN =
+  /[@.](?:example\.(?:com|net|org)|example|invalid|test|localhost)$/i
+
+const isEmail = (value: unknown): boolean =>
+  isText(value) &&
+  /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value) &&
+  !RESERVED_DOMAIN.test(value)
+
 /**
- * Fields that are a placeholder, blank or malformed. Empty when the data is
- * complete. The argument exists so tests can prove that bad data is refused.
+ * One rule per field. The `Record` type makes a new field without a rule a
+ * compile error, and checking the RULES rather than the object's own keys is
+ * what makes a missing field fail at run time.
+ */
+const FIELD_RULES: Record<keyof OperatorIdentity, (value: unknown) => boolean> =
+  {
+    name: isText,
+    street: isText,
+    city: isText,
+    postalCode: (value) => isText(value) && /^\d{3} \d{2}$/.test(value),
+    countryCode: (value) => value === 'CZ',
+    ico: (value) => isText(value) && isValidIco(value),
+    vatPayer: (value) => typeof value === 'boolean',
+    registryNote: isText,
+    email: isEmail,
+    supportEmail: isEmail,
+  }
+
+/**
+ * Required fields that are missing, blank, a placeholder or malformed. Empty
+ * when the data is complete. The argument exists so tests can prove that bad
+ * data is refused.
  */
 export function unresolvedOperatorFields(
   identity: OperatorIdentity = OPERATOR,
 ): readonly string[] {
-  return Object.entries(identity)
-    .filter(([key, value]) => {
-      if (key === 'vatPayer') return typeof value !== 'boolean'
-      if (typeof value !== 'string') return true
-      if (value.trim() === '' || value.startsWith(TODO_PREFIX)) return true
-      if (key === 'ico') return !isValidIco(value)
-      if (key === 'postalCode') return !/^\d{3} \d{2}$/.test(value)
-      if (key === 'email' || key === 'supportEmail') {
-        return !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value)
-      }
+  const values = (identity ?? {}) as Partial<OperatorIdentity>
 
-      return false
-    })
-    .map(([key]) => key)
+  return (Object.keys(FIELD_RULES) as (keyof OperatorIdentity)[]).filter(
+    (key) => !FIELD_RULES[key](values[key]),
+  )
 }
 
 /**
@@ -119,7 +146,7 @@ export function assertOperatorConfigured(
 ): void {
   const unresolved = unresolvedOperatorFields(identity)
 
-  if (unresolved.length > 0 || !confirmed) {
+  if (unresolved.length > 0 || confirmed !== true) {
     throw new Error(
       'Operator identity is not configured. Fill in src/lib/legal/operator.ts ' +
         `and set OPERATOR_DETAILS_CONFIRMED = true. Unresolved: ${

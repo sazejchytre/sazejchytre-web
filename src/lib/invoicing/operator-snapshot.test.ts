@@ -8,9 +8,27 @@ import assert from 'node:assert/strict'
 
 import { createFakeAccountingPort } from '../accounting/fake-adapter.ts'
 import { OPERATOR } from '../legal/operator.ts'
+import {
+  creditNoteDeliveryEmail,
+  invoiceDeliveryEmail,
+} from './email-templates.ts'
 import { operatorSnapshot } from './issue.ts'
 
 const original = process.env.ACCOUNTING_PROVIDER
+
+const assertNoIdentity = (printed: string): void => {
+  for (const real of [
+    OPERATOR.name,
+    OPERATOR.street,
+    OPERATOR.city,
+    OPERATOR.ico,
+    OPERATOR.email,
+    OPERATOR.registryNote,
+    'sazejchytre',
+  ]) {
+    assert.equal(printed.includes(real), false, `contains "${real}"`)
+  }
+}
 
 const useProvider = (value: string | undefined): void => {
   if (value === undefined) delete process.env.ACCOUNTING_PROVIDER
@@ -28,14 +46,7 @@ describe('operatorSnapshot', () => {
       const printed = JSON.stringify(snapshot)
 
       assert.match(snapshot.legalName, /^TEST /)
-      for (const real of [
-        OPERATOR.name,
-        OPERATOR.street,
-        OPERATOR.ico,
-        OPERATOR.email,
-      ]) {
-        assert.equal(printed.includes(real), false)
-      }
+      assertNoIdentity(printed)
     })
   }
 
@@ -99,6 +110,72 @@ describe('the fake accounting provider', () => {
 
     assert.match(invoice.value.document.number, /^TEST-/)
     assert.match(note.value.document.number, /^TEST-/)
-    assert.match(pdf.value.pdf.toString('latin1'), /NOT AN ACCOUNTING DOCUMENT/)
+
+    // Drawn on a page, not hidden in a comment.
+    const raw = pdf.value.pdf.toString('latin1')
+    const drawn = [...raw.matchAll(/\(([^)]*)\) Tj/g)].map((m) => m[1])
+
+    assert.match(raw, /\/Type \/Page /)
+    for (const text of [
+      'TEST',
+      'NENI UCETNI DOKLAD',
+      'NOT AN ACCOUNTING DOCUMENT',
+      invoice.value.document.number,
+    ]) {
+      assert.ok(drawn.includes(text), `"${text}" is not visible on the page`)
+    }
+    assertNoIdentity(raw)
+
+    // The cross-reference table must point at the objects, or a strict reader
+    // refuses the file.
+    const start = Number(/startxref\n(\d+)/.exec(raw)?.[1])
+    assert.equal(raw.slice(start, start + 4), 'xref')
+    for (const match of raw.matchAll(/^(\d{10}) 00000 n /gm)) {
+      assert.match(raw.slice(Number(match[1])), /^\d+ 0 obj/)
+    }
+  })
+})
+
+describe('document emails', () => {
+  const common = {
+    amount: 34900,
+    currency: 'CZK' as const,
+    isProduction: true,
+  }
+  const period = {
+    periodStart: new Date('2026-01-01T00:00:00Z'),
+    periodEnd: new Date('2026-02-01T00:00:00Z'),
+  }
+
+  const invoice = (number: string) =>
+    invoiceDeliveryEmail({ ...common, ...period, number })
+  const credit = (number: string) =>
+    creditNoteDeliveryEmail({ ...common, number, correctsNumber: number })
+
+  for (const [kind, email] of [
+    ['invoice', invoice('TEST-2026-0001')],
+    ['credit note', credit('TEST-2026-C0001')],
+  ] as const) {
+    it(`mark a synthetic ${kind} as TEST and name nobody`, () => {
+      assert.match(email.subject, /^TEST – NENÍ ÚČETNÍ DOKLAD/)
+      assert.match(email.text, /^\*\*\* TEST – NENÍ ÚČETNÍ DOKLAD \*\*\*/)
+
+      // First thing in the body, above the heading.
+      const banner = email.html.indexOf('TEST – NENÍ ÚČETNÍ DOKLAD')
+      assert.ok(banner > 0 && banner < email.html.indexOf('<h1'))
+
+      for (const part of [email.subject, email.text, email.html]) {
+        assertNoIdentity(part)
+        assert.doesNotMatch(part, /uhrazena|posíláme|Vrácená/)
+      }
+    })
+  }
+
+  it('leave a real document unchanged', () => {
+    for (const email of [invoice('2026-0001'), credit('2026-C0001')]) {
+      assert.doesNotMatch(email.subject + email.text + email.html, /TEST/)
+      assert.ok(email.text.includes(OPERATOR.name))
+      assert.ok(email.html.includes(OPERATOR.ico))
+    }
   })
 })

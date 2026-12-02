@@ -60,6 +60,7 @@ import type { Payload, PayloadRequest } from 'payload'
 import { APIError } from 'payload'
 
 import { configuredAccountingProvider } from '../accounting/registry.ts'
+import { SYNTHETIC_LABEL } from '../accounting/synthetic.ts'
 import {
   OPERATOR,
   assertOperatorConfigured,
@@ -119,7 +120,7 @@ export const operatorSnapshot = (): {
 
   if (!real) {
     return {
-      legalName: 'TEST – NENÍ ÚČETNÍ DOKLAD',
+      legalName: SYNTHETIC_LABEL,
       address: 'TEST',
       businessId: '00000000',
       taxId: null,
@@ -132,9 +133,9 @@ export const operatorSnapshot = (): {
     legalName: OPERATOR.name,
     address: formatOperatorAddress(),
     businessId: OPERATOR.ico,
-    // Null, not an empty string: the operator is not VAT registered, so there
-    // is no DIČ to print. An empty string would render as a blank labelled
-    // field, which reads like an omission rather than an absence.
+    // Null, not an empty string: a non-VAT payer's document prints no DIČ, and
+    // an empty string would render as a blank labelled field. Never derive one
+    // from the IČO: a natural person's DIČ can contain a personal identifier.
     taxId: null,
     vatRegistered: OPERATOR.vatPayer,
     email: OPERATOR.email,

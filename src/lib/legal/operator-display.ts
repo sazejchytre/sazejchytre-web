@@ -65,7 +65,7 @@ export const operatorForDisplay = (
   confirmed: boolean = OPERATOR_DETAILS_CONFIRMED,
 ): OperatorDisplay => {
   const unresolved = unresolvedOperatorFields(identity)
-  const configured = unresolved.length === 0 && confirmed
+  const configured = unresolved.length === 0 && confirmed === true
 
   if (!configured && production) {
     // Throws with the list of missing fields. Deliberately not caught

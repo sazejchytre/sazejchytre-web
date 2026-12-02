@@ -65,6 +65,11 @@ describe('operatorForDisplay', () => {
     ['email', 'not-an-email'],
     ['supportEmail', ''],
     ['vatPayer', null],
+    ['name', ' TODO: name'],
+    ['name', 'todo: name'],
+    ['countryCode', 'XX'],
+    ['email', 'info@example.invalid'],
+    ['email', 'info@example.com'],
   ] as const) {
     it(`REFUSES ${field} = ${JSON.stringify(value)}`, () => {
       const bad = { ...OPERATOR, [field]: value } as OperatorIdentity
@@ -74,6 +79,38 @@ describe('operatorForDisplay', () => {
       assert.throws(() => operatorForDisplay(true, bad, true))
     })
   }
+
+  for (const field of Object.keys(OPERATOR)) {
+    it(`REFUSES a missing ${field} at run time`, () => {
+      const bad = Object.fromEntries(
+        Object.entries(OPERATOR).filter(([key]) => key !== field),
+      ) as unknown as OperatorIdentity
+
+      assert.deepEqual(unresolvedOperatorFields(bad), [field])
+      assert.throws(() => assertOperatorConfigured(bad, true))
+      assert.throws(() => operatorForDisplay(true, bad, true))
+    })
+  }
+
+  it('REFUSES an empty or absent identity', () => {
+    for (const bad of [{}, null]) {
+      const identity = bad as unknown as OperatorIdentity
+
+      assert.equal(
+        unresolvedOperatorFields(identity).length,
+        Object.keys(OPERATOR).length,
+      )
+      assert.throws(() => assertOperatorConfigured(identity, true))
+    }
+  })
+
+  it('REFUSES a confirmation that is not exactly true', () => {
+    for (const value of ['true', 1, null]) {
+      assert.throws(() =>
+        assertOperatorConfigured(OPERATOR, value as unknown as boolean),
+      )
+    }
+  })
 
   it('is a non-VAT payer', () => {
     assert.equal(operatorForDisplay(true).operator.vatPayer, false)
