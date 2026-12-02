@@ -47,7 +47,7 @@ service; the split is in "Order of work".
 | SC-024 | One public projection for analyses | P1 | A | Claude Code (review: Codex) | SC-022, SC-023 |
 | SC-025 | Billing and accounting integrity, plus the D-006 reservation and allocation schema and backend contract | P1 | B | Codex | D-006 |
 | SC-027 | Recovery reconciliation of accounts and billing (D-025; stage 1 A1, stage 2 A2, stage 3 B) | P1 | A | Claude Code (review: Codex) | SC-023, SC-019, SC-026, SC-016 |
-| SC-028 | Dependency hotfix: cross-spawn 7.1.2 (PR #42) | P0 | A | Claude Code (final approval: D-023) | SC-003 |
+| SC-028 | Dependency hotfix: cross-spawn 7.1.2 and ws 8.23.1 (PR #42) | P0 | A | Claude Code (final approval: D-023) | SC-003 |
 | SC-029 | Dependency maintenance: cross-spawn protection, fast-uri, minimatch, Next.js bundled dependency | P2 | A | Claude Code | SC-028, SC-005, SC-026 (lockfile) |
 
 ## Order of work
