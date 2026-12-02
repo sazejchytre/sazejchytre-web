@@ -7,8 +7,8 @@ The state of each individual task lives in GitHub Issues
 primary source. Details of unfixed security findings are never written here
 (see `docs/SECURITY.md`, "Disclosure").
 
-Last updated: 2026-12-01 (morning, after D-006 pricing and the launch acceleration proposal) by the project-management agent (Claude).
-Integration branch: `rebuild/v2` @ `5e07389`. Baseline commit: `main` @ `466c542` (2026-11-06, "perf(fonts): outlined marks,
+Last updated: 2026-12-02 (evening, after the merge of PR #42 and D-026) by the project-management agent (Claude).
+Integration branch: `rebuild/v2` @ `2d6ebaf`. Baseline commit: `main` @ `466c542` (2026-11-06, "perf(fonts): outlined marks,
 variable Inter, and a smaller preload set").
 
 Every result below was produced by running the command on 2026-11-27 in a
@@ -100,12 +100,15 @@ Agents:
 
 ### Review queue and order of work
 
-**Codex has exhausted its usage limit until 2026-12-04 19:53.** The owner
-accepted **D-023**, the temporary substitute reviewer. A substitute review is
-preparatory for the security packages and never authorizes their merge, so
-SC-017, SC-018, SC-019, SC-023 and SC-026 wait for Codex or for a human
-reviewer the owner names. **No security verification is waived because
-Codex is away.**
+**Codex has exhausted its usage limit until 2026-12-04 19:53.** Review
+follows **D-026**, which makes D-023 permanent and replaces its points 3, 4
+and 7. A fresh Claude instance may review a change that is not
+security-critical, with full runtime evidence, and its verdict stands. For
+security-critical changes, today SC-009, SC-017, SC-018, SC-019, SC-021,
+SC-023, SC-025, SC-026, SC-027 and SC-030, such a review is preparatory only
+and never authorizes the merge: they wait for Codex or for a human reviewer
+the owner names. **No security verification is waived because Codex is
+away.**
 
 Claude Code authored PRs #20, #33 and #35, so none of them can be reviewed by
 its author. The queue below is the order for when a reviewer is available
@@ -166,14 +169,14 @@ Stripe's approval is owner-reported, with the original pending verification.
 
 | Step | Goal                                               | Requires                                                                                                                                                                                                                                                                                                                                            |
 | ---- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | **Private staging for the client**                 | PR #42 approved and merged (CI is red without it); SC-017 (PR #20) verified and merged, for the private mode; SC-009 deployment configuration; SC-016 staging services; SC-015 operator details (a production build fails in the footer without them)                                                                                               |
+| 1    | **Private staging for the client**                 | PR #42 (merged as `2d6ebaf`, CI passes again); SC-017 (PR #20) verified and merged, for the private mode; SC-009 deployment configuration; SC-016 staging services; SC-015 operator details (a production build fails in the footer without them)                                                                                                   |
 | 2    | **Registration and sign-in, on staging only**      | SC-018, then SC-021 (three PRs), with the Resend domain verified; SC-019 (PR #33) for the operator's administration                                                                                                                                                                                                                                 |
 | 3    | **Test-mode checkout and subscription management** | SC-008 and SC-025 (backend contract, reservation and allocation schema) in parallel; then SC-014 (UI on the contract); SC-011 for the leak tests; then the SC-010 test-mode run                                                                                                                                                                     |
 | 4    | **Production payments**                            | the A1 gates (PR #35 with D-025, SC-024, SC-026, SC-027 stage 1, SC-012, SC-013, the D-025 Neon prerequisites); SC-021 for accounts; SC-010, SC-025, SC-011, SC-012 for Phase B (CSP included), SC-027 stage 3; the verified Stripe confirmation; Fakturoid live checked by the accountant; subscription terms reviewed; the owner enables payments |
 
 **Parallel lanes.** No two lanes share an owned file.
 
-- **Gate:** PR #42, then PR #20, SC-018 and SC-021.
+- **Gate:** PR #20 (PR #42 is already merged), then SC-018 and SC-021.
 - **Administration:** PR #33, then SC-026.
 - **Record:** PR #35 (D-025), SC-024, then SC-027 stage 1.
 - **Deployment:** SC-009 and SC-011, starting now.
@@ -190,11 +193,11 @@ Stripe's approval is owner-reported, with the original pending verification.
 
 **Owner actions needed now:**
 
-1. ~~Final approval of PR #42, then the merge.~~ Done on 2026-12-02 (D-026).
+1. Done: PR #42 merged on 2026-12-02 as `2d6ebaf` (D-026).
 2. SC-015 operator details.
 3. SC-016 staging services, Stripe test-mode keys, a separate Fakturoid test account and the VPS.
 4. The original Stripe confirmation and its conditions, kept privately.
-5. A reviewer for the queue until Codex returns (D-023).
+5. A human reviewer for the security-critical queue until Codex returns (D-026).
 6. A legal review of the subscription terms: withdrawal right, cancellation, price retention.
 
 ## Check results on `main`
