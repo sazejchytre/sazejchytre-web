@@ -46,15 +46,9 @@ export interface OperatorIdentity {
 }
 
 /**
- * Name, address, IČO and contact address were supplied by the product owner
- * (SC-015).
- *
- * TODO(legal): the register entry and the VAT status are still outstanding.
- * They are intentionally NOT inferred — an incorrect statement on a live
- * commercial site is a compliance failure, and a plausible-looking fake is far
- * more dangerous than an obvious placeholder.
- *
- * Once both are supplied, flip `OPERATOR_DETAILS_CONFIRMED` to `true`.
+ * Every value was supplied by the product owner and the register data was
+ * checked against ARES and the trade register (SC-015). Change a value here
+ * only when the owner or the register says so; never infer one.
  */
 export const OPERATOR: OperatorIdentity = Object.freeze({
   name: 'Adam Veverka',
@@ -63,10 +57,10 @@ export const OPERATOR: OperatorIdentity = Object.freeze({
   postalCode: '738 01',
   countryCode: 'CZ',
   ico: '23302828',
-  // TODO(legal): confirm VAT status. `false` here is a placeholder, not a
-  // finding — it is covered by OPERATOR_DETAILS_CONFIRMED below.
+  // Confirmed by the owner and by the tax administration's VAT register.
   vatPayer: false,
-  registryNote: `${TODO_PREFIX} register entry / issuing trade licence office`,
+  registryNote:
+    'Fyzická osoba podnikající dle živnostenského zákona, evidovaná v živnostenském rejstříku.',
   email: CONTACT_EMAIL,
   supportEmail: CONTACT_EMAIL,
 })
@@ -76,14 +70,40 @@ export const OPERATOR: OperatorIdentity = Object.freeze({
  * public register AND the VAT status has been confirmed. Booleans cannot carry
  * a `TODO:` marker, so this flag covers them.
  */
-export const OPERATOR_DETAILS_CONFIRMED = false
+export const OPERATOR_DETAILS_CONFIRMED: boolean = true
 
-/** Fields still holding a placeholder. Empty once the data is filled in. */
-export function unresolvedOperatorFields(): readonly string[] {
-  return Object.entries(OPERATOR)
-    .filter(
-      ([, value]) => typeof value === 'string' && value.startsWith(TODO_PREFIX),
-    )
+/** Official IČO format: eight digits, the last one a check digit. */
+function isValidIco(ico: string): boolean {
+  if (!/^\d{8}$/.test(ico)) return false
+
+  const digits = [...ico].map(Number)
+  const sum = digits
+    .slice(0, 7)
+    .reduce((total, digit, index) => total + digit * (8 - index), 0)
+
+  return digits[7] === (11 - (sum % 11)) % 10
+}
+
+/**
+ * Fields that are a placeholder, blank or malformed. Empty when the data is
+ * complete. The argument exists so tests can prove that bad data is refused.
+ */
+export function unresolvedOperatorFields(
+  identity: OperatorIdentity = OPERATOR,
+): readonly string[] {
+  return Object.entries(identity)
+    .filter(([key, value]) => {
+      if (key === 'vatPayer') return typeof value !== 'boolean'
+      if (typeof value !== 'string') return true
+      if (value.trim() === '' || value.startsWith(TODO_PREFIX)) return true
+      if (key === 'ico') return !isValidIco(value)
+      if (key === 'postalCode') return !/^\d{3} \d{2}$/.test(value)
+      if (key === 'email' || key === 'supportEmail') {
+        return !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value)
+      }
+
+      return false
+    })
     .map(([key]) => key)
 }
 
@@ -93,10 +113,13 @@ export function unresolvedOperatorFields(): readonly string[] {
  * Call this from any code path that renders operator identity publicly —
  * footer, invoice, JSON-LD — so placeholders can never reach production.
  */
-export function assertOperatorConfigured(): void {
-  const unresolved = unresolvedOperatorFields()
+export function assertOperatorConfigured(
+  identity: OperatorIdentity = OPERATOR,
+  confirmed: boolean = OPERATOR_DETAILS_CONFIRMED,
+): void {
+  const unresolved = unresolvedOperatorFields(identity)
 
-  if (unresolved.length > 0 || !OPERATOR_DETAILS_CONFIRMED) {
+  if (unresolved.length > 0 || !confirmed) {
     throw new Error(
       'Operator identity is not configured. Fill in src/lib/legal/operator.ts ' +
         `and set OPERATOR_DETAILS_CONFIRMED = true. Unresolved: ${
@@ -107,8 +130,10 @@ export function assertOperatorConfigured(): void {
 }
 
 /** Single-line address, e.g. for invoice headers and JSON-LD. */
-export function formatOperatorAddress(): string {
-  return `${OPERATOR.street}, ${OPERATOR.postalCode} ${OPERATOR.city}`
+export function formatOperatorAddress(
+  identity: OperatorIdentity = OPERATOR,
+): string {
+  return `${identity.street}, ${identity.postalCode} ${identity.city}`
 }
 
 /* -------------------------------------------------------------------------- */

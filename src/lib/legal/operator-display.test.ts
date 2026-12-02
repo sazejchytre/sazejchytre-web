@@ -3,8 +3,10 @@ import { describe, it } from 'node:test'
 
 import { wrap } from '../auth/email-templates.ts'
 import {
-  OPERATOR_DETAILS_CONFIRMED,
+  OPERATOR,
+  type OperatorIdentity,
   assertOperatorConfigured,
+  unresolvedOperatorFields,
 } from './operator.ts'
 import { operatorForDisplay } from './operator-display.ts'
 
@@ -21,50 +23,60 @@ import { operatorForDisplay } from './operator-display.ts'
  */
 
 describe('operatorForDisplay', () => {
-  it('REFUSES in production while the identity is incomplete', () => {
+  const incomplete = { ...OPERATOR, registryNote: 'TODO: register entry' }
+
+  it('renders the confirmed identity in production', () => {
+    const display = operatorForDisplay(true)
+
+    assert.equal(display.configured, true)
+    assert.deepEqual(display.unresolved, [])
+    assert.doesNotMatch(JSON.stringify(display.operator), /TODO:/)
+  })
+
+  it('REFUSES in production while a field is a placeholder, and names it', () => {
     assert.throws(
-      () => operatorForDisplay(true),
+      () => operatorForDisplay(true, incomplete, true),
+      /Operator identity is not configured.*Unresolved: registryNote./,
+    )
+  })
+
+  it('REFUSES in production without the confirmation, even with full data', () => {
+    assert.throws(
+      () => operatorForDisplay(true, OPERATOR, false),
       /Operator identity is not configured/,
     )
   })
 
-  it('names the unresolved fields in the refusal', () => {
-    // So the message says what to fill in rather than only that something is
-    // missing.
-    assert.throws(() => operatorForDisplay(true), /Unresolved: registryNote\./)
-  })
-
-  it('renders the placeholders outside production, marked as placeholders', () => {
-    const display = operatorForDisplay(false)
+  it('renders placeholders outside production, marked as placeholders', () => {
+    const display = operatorForDisplay(false, incomplete, true)
 
     assert.equal(display.configured, false)
-    // Visible, so a developer can see what is missing in the footer.
     assert.match(display.operator.registryNote, /^TODO:/)
   })
 
-  it('leaves exactly the fields nobody has supplied unresolved', () => {
-    // The register entry must come from the owner. Update this expectation when
-    // it does; never fill the field with a guess to make the list shorter.
-    assert.deepEqual(operatorForDisplay(false).unresolved, ['registryNote'])
-  })
+  for (const [field, value] of [
+    ['name', ''],
+    ['street', '   '],
+    ['city', 'TODO: city'],
+    ['postalCode', '1234'],
+    ['ico', '1234567'],
+    // Eight digits, wrong check digit.
+    ['ico', '12345678'],
+    ['email', 'not-an-email'],
+    ['supportEmail', ''],
+    ['vatPayer', null],
+  ] as const) {
+    it(`REFUSES ${field} = ${JSON.stringify(value)}`, () => {
+      const bad = { ...OPERATOR, [field]: value } as OperatorIdentity
 
-  it('carries a well-formed IČO, postal code and address', () => {
-    const { operator, addressLine } = operatorForDisplay(false)
+      assert.deepEqual(unresolvedOperatorFields(bad), [field])
+      assert.throws(() => assertOperatorConfigured(bad, true))
+      assert.throws(() => operatorForDisplay(true, bad, true))
+    })
+  }
 
-    assert.match(operator.ico, /^\d{8}$/)
-    // Official check digit: catches a typo that still has eight digits.
-    const digits = [...operator.ico].map(Number)
-    const sum = digits
-      .slice(0, 7)
-      .reduce((total, digit, index) => total + digit * (8 - index), 0)
-    assert.equal(digits[7], (11 - (sum % 11)) % 10)
-
-    assert.match(operator.postalCode, /^\d{3} \d{2}$/)
-    for (const part of [operator.name, operator.street, operator.city]) {
-      assert.notEqual(part.trim(), '')
-      assert.equal(part, part.trim())
-    }
-    assert.doesNotMatch(addressLine, /TODO:/)
+  it('is a non-VAT payer', () => {
+    assert.equal(operatorForDisplay(true).operator.vatPayer, false)
   })
 
   it('uses one contact address for business and support', () => {
@@ -76,7 +88,7 @@ describe('operatorForDisplay', () => {
 
   it('puts the same identity in the email footer', () => {
     const { operator, addressLine } = operatorForDisplay(false)
-    const email = wrap({ heading: 'Test', paragraphs: [], isProduction: false })
+    const email = wrap({ heading: 'Test', paragraphs: [], isProduction: true })
 
     for (const body of [email.text, email.html]) {
       for (const value of [
@@ -88,14 +100,6 @@ describe('operatorForDisplay', () => {
         assert.ok(body.includes(value))
       }
     }
-  })
-
-  it('refuses to render an email in production while incomplete', () => {
-    assert.throws(
-      () => wrap({ heading: 'Test', paragraphs: [], isProduction: true }),
-      /Operator identity is not configured/,
-    )
-    assert.throws(assertOperatorConfigured, /Unresolved: registryNote\./)
   })
 
   it('builds a one-line address from the parts', () => {
@@ -127,20 +131,5 @@ describe('operatorForDisplay', () => {
         `operator.ts must never carry ${forbidden}`,
       )
     }
-  })
-
-  /**
-   * The VAT status is not confirmed, so the flag must stay false even once the
-   * register entry is filled in. When both are confirmed, this test fails — which is
-   * the prompt to invert the expectations rather than to delete the guard.
-   */
-  it('still has OPERATOR_DETAILS_CONFIRMED false, as of this step', () => {
-    assert.equal(
-      OPERATOR_DETAILS_CONFIRMED,
-      false,
-      'Operator details are now confirmed. Update the expectations in this ' +
-        'file: operatorForDisplay(true) should no longer throw, and ' +
-        'configured should be true. Do NOT delete the refusal itself.',
-    )
   })
 })

@@ -59,6 +59,7 @@
 import type { Payload, PayloadRequest } from 'payload'
 import { APIError } from 'payload'
 
+import { configuredAccountingProvider } from '../accounting/registry.ts'
 import {
   OPERATOR,
   assertOperatorConfigured,
@@ -93,8 +94,10 @@ export class CannotIssueError extends Error {
  * an invoice bearing an invented IČO is a compliance failure, and a
  * plausible-looking fake is far more dangerous than an obvious placeholder.
  *
- * Outside production the placeholders are copied through verbatim, so a
- * development document is visibly unusable instead of subtly wrong.
+ * Unless the real accounting provider is selected, no real document can exist,
+ * so the snapshot is marked as a test and carries no operator identity at all.
+ * This follows the provider, not NODE_ENV: a production build running the fake
+ * provider issues test documents too.
  */
 export const operatorSnapshot = (): {
   legalName: string
@@ -108,8 +111,21 @@ export const operatorSnapshot = (): {
   // issuing has to be loadable without a full environment so the pure tests
   // can exercise it, and "are we in production" is the one question that does
   // not need the schema to answer.
-  if (process.env.NODE_ENV === 'production') {
+  const real = configuredAccountingProvider() === 'FAKTUROID'
+
+  if (real || process.env.NODE_ENV === 'production') {
     assertOperatorConfigured()
+  }
+
+  if (!real) {
+    return {
+      legalName: 'TEST – NENÍ ÚČETNÍ DOKLAD',
+      address: 'TEST',
+      businessId: '00000000',
+      taxId: null,
+      vatRegistered: false,
+      email: 'test@example.invalid',
+    }
   }
 
   return {

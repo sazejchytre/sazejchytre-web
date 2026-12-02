@@ -59,21 +59,25 @@ export type OperatorDisplay = {
  */
 export const operatorForDisplay = (
   production: boolean = process.env.NODE_ENV === 'production',
+  // For tests only: the refusal must stay provable now that the real data is
+  // complete.
+  identity: OperatorIdentity = OPERATOR,
+  confirmed: boolean = OPERATOR_DETAILS_CONFIRMED,
 ): OperatorDisplay => {
-  const unresolved = unresolvedOperatorFields()
-  const configured = unresolved.length === 0 && OPERATOR_DETAILS_CONFIRMED
+  const unresolved = unresolvedOperatorFields(identity)
+  const configured = unresolved.length === 0 && confirmed
 
   if (!configured && production) {
     // Throws with the list of missing fields. Deliberately not caught
     // anywhere: a 500 on the footer is the loudest available signal, and the
     // alternative is a live site with invented or missing statutory details.
-    assertOperatorConfigured()
+    assertOperatorConfigured(identity, confirmed)
   }
 
   return {
     configured,
     unresolved,
-    operator: OPERATOR,
-    addressLine: formatOperatorAddress(),
+    operator: identity,
+    addressLine: formatOperatorAddress(identity),
   }
 }

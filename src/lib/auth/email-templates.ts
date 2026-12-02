@@ -15,7 +15,7 @@
  *    worse than no notice.
  *
  *  - Operator identity is IMPORTED, never written out. `src/lib/legal/`
- *    `operator.ts` is the single source of truth and is not fully confirmed yet;
+ *    `operator.ts` is the single source of truth, and
  *    `assertOperatorConfigured()` is what stops a guess reaching production.
  *
  *  - No token, code or secret appears in a subject line, and nothing here is

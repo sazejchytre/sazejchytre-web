@@ -471,9 +471,6 @@ entire database when finished. See the [local DB workflow](docs/TESTING.md#runni
 - No Content-Security-Policy yet. Nonce-based CSP is its own step; a partial
   one would either protect nothing or break every later feature.
 - Brand colour tokens are an explicit `TODO` block in `globals.css`.
-- `src/lib/legal/operator.ts` still lacks the register entry and a confirmed
-  VAT status. Nothing public may ship until both are supplied and
-  `OPERATOR_DETAILS_CONFIRMED` is `true`.
 - Responsible-gambling disclaimer wording is pending legal review.
 - **No checkout UI.** The Stripe adapter returns a client secret for the
   Payment Element; the page that confirms it is step 5.
