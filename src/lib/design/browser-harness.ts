@@ -48,9 +48,8 @@ export const SCROLLBAR = 17
 /* The page under test                                                        */
 /* -------------------------------------------------------------------------- */
 
-/** `HomepageV3` with the synthetic fixture, as static HTML. */
-const renderMarkup = (): string => {
-  const script = `
+/** `HomepageV3` with the synthetic fixture. */
+const PREVIEW_SCRIPT = `
     import { renderToStaticMarkup } from 'react-dom/server'
     import { createElement } from 'react'
     import { HomepageV3 } from './src/app/(preview)/nahled/homepage/HomepageV3.tsx'
@@ -60,6 +59,8 @@ const renderMarkup = (): string => {
     )
   `
 
+/** Runs a script that writes static HTML, and returns that HTML. */
+export const renderMarkup = (script: string): string => {
   return execFileSync(
     process.execPath,
     ['--import', 'tsx', '--input-type=module', '--eval', script],
@@ -128,13 +129,18 @@ const fontFaces = (): string => {
  */
 export const previewDocument = async ({
   webFonts = true,
-}: { webFonts?: boolean } = {}): Promise<string> => {
-  const markup = renderMarkup()
-  const styles = [
-    webFonts ? fontFaces() : '',
-    await compileStyles(markup),
-    read('src/app/(preview)/nahled/homepage/homepage.css'),
-  ]
+}: { webFonts?: boolean } = {}): Promise<string> =>
+  pageDocument(renderMarkup(PREVIEW_SCRIPT), {
+    webFonts,
+    css: read('src/app/(preview)/nahled/homepage/homepage.css'),
+  })
+
+/** Any markup as one document, with `globals.css` and then `css`. */
+export const pageDocument = async (
+  markup: string,
+  { webFonts = true, css = '' }: { webFonts?: boolean; css?: string } = {},
+): Promise<string> => {
+  const styles = [webFonts ? fontFaces() : '', await compileStyles(markup), css]
 
   return [
     '<!doctype html><html lang="cs" data-theme="dark"><head><meta charset="utf-8">',
