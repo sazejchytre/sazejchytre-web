@@ -336,6 +336,9 @@ Consequences:
   reviewer. They share the loader and settlement modules, so they stay
   strictly sequential: SC-024 starts after SC-023 is merged.
 - SC-025 keeps its D-014 assignment (Codex implements, Claude Code reviews).
+  **Superseded by the owner on 2026-12-02:** Claude Code implements SC-025
+  and Codex reviews it (D-026, security-critical); the owner merges after
+  APPROVE and green CI.
 - Claude Code now carries SC-017 follow-up, SC-023, then SC-018, SC-026 and
   SC-024 in sequence. This is a launch-date risk and is tracked in
   `docs/STATUS.md`.

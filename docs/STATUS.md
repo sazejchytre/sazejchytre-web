@@ -180,7 +180,7 @@ Stripe's approval is owner-reported, with the original pending verification.
 - **Administration:** PR #33, then SC-026.
 - **Record:** PR #35 (D-025), SC-024, then SC-027 stage 1.
 - **Deployment:** SC-009 and SC-011, starting now.
-- **Payments:** SC-008 now and SC-025 when Codex returns (2026-12-04), then SC-014, then SC-010.
+- **Payments:** SC-008 and SC-025 now (Claude Code implements SC-025; Codex reviews it under D-026), then SC-014, then SC-010.
 
 **Deferred until after paid launch** (cosmetic or low risk, not a gate):
 

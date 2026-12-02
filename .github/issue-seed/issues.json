@@ -203,7 +203,7 @@
     "id": "SC-025",
     "title": "Billing and accounting integrity, plus the D-006 reservation and allocation schema and backend contract",
     "prio": "P1",
-    "agent": "Codex",
+    "agent": "Claude Code",
     "phase": "B",
     "deps": []
   },

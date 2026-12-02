@@ -45,7 +45,7 @@ service; the split is in "Order of work".
 | SC-022 | Fixture and test-data isolation (PR #32 merged; open until SC-024's exclusion criterion) | P1 | A | Codex | SC-003 |
 | SC-023 | Complete the published-record invariants | P1 | A | Claude Code (review: Codex, D-017) | SC-022 |
 | SC-024 | One public projection for analyses | P1 | A | Claude Code (review: Codex) | SC-022, SC-023 |
-| SC-025 | Billing and accounting integrity, plus the D-006 reservation and allocation schema and backend contract | P1 | B | Codex | D-006 |
+| SC-025 | Billing and accounting integrity, plus the D-006 reservation and allocation schema and backend contract | P1 | B | Claude Code (review: Codex, D-026) | D-006 |
 | SC-027 | Recovery reconciliation of accounts and billing (D-025; stage 1 A1, stage 2 A2, stage 3 B) | P1 | A | Claude Code (review: Codex) | SC-023, SC-019, SC-026, SC-016 |
 | SC-028 | Dependency hotfix: cross-spawn 7.1.2 and ws 8.23.1 (PR #42, merged as `2d6ebaf`; done under D-026) | P0 | A | Claude Code | SC-003 |
 | SC-029 | Dependency maintenance: cross-spawn and ws protection, fast-uri, minimatch, Next.js bundled copies | P2 | A | Claude Code | SC-028, SC-005, SC-026 (lockfile) |
