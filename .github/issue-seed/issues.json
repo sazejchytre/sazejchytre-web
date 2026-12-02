@@ -225,7 +225,7 @@
   },
   {
     "id": "SC-029",
-    "title": "Dependency maintenance: cross-spawn protection, fast-uri, minimatch, Next.js bundled dependency",
+    "title": "Dependency maintenance: cross-spawn and ws protection, fast-uri, minimatch, Next.js bundled copies",
     "prio": "P2",
     "agent": "Claude Code",
     "phase": "A",

@@ -320,6 +320,10 @@ Non-blocking notes carried forward, none of them blocked the merge:
 
 ## D-017 · 2026-11-28 · Accepted (owner)
 
+> Updated by D-026 (2026-12-02): the rule that the author never approves
+> stands; the approval is a recorded independent verdict, not a GitHub
+> approving review.
+
 **SC-023 moves from Codex to Claude Code, and its independent reviewer
 changes from Claude Code to Codex.** Codex is taking the independent review of
 SC-019 (PR #33). For SC-023 this replaces the role inversion that D-014
@@ -639,6 +643,9 @@ that widening with this decision. The file ownership it needs is listed in
 D-019, point 7, and nowhere else.
 
 ## D-023 · 2026-11-30 · Accepted (owner)
+
+> Updated by D-026 (2026-12-02): no longer temporary. Points 1, 2, 5 and 6
+> apply permanently; points 3, 4 and 7 are replaced by D-026.
 
 **A temporary reviewer while Codex is unavailable.** Codex has exhausted its
 usage limit until 2026-12-04 19:53. D-017's rule, that the author of a change
@@ -1115,3 +1122,53 @@ Non-valid records stay **publicly auditable**. Their history entry shows:
 - **Outside SC-023:**
   - the billing reconciliation after a restore is a separate task;
   - the Neon configuration and the deployment step are the owner's.
+
+## D-026 · 2026-12-02 · Accepted (owner)
+
+**Solo-maintainer workflow.** The project has a single technical maintainer
+and no other developers are expected. A GitHub approving review can therefore
+not express independence, because there is no second person to give it.
+This decision replaces the technical approval requirement with a recorded
+independent verdict. It updates D-017 and D-023 as stated below; everything
+else in them stands.
+
+1. **The author of a change never approves it** (D-017, unchanged). No agent
+   instance and no account records its own work as independently reviewed.
+2. **Merge condition.** A new push to a PR voids any verdict given for an
+   earlier head. A PR merges only when all of the following hold for its
+   exact head commit:
+   - the required CI check passes on a branch that is up to date with its
+     base;
+   - an independent review verdict of **APPROVE** is recorded for that head
+     (a PR comment or the private review record, naming the reviewer class
+     and the head SHA);
+   - every review conversation is resolved;
+   - the owner merges.
+3. **Who reviews.**
+   - **Security-critical changes** need a strict independent review by Codex
+     or a qualified human reviewer named by the owner. A review by another
+     Claude instance is preparatory only and never authorizes the merge
+     (D-023 point 6, now permanent). Security-critical means any
+     change to: authentication and sessions (customer and administration),
+     access control, payments, billing and invoicing, database invariants,
+     migrations and triggers of the published record, recovery, and
+     production deployment and infrastructure, including production storage
+     credentials. Today this covers SC-009, SC-017, SC-018, SC-019, SC-021,
+     SC-023, SC-025, SC-026, SC-027 and SC-030.
+   - **All other changes** may be reviewed by a fresh Claude instance that
+     took no part in the change, under D-023 points 1, 2 and 5, with full
+     runtime evidence. That verdict stands as the independent review.
+4. **D-023 is no longer temporary** (its point 7 is replaced). Its points 1,
+   2, 5 and 6 apply permanently; point 3 is replaced by point 3 above;
+   point 4 by the second bullet of point 3 above.
+5. **Repository settings.** The `rebuild/v2` ruleset requires a pull request,
+   the CI check on an up-to-date branch, linear history, resolved
+   conversations, and forbids force pushes and deletion, with an empty bypass
+   list. It requires **no approving review**, because the process above
+   carries that requirement. The protection of `main` is unchanged.
+6. **Applied first to SC-028.** The owner accepts the substitute technical
+   review APPROVE of PR #42 at `ba5a700` as its independent review. SC-028 is
+   a narrow lockfile hotfix and not security-critical under point 3.
+
+Cost accepted with this decision: GitHub no longer blocks a merge without a
+review, so the merge condition depends on the maintainer following point 2.
