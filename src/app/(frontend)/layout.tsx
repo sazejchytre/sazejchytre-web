@@ -3,16 +3,19 @@ import { NextIntlClientProvider } from 'next-intl'
 import { getLocale, getMessages, getTranslations } from 'next-intl/server'
 import type { ReactNode } from 'react'
 
-import { Footer } from '@/components/layout/Footer'
-import { Header } from '@/components/layout/Header'
+import { PublicFooter } from '@/components/layout/PublicFooter'
+import { PublicHeader } from '@/components/layout/PublicHeader'
 import { pickClientMessages } from '@/i18n/client-messages'
 import type { Messages } from '@/i18n/messages/cs'
 import { loadSiteSettings } from '@/lib/content/loaders'
 import { fontVariables } from '@/lib/design/fonts'
+import { DEFAULT_THEME, THEME_SCRIPT } from '@/lib/design/theme'
 import { HTML_LANG, resolveLocale } from '@/i18n/config'
 import { SITE_NAME, indexingAllowed, metadataBaseUrl } from '@/lib/seo/metadata'
 
 import './globals.css'
+// The approved V3 classes (D-005), used by the header, footer and homepage.
+import '../(preview)/nahled/homepage/homepage.css'
 
 /**
  * The public shell.
@@ -92,8 +95,6 @@ export async function generateMetadata(): Promise<Metadata> {
     robots: indexingAllowed()
       ? { index: true, follow: true }
       : { index: false, follow: false, noarchive: true },
-    // Follows the system; `globals.css` re-themes by swapping token values
-    // rather than through Tailwind's `dark:` variant.
     other: {},
   }
 }
@@ -143,7 +144,18 @@ export default async function FrontendLayout({
   const t = await getTranslations('common')
 
   return (
-    <html lang={HTML_LANG[locale]} className={fontVariables}>
+    // The server renders the dark default and the head script replaces it with
+    // a stored choice before first paint (D-005, `theme.ts`). The suppressed
+    // warning covers that one attribute.
+    <html
+      lang={HTML_LANG[locale]}
+      data-theme={DEFAULT_THEME}
+      className={fontVariables}
+      suppressHydrationWarning
+    >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body className="flex min-h-screen flex-col bg-surface-page text-ink">
         {/*
           The skip link. First focusable element on the page, invisible until
@@ -162,7 +174,7 @@ export default async function FrontendLayout({
         </a>
 
         <NextIntlClientProvider locale={locale} messages={messages}>
-          <Header />
+          <PublicHeader ageLong={t('ageMarkerLong')} />
 
           {/*
             `id` matches the skip link. `tabIndex={-1}` so that following the
@@ -174,7 +186,15 @@ export default async function FrontendLayout({
             {children}
           </main>
 
-          <Footer settings={settings} />
+          <PublicFooter
+            settings={settings}
+            labels={{
+              operator: t('footer.operatorHeading'),
+              ico: t('footer.ico'),
+              vatNote: t('footer.vatNote'),
+              warning: t('footer.operatorPlaceholderWarning'),
+            }}
+          />
         </NextIntlClientProvider>
       </body>
     </html>
