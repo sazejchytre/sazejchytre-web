@@ -94,11 +94,105 @@ contents of the mobile navigation panel, the destinations of every link, and
 the tablet band's exact arrangement, which is derived rather than designed and
 is reviewed from screenshots at 768, 1024 and 1279 px.
 
-## D-006 · 2026-11-27 · Needs owner
+## D-006 · 2026-12-01 · Accepted (owner)
 
-Plan features. Seeded plans list PUSH_NOTIFICATIONS, ARCHIVE_EXPORT,
-API_ACCESS, EARLY_ACCESS which do not exist. Recommendation: sell only what
-exists at Phase B launch (likely one or two plans), add the rest later.
+**One subscription, two monthly prices.** Confirmed by the client and the
+owner on 2026-12-01. It replaces the entry of 2026-11-27 and the seeded Start,
+Pro and Insider plans with their yearly prices, which are obsolete.
+
+1. **Product.**
+   - One subscription product with one entitlement level.
+   - **Standard price: 399 CZK a month. Founding-member price: 299 CZK a
+     month**, for at most **100 founding members**. Both give identical
+     access.
+   - Monthly recurring billing.
+   - Cancellation at any time, with access until the paid billing period ends.
+   - **An existing subscriber keeps the original price while the subscription
+     stays uninterrupted.**
+2. **Not in the MVP:** annual subscriptions, free trials, further tiers,
+   coupons and gift subscriptions.
+3. **Stripe.** One product with two recurring monthly prices in CZK. A price
+   object is never edited. A later change of the standard price is a new price,
+   and existing subscriptions keep theirs.
+4. **Entitlement.** The single level unlocks exactly what the paid zone (SC-008)
+   renders. A feature key without an implementation is never granted or
+   advertised. That was the reason for the original D-006, and it still holds.
+5. **Binding requirements for the billing implementation:**
+   - **Price selection on the server.** The customer asks to subscribe. The
+     server decides which price applies from the eligibility rules and creates
+     the checkout itself. A price id, an amount or a product id sent by the
+     client is never used. The allowed price ids come from server-side
+     configuration only.
+   - **Eligibility.** Only a new customer buying a first subscription
+     qualifies: a customer account that has never had a subscription of any
+     kind, in any state. The server checks this before reserving.
+   - **The limit of 100 cannot be exceeded,** concurrent checkouts included:
+     - a place is reserved atomically, under a database constraint or lock,
+       before a checkout session is created;
+     - **an allocation that was paid for is consumed permanently.** It is
+       never released, not after a cancellation, not after a failed payment
+       and not after the subscription ends;
+     - **an abandoned or expired unpaid reservation is released safely.** The
+       reservation outlives its checkout session, and it is released only once
+       the provider has reported the session as expired or failed, or once its
+       own expiry has passed beyond the session's. A release is idempotent;
+     - provider events are checked against the allocation. A founding-price
+       payment without a valid reservation, or one arriving after its release,
+       is reported to the owner and never counted silently beyond the limit.
+   - **The agreed price is retained.**
+     - A subscription keeps its price for its whole life and is never migrated.
+     - Subscription management, the provider's customer portal included, cannot
+       switch between the two prices.
+     - A new subscription after the old one has ended is not a first
+       subscription, so it is at the standard price.
+   - **Cancellation.** It takes effect at the end of the period and can be
+     revoked until then. Access lasts to the end of the period. An immediate
+     termination, by refund or by the operator, has its own documented effect
+     on access and invoicing.
+   - **Failed payments, retries and recovery. Zero-day grace period.** Access
+     ends exactly when the paid period ends. Each state has documented
+     behaviour:
+     - while a payment is past due, the provider may keep retrying, and **no
+       unpaid access is granted**;
+     - a payment recovered within the retries restores access from that
+       moment, the subscription stays uninterrupted and its price is retained;
+     - once the retries are exhausted the subscription ends, the retained price
+       lapses, and the founding allocation stays consumed.
+   - **Entitlement and invoicing follow the actual paid subscription.**
+     - Access is derived from our own database, from confirmed payment events.
+     - Each paid period produces exactly one accounting document with the amount
+       actually paid, 299 or 399 CZK, under the operator's VAT status.
+     - Replays and recovery never duplicate a document (SC-025, SC-027).
+   - **Recovery.** After a restore, the consumed allocations and the open
+     reservations are reconciled against the provider (SC-027 stage 3). New
+     founding-member checkouts stay closed until that is done.
+   - **Presentation.** The founding offer is stated factually. No countdown and
+     no "places left" urgency (DESIGN rule 74). The price shown is the price
+     charged.
+6. **Stripe approval: owner-reported.** The owner reports that Stripe support
+   has approved the business model (2026-12-01). It is recorded as an
+   owner-reported approval. Before live payments, the original written
+   confirmation and any conditions it carries must be verified and kept in
+   private documentation. Test-mode work does not wait for that.
+7. **Decided by the owner on 2026-12-01:**
+   - the limit of 100 founding members;
+   - eligibility for first subscriptions only;
+   - permanently consumed allocations and safely released unpaid reservations;
+   - the zero-day grace period.
+8. **Ownership, without a cycle:**
+   - **SC-025** owns the reservation and allocation schema and the billing
+     backend contract: eligibility, price selection, reservation, checkout
+     creation with the server-chosen price, and consumption and release from
+     provider events. It is verified with database tests and the fake provider
+     adapter.
+   - **SC-014** owns the checkout and account UI, and uses that contract only.
+   - **SC-010** verifies both end to end in the provider's test mode.
+
+   The order is SC-025, then SC-014, then SC-010. SC-025 no longer waits for
+   SC-010.
+
+9. **Still open, for legal review:** the presentation of the founding price
+   and the withdrawal-right consent for digital content.
 
 ## D-007 · 2026-11-27 · Proposed
 
@@ -109,7 +203,7 @@ container logs with rotation). Paid error tracking only if needed.
 
 Launch in two phases: Phase A public site without payments on 2026-11-30 if
 its checklist passes, and with the real track record (D-012); Phase B paid
-service after Stripe written approval and SC-008/SC-010/SC-014 are done. Reason: checkout, paid zone and cancellation
+service after Stripe written approval and SC-008/SC-010/SC-014 are done. (Stripe approval: owner-reported on 2026-12-01, verification pending, D-006 point 6.) Reason: checkout, paid zone and cancellation
 UI do not exist; Stripe's restricted list names sports forecasting with a
 prize, so acceptance must be confirmed in writing rather than assumed.
 
@@ -226,6 +320,10 @@ Non-blocking notes carried forward, none of them blocked the merge:
 
 ## D-017 · 2026-11-28 · Accepted (owner)
 
+> Updated by D-026 (2026-12-02): the rule that the author never approves
+> stands; the approval is a recorded independent verdict, not a GitHub
+> approving review.
+
 **SC-023 moves from Codex to Claude Code, and its independent reviewer
 changes from Claude Code to Codex.** Codex is taking the independent review of
 SC-019 (PR #33). For SC-023 this replaces the role inversion that D-014
@@ -238,6 +336,9 @@ Consequences:
   reviewer. They share the loader and settlement modules, so they stay
   strictly sequential: SC-024 starts after SC-023 is merged.
 - SC-025 keeps its D-014 assignment (Codex implements, Claude Code reviews).
+  **Superseded by the owner on 2026-12-02:** Claude Code implements SC-025
+  and Codex reviews it (D-026, security-critical); the owner merges after
+  APPROVE and green CI.
 - Claude Code now carries SC-017 follow-up, SC-023, then SC-018, SC-026 and
   SC-024 in sequence. This is a launch-date risk and is tracked in
   `docs/STATUS.md`.
@@ -545,6 +646,9 @@ that widening with this decision. The file ownership it needs is listed in
 D-019, point 7, and nowhere else.
 
 ## D-023 · 2026-11-30 · Accepted (owner)
+
+> Updated by D-026 (2026-12-02): no longer temporary. Points 1, 2, 5 and 6
+> apply permanently; points 3, 4 and 7 are replaced by D-026.
 
 **A temporary reviewer while Codex is unavailable.** Codex has exhausted its
 usage limit until 2026-12-04 19:53. D-017's rule, that the author of a change
@@ -1021,3 +1125,53 @@ Non-valid records stay **publicly auditable**. Their history entry shows:
 - **Outside SC-023:**
   - the billing reconciliation after a restore is a separate task;
   - the Neon configuration and the deployment step are the owner's.
+
+## D-026 · 2026-12-02 · Accepted (owner)
+
+**Solo-maintainer workflow.** The project has a single technical maintainer
+and no other developers are expected. A GitHub approving review can therefore
+not express independence, because there is no second person to give it.
+This decision replaces the technical approval requirement with a recorded
+independent verdict. It updates D-017 and D-023 as stated below; everything
+else in them stands.
+
+1. **The author of a change never approves it** (D-017, unchanged). No agent
+   instance and no account records its own work as independently reviewed.
+2. **Merge condition.** A new push to a PR voids any verdict given for an
+   earlier head. A PR merges only when all of the following hold for its
+   exact head commit:
+   - the required CI check passes on a branch that is up to date with its
+     base;
+   - an independent review verdict of **APPROVE** is recorded for that head
+     (a PR comment or the private review record, naming the reviewer class
+     and the head SHA);
+   - every review conversation is resolved;
+   - the owner merges.
+3. **Who reviews.**
+   - **Security-critical changes** need a strict independent review by Codex
+     or a qualified human reviewer named by the owner. A review by another
+     Claude instance is preparatory only and never authorizes the merge
+     (D-023 point 6, now permanent). Security-critical means any
+     change to: authentication and sessions (customer and administration),
+     access control, payments, billing and invoicing, database invariants,
+     migrations and triggers of the published record, recovery, and
+     production deployment and infrastructure, including production storage
+     credentials. Today this covers SC-009, SC-017, SC-018, SC-019, SC-021,
+     SC-023, SC-025, SC-026, SC-027 and SC-030.
+   - **All other changes** may be reviewed by a fresh Claude instance that
+     took no part in the change, under D-023 points 1, 2 and 5, with full
+     runtime evidence. That verdict stands as the independent review.
+4. **D-023 is no longer temporary** (its point 7 is replaced). Its points 1,
+   2, 5 and 6 apply permanently; point 3 is replaced by point 3 above;
+   point 4 by the second bullet of point 3 above.
+5. **Repository settings.** The `rebuild/v2` ruleset requires a pull request,
+   the CI check on an up-to-date branch, linear history, resolved
+   conversations, and forbids force pushes and deletion, with an empty bypass
+   list. It requires **no approving review**, because the process above
+   carries that requirement. The protection of `main` is unchanged.
+6. **Applied first to SC-028.** The owner accepts the substitute technical
+   review APPROVE of PR #42 at `ba5a700` as its independent review. SC-028 is
+   a narrow lockfile hotfix and not security-critical under point 3.
+
+Cost accepted with this decision: GitHub no longer blocks a merge without a
+review, so the merge condition depends on the maintainer following point 2.

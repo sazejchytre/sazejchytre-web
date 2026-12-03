@@ -34,19 +34,32 @@ Market: Czech Republic. Language: Czech.
 - **FULL**: viewer with a matching entitlement sees selection, odds, minimum
   odds, stake, rationale, sources. **Not rendered anywhere yet (SC-008).**
 
-## Plans (seeded in `src/seed/billing.ts`)
+## Subscription (D-006, decided 2026-12-01)
 
-| Plan    | Monthly  | Yearly    | Features in seed                                      |
-| ------- | -------- | --------- | ----------------------------------------------------- |
-| Start   | 349 Kč   | 3 490 Kč  | TIPS_REALTIME, VALUE_RATING                           |
-| Pro     | 799 Kč   | 7 990 Kč  | + TIPS_ALL_SPORTS, FULL_RATIONALE, PUSH_NOTIFICATIONS |
-| Insider | 1 890 Kč | 18 900 Kč | + ARCHIVE_EXPORT, API_ACCESS, EARLY_ACCESS            |
+One subscription, one entitlement level, two monthly prices.
 
-**Open decision (D-006):** PUSH_NOTIFICATIONS, ARCHIVE_EXPORT, API_ACCESS and
-EARLY_ACCESS have no implementation. Selling them would be a misleading claim.
-Before payments go live either remove them from plans and copy, or build them.
-Recommendation: launch with one or two plans whose every listed feature
-exists.
+| Price           | Amount         | Access    |
+| --------------- | -------------- | --------- |
+| Standard        | 399 Kč a month | full paid |
+| Founding member | 299 Kč a month | identical |
+
+- Recurring monthly billing.
+- Cancel at any time; access until the end of the paid period.
+- A subscriber keeps the original price while the subscription stays
+  uninterrupted.
+- **Not in the MVP:** annual billing, trials, further tiers, coupons and gift
+  subscriptions.
+- **Stripe:** one product with two recurring monthly prices.
+- **Founding members:** at most 100, and only a new customer's first
+  subscription. A paid allocation is never released, while an abandoned
+  unpaid checkout releases its reservation.
+- **Zero-day grace period:** no unpaid access while payments are retried.
+- **Obsolete:** the seeded plans Start, Pro and Insider and their yearly prices
+  in `src/seed/billing.ts`. They are replaced in SC-014 and are never sold.
+
+Only features the paid zone actually renders are part of the entitlement. The
+unimplemented keys (push notifications, archive export, API access, early
+access) are never granted or advertised.
 
 ## MVP scope
 
@@ -59,7 +72,7 @@ button, legal pages, contact, newsletter, admin for publishing analyses,
 monitoring, backups, VPS deployment. Registration only if transactional email
 (Resend domain) is verified end to end.
 
-**Phase B, paid service (date set after Stripe written approval):**
+**Phase B, paid service** (Stripe approval owner-reported on 2026-12-01, original pending verification, D-006):
 paid zone (SC-008), checkout, cancellation and payment-method UI (SC-014),
 live verification of Stripe webhooks and Fakturoid invoicing (SC-010),
 security and readiness review (SC-004, SC-012).

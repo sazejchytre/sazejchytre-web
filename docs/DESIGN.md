@@ -219,7 +219,7 @@ patterns widely called out as generic AI design in designer communities,
 66. Czech, plain, second person plural or neutral; consistent "vy"/"tvé" choice across the site (decide once). [P]
 67. Describe the work, not the outcome: "rozbor, kurz, velikost sázky", never "vyděláte". [P]
 68. Banned words in marketing copy: zaručený, jistý, garantovaný, bezrizikový, zbohatněte, exkluzivní tip. [P]
-69. Buttons say what happens ("Zobrazit historii", "Předplatit Pro za 799 Kč měsíčně"). [NNg]
+69. Buttons say what happens ("Zobrazit historii", "Předplatit za 399 Kč měsíčně"). [NNg]
 70. Sentence case in headings and buttons; no ALL CAPS buttons (current copy uses them, change in SC-005). [NNg] [P]
 71. Numbers in copy are live from the database or absent. [P]
 72. Every error message says what went wrong and what to do next, without blame. [NNg]
