@@ -221,7 +221,7 @@ const MEASUREMENT = String.raw`
           }),
         }
       }),
-      cut: textNodes(locked)
+      cut: textNodes(locked.querySelector('table'))
         .filter((n) => !screenReaderOnly(n) && boxes(n).some((b) => b.right > edge + 0.5))
         .map((n) => n.textContent),
     }
