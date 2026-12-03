@@ -56,7 +56,8 @@ const TONES = {
 /**
  * One figure. Smaller than `Figure` in the design system: at that size
  * "+29,96 %" ran into the next figure on a 1440 px screen. All eight keep one
- * size, so a loss count is as large as the ROI.
+ * size, set by the column width, so a loss count is as large as the ROI. A value
+ * longer than any real record wraps and is never cut off.
  */
 const Figure = ({
   label,
@@ -69,11 +70,11 @@ const Figure = ({
   tone?: keyof typeof TONES
   foot?: string
 }) => (
-  <div className="flex min-w-0 flex-col gap-1">
+  <div className="@container flex min-w-0 flex-col gap-1">
     <dt className="font-mono text-label text-ink-muted">{label}</dt>
     <dd className="flex flex-col gap-1">
       <span
-        className={`font-display text-display-lg whitespace-nowrap ${TONES[tone]}`}
+        className={`font-display text-display-lg [font-size:min(var(--text-display-lg),14.5cqi)]! [overflow-wrap:anywhere] ${TONES[tone]}`}
       >
         {value}
       </span>

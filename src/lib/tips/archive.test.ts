@@ -97,6 +97,14 @@ describe('buildArchiveRows', () => {
     assert.equal(filtered[0]?.cumulativeHundredths, 100)
   })
 
+  it('refuses a settled tip without a selection instead of leaving it out', () => {
+    assert.throws(() =>
+      buildArchiveRows([
+        { ...tip(1, '2026-03-01T10:00:00.000Z', 'WON'), selections: [] },
+      ]),
+    )
+  })
+
   it('keeps a void tip in the table with zero profit', () => {
     const rows = buildArchiveRows([tip(1, '2026-03-01T10:00:00.000Z', 'VOID')])
 
