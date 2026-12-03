@@ -2,6 +2,8 @@ import { withPayload } from '@payloadcms/next/withPayload'
 import createNextIntlPlugin from 'next-intl/plugin'
 import type { NextConfig } from 'next'
 
+import { cspHeaderBlocks } from './src/lib/security/csp'
+
 /**
  * next-intl, pointed at the request config.
  *
@@ -13,11 +15,8 @@ const withNextIntl = createNextIntlPlugin('./src/i18n/request.ts')
 /**
  * Baseline security headers.
  *
- * NOTE: Content-Security-Policy is deliberately ABSENT. A nonce-based CSP is
- * its own step — it needs the proxy to mint a per-request nonce and every
- * inline script/style to be threaded through it. Adding a half-working CSP now
- * would either be so loose it protects nothing, or so tight it breaks the
- * Payload admin panel and every feature added after it.
+ * The Content-Security-Policy differs by path and has its own blocks:
+ * `src/lib/security/csp.ts` says what it does and what it does not.
  */
 const securityHeaders = [
   {
@@ -100,6 +99,9 @@ const nextConfig: NextConfig = {
         source: '/:path*',
         headers: securityHeaders,
       },
+      ...cspHeaderBlocks({
+        development: process.env.NODE_ENV === 'development',
+      }),
     ]
   },
 }
