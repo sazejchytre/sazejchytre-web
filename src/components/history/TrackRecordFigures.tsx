@@ -24,6 +24,7 @@
  * get a bigger number, and would be right to distrust the ROI rather than the
  * label. So the label says so and the methodology note explains it.
  */
+import { Figure } from '@/components/ui/Card'
 import {
   formatCount,
   formatOdds,
@@ -45,45 +46,6 @@ export type TrackRecordFiguresLabels = {
   averageOdds: string
   units: string
 }
-
-const TONES = {
-  default: 'text-ink',
-  win: 'text-result-win',
-  loss: 'text-result-loss',
-  void: 'text-result-void',
-} as const
-
-/**
- * One figure. Smaller than `Figure` in the design system: at that size
- * "+29,96 %" ran into the next figure on a 1440 px screen. All eight keep one
- * size, set by the column width, so a loss count is as large as the ROI. A value
- * longer than any real record wraps and is never cut off.
- */
-const Figure = ({
-  label,
-  value,
-  tone = 'default',
-  foot,
-}: {
-  label: string
-  value: string
-  tone?: keyof typeof TONES
-  foot?: string
-}) => (
-  <div className="@container flex min-w-0 flex-col gap-1">
-    <dt className="font-mono text-label text-ink-muted">{label}</dt>
-    <dd className="flex flex-col gap-1">
-      <span
-        className={`font-display text-display-lg [font-size:min(var(--text-display-lg),14.5cqi)]! [overflow-wrap:anywhere] ${TONES[tone]}`}
-      >
-        {value}
-      </span>
-      {foot ? (
-        <span className="text-body-sm text-ink-muted">{foot}</span>
-      ) : null}
-    </dd>
-  </div>
-)
 
 /** Em dash, for a figure that genuinely has no value. */
 const NO_VALUE = '—'
@@ -115,7 +77,7 @@ export const TrackRecordFigures = ({
   return (
     // A description list: each figure is a label and a value, which is what
     // `dl` is for and what makes the pairing available to a screen reader.
-    <dl className="grid grid-cols-1 gap-6 min-[26rem]:grid-cols-2 lg:grid-cols-4">
+    <dl className="grid grid-cols-2 gap-6 sm:grid-cols-3 lg:grid-cols-4">
       <Figure label={labels.roi} value={roi ?? NO_VALUE} tone={roiTone} />
 
       <Figure
