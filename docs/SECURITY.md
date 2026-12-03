@@ -48,22 +48,6 @@ What matters most, in order:
 | Paid-content leak paths not yet tested end to end (HTML, RSC payload, `generateMetadata`, OG, sitemap, `llms.txt`, caches) because FULL is not rendered yet. Must be tested in the same PR that adds FULL | Phase B | SC-008 + SC-011 |
 | Admin surface hardening review                                                                                                                                                                            | Phase B | SC-012          |
 
-## Disclosure
-
-This repository is public. Until a vulnerability is fixed and deployed:
-
-- Its specifics (affected files, mechanism, exploit steps, proof of concept)
-  are never written in issues, PR titles or descriptions, commit messages,
-  code comments or docs. Public text uses neutral wording such as "harden
-  client identity handling".
-- Details live in the product owner's private tracker (a private repository
-  or GitHub private security advisories). Agents hand findings to the owner
-  directly, not through the public repo.
-- After the fix is deployed, the owner decides what, if anything, is
-  published.
-- Removing text does not remove it from git history, issue edit history,
-  PR diffs or CI logs. Treat anything once pushed as public.
-
 ## External e-mail is off
 
 Nothing is sent to an e-mail provider until a reviewed change turns it on.
@@ -84,6 +68,22 @@ registration, reset, contact and newsletter, and run the delivery cron. The
 log must show no connection to `api.resend.com` or `api2.ecomailapp.cz`.
 First show that the log records an attempt, for example with `curl`. A
 firewall rule on the server is a possible second layer, decided by the owner.
+
+## Disclosure
+
+This repository is public. Until a vulnerability is fixed and deployed:
+
+- Its specifics (affected files, mechanism, exploit steps, proof of concept)
+  are never written in issues, PR titles or descriptions, commit messages,
+  code comments or docs. Public text uses neutral wording such as "harden
+  client identity handling".
+- Details live in the product owner's private tracker (a private repository
+  or GitHub private security advisories). Agents hand findings to the owner
+  directly, not through the public repo.
+- After the fix is deployed, the owner decides what, if anything, is
+  published.
+- Removing text does not remove it from git history, issue edit history,
+  PR diffs or CI logs. Treat anything once pushed as public.
 
 ## Rules for agents
 
