@@ -238,6 +238,42 @@
   overflow-wrap: break-word;
 }
 
+/* A statistic: `text-data-xl`, made smaller only where the widest figure of
+   its list would not fit one column. `--figure-em` is set on that list, see
+   "Figures" below. */
+@utility text-figure {
+  font-size: min(var(--text-data-xl), calc(100cqi / var(--figure-em, 6.6)));
+  font-weight: var(--text-data-xl--font-weight);
+  line-height: 1;
+  letter-spacing: var(--text-data-xl--letter-spacing);
+  overflow-wrap: anywhere;
+}
+
+/* Figures: the list takes the width of its widest figure, in the steps of
+   `figure-fit.ts`, so all of them share one size. Ascending, so the widest
+   match wins. */
+@layer components {
+  :has(> [data-figure-em]) {
+    --figure-em: 3.5;
+  }
+
+  :has(> [data-figure-em='4.5']) {
+    --figure-em: 4.5;
+  }
+
+  :has(> [data-figure-em='5.1']) {
+    --figure-em: 5.1;
+  }
+
+  :has(> [data-figure-em='5.8']) {
+    --figure-em: 5.8;
+  }
+
+  :has(> [data-figure-em='6.6']) {
+    --figure-em: 6.6;
+  }
+}
+
 @media (min-width: 80rem) {
   :root {
     --text-display-xl: 5rem;
@@ -280,6 +316,7 @@
   /* Figures that are compared line up. */
   .text-data-xl,
   .text-price,
+  .text-figure,
   .text-data,
   .text-data-sm {
     font-variant-numeric: tabular-nums;
@@ -519,6 +556,13 @@
       font-size: var(--text-label);
       line-height: var(--text-label--line-height);
       font-weight: var(--text-label--font-weight);
+    }
+
+    /* A badge does not shrink. It goes below its label when they do not fit
+       side by side, instead of past the edge of the card. */
+    .data-table td:has(> .rounded-badge) {
+      flex-wrap: wrap;
+      row-gap: 0.25rem;
     }
 
     /* A cell with nothing in it would show a lonely label. */
