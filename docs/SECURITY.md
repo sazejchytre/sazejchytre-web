@@ -64,6 +64,27 @@ This repository is public. Until a vulnerability is fixed and deployed:
 - Removing text does not remove it from git history, issue edit history,
   PR diffs or CI logs. Treat anything once pushed as public.
 
+## External e-mail is off
+
+Nothing is sent to an e-mail provider until a reviewed change turns it on.
+
+- The switch is a constant in `src/lib/email/availability.ts`. No environment
+  variable, key or launch mode opens it.
+- `sendEmail` (Resend) and `subscribeToEcomail` (Ecomail) ask it first,
+  before they read a key or build a request.
+- Auth: registration, password reset and verification answer as before, the
+  same for known and unknown addresses. The message does not arrive.
+- Contact form: the message would be stored with `notifyError`, never as
+  notified. Documents: the sweep issues them and stores the PDF, and leaves
+  the delivery state alone.
+- `source-guard.test.ts` fails if code reaches a provider another way.
+
+To verify on staging: block and log outgoing connections, then use
+registration, reset, contact and newsletter, and run the delivery cron. The
+log must show no connection to `api.resend.com` or `api2.ecomailapp.cz`.
+First show that the log records an attempt, for example with `curl`. A
+firewall rule on the server is a possible second layer, decided by the owner.
+
 ## Rules for agents
 
 - Never log secrets, tokens, full card data, passwords, session ids or full

@@ -32,6 +32,7 @@
  * extra dependency, and no surprise retry behaviour inside someone else's
  * client.
  */
+import { isExternalEmailEnabled } from '../email/availability.ts'
 import { env, isProduction } from '../env.ts'
 import type { RenderedEmail } from './email-templates.ts'
 import { authLog } from './logging.ts'
@@ -46,6 +47,22 @@ export class EmailDeliveryError extends Error {
     super(message, options)
     this.name = 'EmailDeliveryError'
     this.retryable = retryable
+  }
+}
+
+/**
+ * Raised when e-mail is switched off (`lib/email/availability.ts`).
+ *
+ * Deliberately NOT an `EmailDeliveryError`: the auth actions turn that one
+ * into "could not send, try again", which appears only for an existing account
+ * and would tell anybody whether an address has one.
+ */
+export class EmailSendingDisabledError extends Error {
+  readonly code = 'EMAIL_SENDING_DISABLED'
+
+  constructor() {
+    super('E-mail sending is switched off.')
+    this.name = 'EmailSendingDisabledError'
   }
 }
 
@@ -103,6 +120,12 @@ const resendTransport: EmailTransport = async ({
   kind,
   attachments,
 }) => {
+  // Again here, so that the only code that reaches Resend cannot run while
+  // e-mail is off, however it was called.
+  if (!isExternalEmailEnabled('transactional')) {
+    throw new EmailSendingDisabledError()
+  }
+
   let response: Response
 
   try {
@@ -192,12 +215,48 @@ export const setEmailTransport = (next: EmailTransport): (() => void) => {
 }
 
 /**
+ * Can an e-mail be sent at all?
+ *
+ * A replaced transport (tests only) sends nothing outside, so it does not need
+ * the switch.
+ */
+export const isEmailSendingAvailable = (): boolean =>
+  transport !== resendTransport || isExternalEmailEnabled('transactional')
+
+/**
  * Send one email.
  *
+ * Asks the switch FIRST: while e-mail is off, no credential is read, no
+ * request is built and nothing leaves. The log line has the kind only.
+ *
+ * @throws {EmailSendingDisabledError} while e-mail is off.
  * @throws {EmailDeliveryError} on any refusal or transport fault.
  */
-export const sendEmail = async (args: SendArgs): Promise<void> =>
-  transport(args)
+export const sendEmail = async (args: SendArgs): Promise<void> => {
+  if (!isEmailSendingAvailable()) {
+    authLog.warn('email.disabled', { kind: args.kind })
+    throw new EmailSendingDisabledError()
+  }
+
+  await transport(args)
+}
+
+/**
+ * Send an e-mail that only an existing account causes: a password reset, an
+ * address verification.
+ *
+ * While e-mail is off this ends as if it had been sent. The provider answers
+ * a reset or a verification request for an unknown address with success, so a
+ * thrown error would answer "does this address have an account?". Any other
+ * failure still propagates.
+ */
+export const sendAccountEmail = async (args: SendArgs): Promise<void> => {
+  try {
+    await sendEmail(args)
+  } catch (error) {
+    if (!(error instanceof EmailSendingDisabledError)) throw error
+  }
+}
 
 /**
  * Send a security notice: best effort, loudly reported, never blocking.

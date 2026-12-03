@@ -31,20 +31,23 @@
  * public URL and this one emails customers.
  */
 import configPromise from '@payload-config'
-import { getPayload } from 'payload'
+import { getPayload, type Payload } from 'payload'
 
 import {
   authorizeCronRequest,
   cronForbiddenResponse,
 } from '@/lib/cron/authorize'
+import { isEmailSendingAvailable } from '@/lib/auth/email'
 import {
   ensureCreditNoteDocument,
+  ensureDocumentPdf,
   ensureInvoiceDocument,
 } from '@/lib/invoicing/accounting-document'
 import {
   deliverDocument,
   type DocumentCollection,
 } from '@/lib/invoicing/delivery'
+import { sweepWhere } from '@/lib/invoicing/sweep'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -67,6 +70,20 @@ const BATCH = 25
  */
 const MAX_ATTEMPTS = 8
 
+/** The sweep's work for one document while e-mail is off. */
+const storePdfOnly = async (
+  payload: Payload,
+  collection: DocumentCollection,
+  id: number,
+): Promise<{ delivered: false; reason: string }> => {
+  const pdf = await ensureDocumentPdf({ payload, collection, id })
+
+  return {
+    delivered: false,
+    reason: pdf.key ? 'EMAIL_DISABLED' : `PDF_${pdf.reason}`,
+  }
+}
+
 export async function GET(request: Request): Promise<Response> {
   const authorised = authorizeCronRequest(request.headers)
 
@@ -75,6 +92,10 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const payload = await getPayload({ config: configPromise })
+
+  // While e-mail is off the sweep still issues documents and stores their
+  // PDFs. It sends nothing and leaves every delivery state as it is.
+  const emailAvailable = isEmailSendingAvailable()
 
   const results: {
     collection: DocumentCollection
@@ -99,16 +120,7 @@ export async function GET(request: Request): Promise<Response> {
       overrideAccess: true,
       // Oldest first: a customer who has been waiting longest is served first.
       sort: 'issuedAt',
-      where: {
-        and: [
-          { deliveryState: { not_equals: 'SENT' } },
-          { deliveryAttempts: { less_than: MAX_ATTEMPTS } },
-          // Not FAILED: that means the provider refused our data or the
-          // provider account is blocked, and retrying sends the same request
-          // for the same answer. Counted separately below.
-          { accountingState: { not_equals: 'FAILED' } },
-        ],
-      },
+      where: sweepWhere({ maxAttempts: MAX_ATTEMPTS, emailAvailable }),
     })
 
     for (const doc of pending.docs) {
@@ -141,11 +153,9 @@ export async function GET(request: Request): Promise<Response> {
         }
       }
 
-      const outcome = await deliverDocument({
-        payload,
-        collection,
-        id: doc.id,
-      })
+      const outcome = emailAvailable
+        ? await deliverDocument({ payload, collection, id: doc.id })
+        : await storePdfOnly(payload, collection, doc.id)
 
       // Re-read the number when issuing just ran: `doc` predates it.
       const number =
@@ -232,6 +242,7 @@ export async function GET(request: Request): Promise<Response> {
       delivered,
       exhausted,
       unissuable,
+      emailAvailable,
     },
     `Document delivery sweep: ${String(delivered)}/${String(results.length)} delivered.`,
   )
@@ -243,6 +254,7 @@ export async function GET(request: Request): Promise<Response> {
     delivered,
     exhausted,
     unissuable,
+    emailAvailable,
     results,
   })
 }

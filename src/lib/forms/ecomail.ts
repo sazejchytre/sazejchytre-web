@@ -45,6 +45,8 @@
  * form" so the operator can tell these apart from an imported list.
  */
 
+import { isExternalEmailEnabled } from '../email/availability.ts'
+
 export const ECOMAIL_BASE_URL = 'https://api2.ecomailapp.cz'
 
 const REQUEST_TIMEOUT_MS = 8_000
@@ -63,6 +65,8 @@ export type EcomailOutcome =
       readonly reason: 'unavailable'
       readonly detail: string
     }
+  /** The newsletter is switched off. Nothing was asked of Ecomail. */
+  | { readonly ok: false; readonly reason: 'disabled'; readonly detail: string }
 
 export type SubscribeArgs = {
   email: string
@@ -86,18 +90,22 @@ type SubscribeResponse = {
  * the page the form is on, and the caller needs to tell "they refused it"
  * from "we could not ask" in order to decide what to tell the visitor.
  */
-export const subscribeToEcomail = async ({
-  email,
-  listId,
-  apiKey,
-  fetchImpl = fetch,
-}: SubscribeArgs): Promise<EcomailOutcome> => {
+export const subscribeToEcomail = async (
+  args: SubscribeArgs,
+): Promise<EcomailOutcome> => {
+  // FIRST, before the key is read or a request exists. An injected
+  // `fetchImpl` (tests only) reaches nobody, so it does not need the switch.
+  if (args.fetchImpl === undefined && !isExternalEmailEnabled('newsletter')) {
+    return { ok: false, reason: 'disabled', detail: 'SWITCHED_OFF' }
+  }
+
+  const { email, listId, apiKey, fetchImpl: send = fetch } = args
   const url = `${ECOMAIL_BASE_URL}/lists/${encodeURIComponent(listId)}/subscribe`
 
   let response: Response
 
   try {
-    response = await fetchImpl(url, {
+    response = await send(url, {
       method: 'POST',
       headers: {
         // Not `Authorization`. Ecomail's header is `key`.
