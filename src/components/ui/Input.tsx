@@ -2,18 +2,13 @@
  * Text input, textarea, select and checkbox, with their labels and errors.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * ONE BORDER COLOUR, ON EVERY SURFACE
+ * ONE BORDER COLOUR, ON EVERY SURFACE (V3, D-005)
  *
- * `border-strong` reaches 3:1 against all three surfaces — 3.91 / 3.75 / 3.13
- * in light, 5.30 / 4.19 / 3.32 in dark — so a control looks the same wherever
- * it sits and there is nothing for a caller to get wrong.
- *
- * These components briefly took an `on="page" | "raised"` prop, because an
- * earlier `border-strong` was under 3:1 on two of the three surfaces and a
- * control inside a card had to step up to `ink-muted`. The token was fixed
- * instead, and the prop went with it: a conditional border is a decision at
- * every call site, and the one thing worse than a wrong border is a border
- * that is right only when somebody remembers an argument.
+ * The field is `--surface` with a 1px `--input` outline and radius 10, the
+ * artifact's control outline. In the light theme `--input` measures under
+ * 3:1 against `--raised` in both themes (the page and card placements, `--bg`
+ * and `--surface`, reach 3:1 after the approved adjustment in tokens.ts). A field is
+ * never identified by its outline alone: it always has a visible label.
  *
  * ──────────────────────────────────────────────────────────────────────────
  * ERRORS ARE WIRED, NOT JUST COLOURED
@@ -28,14 +23,24 @@ import type { ComponentProps, ReactNode } from 'react'
 import { cn } from './cn'
 
 const CONTROL_BASE = cn(
-  'w-full rounded-input border border-border-strong bg-surface-page text-ink',
+  'w-full rounded-input border bg-surface text-ink',
   'px-3 py-2 text-body',
-  'placeholder:text-ink-muted',
+  'placeholder:text-muted',
   'min-h-11',
-  'disabled:cursor-not-allowed disabled:opacity-60',
+  'disabled:cursor-not-allowed disabled:bg-bg disabled:opacity-50',
 )
 
-const INVALID = 'border-result-loss'
+/**
+ * The border, by state. Exactly one border colour per state, so `cn` (which
+ * joins rather than merges) never has two utilities for one property and
+ * stylesheet order never decides which wins.
+ *
+ * Hover darkens the edge to full ink. Focus is the global 2px outline in
+ * `--accent`, outside the border. Invalid is the loss red, and is never
+ * the only signal: the message under the field says what is wrong.
+ */
+const BORDER_DEFAULT = 'border-input hover:border-ink'
+const INVALID = 'border-loss'
 
 /* -------------------------------------------------------------------------- */
 /* Field wrapper                                                              */
@@ -78,7 +83,7 @@ export const Field = ({
         {required ? (
           <>
             {' '}
-            <span className="text-result-loss" aria-hidden="true">
+            <span className="text-loss" aria-hidden="true">
               *
             </span>
             {/* The asterisk is decoration; this is what a screen reader
@@ -92,7 +97,7 @@ export const Field = ({
       {children({ id, describedBy })}
 
       {hint ? (
-        <p id={hintId} className="text-body-sm text-ink-muted">
+        <p id={hintId} className="text-body-sm text-muted">
           {hint}
         </p>
       ) : null}
@@ -100,7 +105,7 @@ export const Field = ({
       {error ? (
         // `role="alert"` so a message that appears after submission is
         // announced without the user having to go looking for it.
-        <p id={errorId} role="alert" className="text-body-sm text-result-loss">
+        <p id={errorId} role="alert" className="text-body-sm text-loss">
           {error}
         </p>
       ) : null}
@@ -119,7 +124,7 @@ export type InputProps = Omit<ComponentProps<'input'>, 'className'> & {
 
 export const Input = ({ invalid = false, className, ...rest }: InputProps) => (
   <input
-    className={cn(CONTROL_BASE, invalid && INVALID, className)}
+    className={cn(CONTROL_BASE, invalid ? INVALID : BORDER_DEFAULT, className)}
     aria-invalid={invalid || undefined}
     {...rest}
   />
@@ -140,7 +145,7 @@ export const Textarea = ({
     rows={rows}
     className={cn(
       CONTROL_BASE,
-      invalid && INVALID,
+      invalid ? INVALID : BORDER_DEFAULT,
       // A textarea with a fixed height fights the user; vertical only, so it
       // cannot be dragged out of the layout sideways.
       'resize-y',
@@ -162,7 +167,7 @@ export const Select = ({
   ...rest
 }: SelectProps) => (
   <select
-    className={cn(CONTROL_BASE, invalid && INVALID, className)}
+    className={cn(CONTROL_BASE, invalid ? INVALID : BORDER_DEFAULT, className)}
     aria-invalid={invalid || undefined}
     {...rest}
   />
@@ -205,8 +210,8 @@ export const Checkbox = ({
           id={id}
           type="checkbox"
           className={cn(
-            'mt-0.5 size-5 shrink-0 rounded-input border border-border-strong',
-            'accent-brand',
+            'mt-0.5 size-5 shrink-0 rounded-badge border border-input',
+            'accent-accent',
             className,
           )}
           aria-invalid={error ? true : undefined}
@@ -217,7 +222,7 @@ export const Checkbox = ({
       </label>
 
       {error ? (
-        <p id={errorId} role="alert" className="text-body-sm text-result-loss">
+        <p id={errorId} role="alert" className="text-body-sm text-loss">
           {error}
         </p>
       ) : null}

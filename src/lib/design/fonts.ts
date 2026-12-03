@@ -1,116 +1,268 @@
 /**
- * The two typefaces, self-hosted.
+ * The three typefaces of the approved V3 design (D-005), self-hosted.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * WHY next/font AND NOT A <link> TO GOOGLE
+ * WHERE THE FILES COME FROM
  *
- * `next/font/google` downloads the files at BUILD time and serves them from
- * our own origin. Nothing about it is a runtime request to Google. That
- * matters for three separate reasons:
- *
- *   - every visitor's IP would otherwise be sent to a third party on every
- *     page load, which is a GDPR problem a Czech site does not need and
- *     which German courts have already ruled on;
- *   - a third-party font request is a third-party dependency on the critical
- *     render path — their outage becomes our outage;
- *   - a same-origin font is one connection fewer and no cross-origin
- *     preconnect, which is the cheapest Core Web Vitals win available.
- *
- * `display: 'swap'` so text paints in the fallback immediately rather than
- * holding a blank page while the file arrives. The fallback stacks below are
- * chosen to be metrically close, which is what keeps the swap from shifting
- * layout — Next also generates an adjusted fallback automatically.
+ * `@fontsource/archivo`, `@fontsource/geist` and `@fontsource/geist-mono`,
+ * pinned to 5.3.0 in `package.json` (SIL Open Font License 1.1; each
+ * package ships its `LICENSE`). These are byte for byte the files the V3
+ * reference was rendered from, so the implementation and the reference use
+ * the same outlines. `next/font/local` reads them out of `node_modules` at
+ * build time and serves them from our own origin with hashed names: no
+ * request to any third party, at build time or at runtime.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * WHY TWO, AND WHERE THE SECOND ONE IS ALLOWED
+ * ONE FAMILY, TWO SUBSETS, TWO @font-face RULES PER WEIGHT
  *
- * Inter for everything. Barlow for display headings and the wordmark only.
- * Two families is already a budget; a third would be a decision nobody could
- * defend and another file on the critical path.
+ * Each subset file covers part of Unicode (latin, latin-ext) and Czech needs
+ * both: á, é, í, ó, ú, ý are latin; č, ď, ě, ň, ř, š, ť, ů, ž are latin-ext.
+ * `next/font/local` cannot give different `unicode-range` values to files of
+ * one call, so each subset is its own call, and `declarations` sets the same
+ * `font-family` on both, plus the subset's `unicode-range`. The browser then
+ * sees one family and downloads a subset only when a page uses it.
  *
- * The variables are consumed by `globals.css` (`--font-sans`,
- * `--font-display`), so no component imports a font.
+ * ──────────────────────────────────────────────────────────────────────────
+ * ARCHIVO IS THE STATIC 800 FACE AND NOTHING ELSE
+ *
+ * The design uses Archivo only at 800. The variable file is a different
+ * rendering (it changed pixels against the reference), and a 700 face would
+ * silently change the one element the artifact declared at 700, so neither
+ * may be added. `contrast.test.ts` reads this file and fails on any Archivo
+ * face that is not one of the two static 800 subset files.
+ *
+ * ──────────────────────────────────────────────────────────────────────────
+ * NO LAYOUT SHIFT ON SWAP (DESIGN.md rule 23)
+ *
+ * `display: 'swap'` with a metric-adjusted Arial fallback for Archivo and
+ * Geist, so the swap does not re-wrap a heading. Geist Mono falls back to a
+ * monospace stack with the adjustment off: an Arial-based override would
+ * stretch a proportional face. Line heights are fixed by the styles, so the
+ * fallback's vertical metrics cannot move anything either.
+ *
+ * The family names are set in CSS (`--font-display`, `--font-sans`,
+ * `--font-mono` in `globals.css`), exactly as the artifact names them.
  */
-import { Barlow, Inter } from 'next/font/google'
+import localFont from 'next/font/local'
 
-/**
- * Body, UI and all data.
- *
- * `latin-ext` is not optional: Czech needs ě š č ř ž ý á í é ú ů ť ň ď, and
- * the plain `latin` subset does not contain them. Shipping `latin` only is
- * how a Czech site ends up rendering half its diacritics from a fallback
- * face, at a different weight, which looks like a broken font rather than a
- * missing subset.
- */
-/**
- * NO `weight`, so this is the VARIABLE file.
- *
- * The old comment here said asking for the variable font "would ship every
- * weight in between for no use". That was wrong, and measurably so: with
- * four static weights requested, next/font emitted 28 `@font-face` blocks
- * pointing at only SEVEN files — the same seven, once per weight. Google
- * Fonts was already serving the variable file and the declarations were
- * merely pinning weights against it.
- *
- * So this change removes 21 redundant `@font-face` blocks from the CSS and
- * leaves the downloaded bytes alone. A variable font does not ship a copy
- * per weight; it ships one interpolable outline set, which is why the files
- * were shared in the first place.
- *
- * `latin-ext` is not optional: ř, ě, ů and ť live there, while á, í and é
- * are in `latin`. Czech needs both ranges, and dropping either is how a
- * Czech site ends up rendering half its diacritics from a fallback face.
- */
-export const inter = Inter({
-  subsets: ['latin', 'latin-ext'],
+/* -------------------------------------------------------------------------- */
+/* Archivo 800, display                                                       */
+/* -------------------------------------------------------------------------- */
+
+export const archivoLatin = localFont({
+  src: [
+    {
+      path: '../../../node_modules/@fontsource/archivo/files/archivo-latin-800-normal.woff2',
+      weight: '800',
+      style: 'normal',
+    },
+  ],
   display: 'swap',
-  variable: '--font-inter',
-  // Above the fold on every page: body copy, the nav, the figures. This is
-  // the one family worth a preload.
   preload: true,
+  adjustFontFallback: 'Arial',
+  variable: '--font-archivo-latin',
+  declarations: [
+    { prop: 'font-family', value: 'Archivo' },
+    {
+      prop: 'unicode-range',
+      value:
+        'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD',
+    },
+  ],
 })
 
-/**
- * Display headings. STATIC, because Barlow has no variable file.
- *
- * Verified rather than assumed: dropping `weight` fails the build with
- * "Missing weight for Barlow. Available weights: 100, 200, …, 900" — Google
- * Fonts publishes Barlow as named instances only. So 600 and 700 are two
- * separate files per subset and there is no interpolable single file to
- * collapse them into.
- *
- * ──────────────────────────────────────────────────────────────────────────
- * WHY IT IS NOT PRELOADED AT ALL, RATHER THAN "700 ONLY"
- *
- * `preload` is per next/font INSTANCE, not per weight, and the two weights
- * cannot be split into two instances without breaking weight selection:
- * each instance gets its own internal family name, and CSS font matching
- * picks a FAMILY first and only then the nearest weight inside it. Listing
- * both families in `--font-display` would render 600 text from whichever
- * came first — synthesised, not real.
- *
- * So the choice was both weights preloaded (50.3 kB) or neither. Neither is
- * the better trade, and not only on byte count: with `display: swap` the
- * heading paints immediately in the metric-adjusted fallback either way, so
- * preloading buys no earlier text — it only avoids a swap, while competing
- * for bandwidth with the render-critical Inter and script. The swap is
- * layout-stable, because next/font emits a `size-adjust` fallback (96.68%
- * for Barlow) and the CLS work already established that font swap is not a
- * shift source here.
- */
-export const barlow = Barlow({
-  subsets: ['latin', 'latin-ext'],
+export const archivoLatinExt = localFont({
+  src: [
+    {
+      path: '../../../node_modules/@fontsource/archivo/files/archivo-latin-ext-800-normal.woff2',
+      weight: '800',
+      style: 'normal',
+    },
+  ],
   display: 'swap',
-  variable: '--font-barlow',
-  weight: ['600', '700'],
-  // See above. Headings swap in; they do not hold up first paint.
+  preload: true,
+  adjustFontFallback: false,
+  variable: '--font-archivo-latin-ext',
+  declarations: [
+    { prop: 'font-family', value: 'Archivo' },
+    {
+      prop: 'unicode-range',
+      value:
+        'U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF',
+    },
+  ],
+})
+
+/* -------------------------------------------------------------------------- */
+/* Geist 400 / 500 / 600 / 700, text                                          */
+/* -------------------------------------------------------------------------- */
+
+export const geistLatin = localFont({
+  src: [
+    {
+      path: '../../../node_modules/@fontsource/geist/files/geist-latin-400-normal.woff2',
+      weight: '400',
+      style: 'normal',
+    },
+    {
+      path: '../../../node_modules/@fontsource/geist/files/geist-latin-500-normal.woff2',
+      weight: '500',
+      style: 'normal',
+    },
+    {
+      path: '../../../node_modules/@fontsource/geist/files/geist-latin-600-normal.woff2',
+      weight: '600',
+      style: 'normal',
+    },
+    {
+      path: '../../../node_modules/@fontsource/geist/files/geist-latin-700-normal.woff2',
+      weight: '700',
+      style: 'normal',
+    },
+  ],
+  display: 'swap',
+  preload: true,
+  adjustFontFallback: 'Arial',
+  variable: '--font-geist-latin',
+  declarations: [
+    { prop: 'font-family', value: 'Geist' },
+    {
+      prop: 'unicode-range',
+      value:
+        'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD',
+    },
+  ],
+})
+
+export const geistLatinExt = localFont({
+  src: [
+    {
+      path: '../../../node_modules/@fontsource/geist/files/geist-latin-ext-400-normal.woff2',
+      weight: '400',
+      style: 'normal',
+    },
+    {
+      path: '../../../node_modules/@fontsource/geist/files/geist-latin-ext-500-normal.woff2',
+      weight: '500',
+      style: 'normal',
+    },
+    {
+      path: '../../../node_modules/@fontsource/geist/files/geist-latin-ext-600-normal.woff2',
+      weight: '600',
+      style: 'normal',
+    },
+    {
+      path: '../../../node_modules/@fontsource/geist/files/geist-latin-ext-700-normal.woff2',
+      weight: '700',
+      style: 'normal',
+    },
+  ],
+  display: 'swap',
   preload: false,
+  adjustFontFallback: false,
+  variable: '--font-geist-latin-ext',
+  declarations: [
+    { prop: 'font-family', value: 'Geist' },
+    {
+      prop: 'unicode-range',
+      value:
+        'U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF',
+    },
+  ],
+})
+
+/* -------------------------------------------------------------------------- */
+/* Geist Mono 400 / 500 / 600 / 700, labels and figures                       */
+/* -------------------------------------------------------------------------- */
+
+export const geistMonoLatin = localFont({
+  src: [
+    {
+      path: '../../../node_modules/@fontsource/geist-mono/files/geist-mono-latin-400-normal.woff2',
+      weight: '400',
+      style: 'normal',
+    },
+    {
+      path: '../../../node_modules/@fontsource/geist-mono/files/geist-mono-latin-500-normal.woff2',
+      weight: '500',
+      style: 'normal',
+    },
+    {
+      path: '../../../node_modules/@fontsource/geist-mono/files/geist-mono-latin-600-normal.woff2',
+      weight: '600',
+      style: 'normal',
+    },
+    {
+      path: '../../../node_modules/@fontsource/geist-mono/files/geist-mono-latin-700-normal.woff2',
+      weight: '700',
+      style: 'normal',
+    },
+  ],
+  display: 'swap',
+  preload: false,
+  adjustFontFallback: false,
+  variable: '--font-geist-mono-latin',
+  declarations: [
+    { prop: 'font-family', value: 'Geist Mono' },
+    {
+      prop: 'unicode-range',
+      value:
+        'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD',
+    },
+  ],
+})
+
+export const geistMonoLatinExt = localFont({
+  src: [
+    {
+      path: '../../../node_modules/@fontsource/geist-mono/files/geist-mono-latin-ext-400-normal.woff2',
+      weight: '400',
+      style: 'normal',
+    },
+    {
+      path: '../../../node_modules/@fontsource/geist-mono/files/geist-mono-latin-ext-500-normal.woff2',
+      weight: '500',
+      style: 'normal',
+    },
+    {
+      path: '../../../node_modules/@fontsource/geist-mono/files/geist-mono-latin-ext-600-normal.woff2',
+      weight: '600',
+      style: 'normal',
+    },
+    {
+      path: '../../../node_modules/@fontsource/geist-mono/files/geist-mono-latin-ext-700-normal.woff2',
+      weight: '700',
+      style: 'normal',
+    },
+  ],
+  display: 'swap',
+  preload: false,
+  adjustFontFallback: false,
+  variable: '--font-geist-mono-latin-ext',
+  declarations: [
+    { prop: 'font-family', value: 'Geist Mono' },
+    {
+      prop: 'unicode-range',
+      value:
+        'U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF',
+    },
+  ],
 })
 
 /**
- * Both font variables, for the `<html>` element.
+ * Every font variable, for the `<html>` element of each root layout.
  *
- * Applied once in the layout so a page cannot forget one and silently fall
- * back to a system face for its headings.
+ * Applying them is what makes Next emit the `@font-face` rules and the
+ * preload links for the layout; the variables themselves are not used,
+ * because the family names are written in `globals.css`.
  */
-export const fontVariables = `${inter.variable} ${barlow.variable}`
+export const fontVariables = [
+  archivoLatin,
+  archivoLatinExt,
+  geistLatin,
+  geistLatinExt,
+  geistMonoLatin,
+  geistMonoLatinExt,
+]
+  .map((font) => font.variable)
+  .join(' ')

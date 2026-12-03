@@ -1,105 +1,127 @@
 /**
- * The win / loss / void / pending indicator.
+ * The win / loss / void / pending badge of the V3 design (D-005, handoff 6.7).
  *
  * ──────────────────────────────────────────────────────────────────────────
  * COLOUR IS NEVER THE ONLY SIGNAL
  *
- * Red-green is the common form of colour blindness, and win/loss is exactly
- * a red-green pair. So every indicator carries THREE signals:
+ * Win and loss are a red-green pair, the common form of colour blindness.
+ * So every badge carries three signals (DESIGN.md rule 3): the state colour
+ * on its own tint, an icon whose SHAPE differs (check, cross, dash, clock),
+ * and the word. The word is never optional.
  *
- *   1. the colour,
- *   2. a glyph whose SHAPE differs (✓ ✕ – ·), not just its colour,
- *   3. the word itself, in Czech.
+ * ──────────────────────────────────────────────────────────────────────────
+ * GEOMETRY, FROM THE ARTIFACT
  *
- * The word is the one that cannot be missed, which is why it is not optional
- * on the compact variant either — `compact` shrinks the type, it does not
- * drop the label. A component with a `showLabel={false}` prop is a component
- * that will be used that way.
+ * 28px high, padding 0 10 0 8, radius 6, gap 6, Geist 600 13/13, 16px icon
+ * (stroke 2.2), text and icon in `currentColor`. Background `--winbg`,
+ * `--lossbg`, `--voidbg` or `--pendbg`; text `--win`, `--loss`, `--void` or
+ * `--pend`. Every pair reaches AA in both themes on every surface a badge
+ * sits on (`contrast.test.ts`, BADGE_PAIRS).
  *
- * The glyphs are plain text rather than icons so they survive with no icon
- * font, inside a copied table cell, and in a plain-text email.
+ * The artifact has one badge. `compact` and `filled` are kept so existing
+ * callers compile; both now render that badge.
  */
+import type { ReactNode } from 'react'
+
 import { cn } from './cn'
 
 /** Matches `tipResult` in `src/lib/tips/settlement.ts`. */
 export type TipOutcome = 'WON' | 'LOST' | 'VOID' | 'PENDING'
 
-const PRESENTATION: Readonly<
-  Record<
-    TipOutcome,
-    { glyph: string; label: string; outlined: string; filled: string }
-  >
-> = {
-  WON: {
-    // A tick. Distinct in shape from the cross, not only in colour.
-    glyph: '✓',
-    label: 'Vyhráno',
-    outlined: 'text-result-win border-result-win bg-surface-page',
-    filled: 'bg-result-win text-ink-on-result border-transparent',
-  },
-  LOST: {
-    glyph: '✕',
-    label: 'Prohráno',
-    outlined: 'text-result-loss border-result-loss bg-surface-page',
-    filled: 'bg-result-loss text-ink-on-result border-transparent',
-  },
-  VOID: {
-    // An en dash: nothing happened either way, which is what void means.
-    glyph: '–',
-    label: 'Zrušeno',
-    outlined: 'text-result-void border-result-void bg-surface-page',
-    filled: 'bg-result-void text-ink-on-result border-transparent',
-  },
-  PENDING: {
-    glyph: '·',
-    label: 'Čeká na výsledek',
-    outlined: 'text-ink-muted border-border-strong bg-surface-page',
-    // No filled pending: `border-strong` is a border colour, and filling a
-    // chip with it would be a grey block competing with real results for
-    // attention it does not deserve.
-    filled: 'text-ink-muted border-border-strong bg-surface-page',
-  },
+/** The artifact's icon paths, drawn inside a 24-unit viewBox. */
+const ICONS: Readonly<Record<TipOutcome, ReactNode>> = {
+  WON: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8 12.5l2.7 2.7L16 9.5" />
+    </>
+  ),
+  LOST: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9 9l6 6M15 9l-6 6" />
+    </>
+  ),
+  VOID: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8.5 12h7" />
+    </>
+  ),
+  PENDING: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
 }
+
+/** Label and colours per state. The labels are the artifact's. */
+export const RESULT_PRESENTATION: Readonly<
+  Record<TipOutcome, { label: string; classes: string }>
+> = {
+  WON: { label: 'Výhra', classes: 'bg-winbg text-win' },
+  LOST: { label: 'Prohra', classes: 'bg-lossbg text-loss' },
+  VOID: { label: 'Vráceno', classes: 'bg-voidbg text-void' },
+  PENDING: { label: 'Čeká', classes: 'bg-pendbg text-pend' },
+}
+
+/**
+ * The state icon alone, for the result legend (18px there, 16px in the
+ * badge). Decorative: the word next to it is the accessible name.
+ */
+export const ResultIcon = ({
+  outcome,
+  size = 16,
+  strokeWidth = 2.2,
+}: {
+  outcome: TipOutcome
+  size?: number
+  strokeWidth?: number
+}) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={strokeWidth}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    focusable="false"
+    className="block flex-none"
+  >
+    {ICONS[outcome]}
+  </svg>
+)
 
 export type ResultIndicatorProps = {
   outcome: TipOutcome
-  /** Smaller type for dense table rows. Still shows the word. */
+  /** Kept for existing callers; the design has one badge size. */
   compact?: boolean
-  /**
-   * Filled rather than outlined, for the one place a result is the headline.
-   *
-   * Outlined by default: a dense table of filled chips is a wall of colour,
-   * and the table is where most of these live.
-   */
+  /** Kept for existing callers; the design has one badge style. */
   filled?: boolean
   className?: string
 }
 
 export const ResultIndicator = ({
   outcome,
-  compact = false,
-  filled = false,
   className,
 }: ResultIndicatorProps) => {
-  const presentation = PRESENTATION[outcome]
+  const presentation = RESULT_PRESENTATION[outcome]
 
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-badge border px-2 py-0.5',
-        compact ? 'text-label' : 'text-body-sm',
-        // Each variant brings its own background, which is what keeps a
-        // result tone off an accent surface: it never inherits one. That
-        // matters because result tones measure 4.27 / 4.43 / 4.52 against
-        // `surface-accent` — two failures and a two-hundredths pass.
-        filled ? presentation.filled : presentation.outlined,
+        'inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-badge pr-2.5 pl-2',
+        'text-[0.8125rem] leading-none font-semibold',
+        presentation.classes,
         className,
       )}
     >
-      {/* Decorative: the word next to it is the accessible name, so a screen
-          reader would otherwise read "tick Vyhráno". */}
-      <span aria-hidden="true">{presentation.glyph}</span>
-      <span>{presentation.label}</span>
+      <ResultIcon outcome={outcome} />
+      {presentation.label}
     </span>
   )
 }
@@ -113,7 +135,7 @@ export const ResultIndicator = ({
  * are wrong.
  */
 export const VoidRoiNote = ({ className }: { className?: string }) => (
-  <span className={cn('text-body-sm text-ink-muted', className)}>
+  <span className={cn('text-body-sm text-muted', className)}>
     Do ROI nevstupuje — sázka se vrátila.
   </span>
 )
