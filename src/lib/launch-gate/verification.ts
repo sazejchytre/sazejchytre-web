@@ -96,6 +96,8 @@ export type ProbeCategory =
   | 'public'
   | 'accounts'
   | 'payments'
+  | 'preview'
+  | 'images'
   | 'framework'
   | 'development'
   | 'unknown'

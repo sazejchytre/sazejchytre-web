@@ -11,7 +11,8 @@
  *                  analyses as published, methodology, pricing as information,
  *                  legal pages, contact. No customer accounts, no checkout,
  *                  no payment entry points.
- *   FULL           everything the code base contains, i.e. today's behaviour.
+ *   FULL           everything the code base contains, except that a production
+ *                  build never serves the design previews.
  *
  * Each mode is a strict superset of the one before it. That is what makes
  * "fail closed" a single rule: when in doubt, take the narrowest mode.

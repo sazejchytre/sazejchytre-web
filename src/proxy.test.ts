@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { before, describe, it } from 'node:test'
 
@@ -90,5 +91,25 @@ describe('proxy wiring', () => {
 
   it('keeps operations open', () => {
     assert.equal(call('/healthz').headers.get('x-middleware-next'), '1')
+  })
+
+  it('closes previews and framework internals in a production build', () => {
+    for (const path of ['/nahled/homepage', '/_next/image', '/_next/x']) {
+      assert.equal(call(path).headers.get('x-launch-gate'), 'not-found', path)
+    }
+  })
+
+  it('takes the dev server from the build and the runtime together', () => {
+    const source = readFileSync(
+      fileURLToPath(new URL('./proxy.ts', import.meta.url)),
+      'utf8',
+    )
+
+    // Written out in full, so that Next inlines it when it builds.
+    assert.match(
+      source,
+      /const isDevServer = process\.env\.NODE_ENV === 'development' && isDevelopment$/m,
+    )
+    assert.match(source, /\{ development: isDevServer \}/)
   })
 })

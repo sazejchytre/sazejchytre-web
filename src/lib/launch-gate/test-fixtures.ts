@@ -66,6 +66,9 @@ export const EXPECTED_ROUTES: Readonly<Record<string, ExpectedRoute>> = {
   '/api/cron/retry-document-delivery': { area: 'operations', methods: 'ANY' },
   '/api/cron/sweep-lockouts': { area: 'operations', methods: 'ANY' },
 
+  // Design previews (never in production; next dev in FULL only)
+  '/nahled/homepage': { area: 'preview', methods: READ },
+
   // Administration (every mode; the REST API has a PRIVATE-mode rule)
   '/admin/[[...segments]]': administration,
   '/api/[...slug]': administration,

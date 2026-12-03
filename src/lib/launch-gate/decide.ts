@@ -20,8 +20,10 @@
  *   any mode       an open route called with a method it does not accept gets
  *                  `method` (405) with the methods it does accept.
  *
- * FULL passes everything through untouched: that mode exists to be today's
- * behaviour, and the gate adds nothing to it.
+ * FULL passes everything through untouched, with one exception: the design
+ * previews, which draw synthetic data, are `not-found` in FULL too unless this
+ * is the development server. Their own check (`src/lib/design/preview-gate.ts`)
+ * stays underneath.
  */
 import { isSurfaceOpen, resolveLaunchMode, type LaunchMode } from './modes.ts'
 import {
@@ -67,6 +69,10 @@ const isAreaOpen = (
       return true
     case 'development':
       return development
+    // Served in FULL only, which `decide` settles before asking.
+    case 'preview':
+    case 'images':
+      return false
     case 'public':
     case 'accounts':
     case 'payments':
@@ -84,7 +90,9 @@ export const decide = ({
   const rule = classifyPath(pathname)
 
   if (mode === 'FULL') {
-    return { action: 'pass', mode, rule }
+    return rule?.area === 'preview' && !development
+      ? { action: 'refuse', mode, reason: 'not-found', rule }
+      : { action: 'pass', mode, rule }
   }
 
   if (rule === undefined || !isAreaOpen(mode, rule, development)) {

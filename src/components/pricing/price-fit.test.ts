@@ -6,6 +6,11 @@
  * the same `page-shell page-gutter`. That is what is rendered here, for the
  * D-006 prices, the seeded monthly and yearly prices and one far longer.
  *
+ * `TierCards` asks the launch gate whether to draw its purchase button, so it
+ * reads the server environment. It gets the synthetic one, complete and with
+ * the launch mode named, whatever the shell running the tests holds. Measured
+ * in FULL, the mode that draws the most.
+ *
  * The card hides its overflow, so a price can lose its currency while
  * `scrollWidth` still looks right. The text itself is measured, and the page
  * width as well.
@@ -19,6 +24,8 @@ import {
   pageDocument,
   renderMarkup,
 } from '../../lib/design/browser-harness.ts'
+import type { LaunchMode } from '../../lib/launch-gate/modes.ts'
+import { PLACEHOLDER_ENV } from '../../lib/launch-gate/test-fixtures.ts'
 
 /** Every width of the narrow band, and the wider ones the layout changes at. */
 const WIDTHS = [
@@ -45,8 +52,9 @@ const VARIANTS = {
 
 type Variant = keyof typeof VARIANTS
 
-const markup = (): string =>
-  renderMarkup(`
+const markup = (mode: LaunchMode): string =>
+  renderMarkup(
+    `
     import { renderToStaticMarkup } from 'react-dom/server'
     import { createElement as h } from 'react'
     import { TierCards } from './src/components/pricing/TierCards.tsx'
@@ -75,7 +83,9 @@ const markup = (): string =>
             }),
           }))),
     ))
-  `)
+  `,
+    { ...PLACEHOLDER_ENV, LAUNCH_MODE: mode },
+  )
 
 type Price = {
   variant: Variant
@@ -187,11 +197,12 @@ const problems = (state: State): string[] => {
 const isOrdinary = (p: Price) => p.variant !== 'very long'
 
 describe('prices stay whole, inside their cards and inside the page', () => {
+  let html: string
   let report: Report
   let fallback: Report
 
   before(async () => {
-    const html = markup()
+    html = markup('FULL')
     report = await measureInBrowser<Report>(
       await pageDocument(html),
       { WIDTHS },
@@ -213,6 +224,20 @@ describe('prices stay whole, inside their cards and inside the page', () => {
       const source = readFileSync(`src/app/(frontend)/${page}`, 'utf8')
       assert.match(source, /<TierCards/, page)
       assert.match(source, /page-shell page-gutter/, page)
+    }
+  })
+
+  it('draws the purchase button in FULL only, and the prices in every mode', () => {
+    const button =
+      /<div><a [^>]*href="\/predplatne\?[^>]*>Získat přístup<\/a><\/div>/g
+    const count = Object.values(VARIANTS).flatMap((v) => v.amounts).length
+
+    assert.equal(html.match(button)?.length, count)
+
+    // Nothing else depends on the mode, so what is measured below holds in
+    // the other two as well.
+    for (const mode of ['PRIVATE', 'INFORMATIONAL'] as const) {
+      assert.equal(markup(mode), html.replace(button, ''), mode)
     }
   })
 

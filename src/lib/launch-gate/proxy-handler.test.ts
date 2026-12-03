@@ -63,7 +63,8 @@ const expectedOutcome = (
   method: HttpMethod,
   path: string,
 ): Outcome => {
-  if (mode === 'FULL') return { kind: 'pass' }
+  // Production, whatever the mode: never a design preview.
+  if (mode === 'FULL' && route.area !== 'preview') return { kind: 'pass' }
 
   if (!OPEN_AREAS[mode].has(route.area)) {
     if (mode === 'PRIVATE') {
@@ -604,21 +605,97 @@ describe('host and request-kind independence', () => {
 })
 
 /* -------------------------------------------------------------------------- */
+/* Design previews                                                            */
+/* -------------------------------------------------------------------------- */
+
+describe('design previews', () => {
+  const PREVIEWS = ['/nahled', '/nahled/homepage', '/nahled/anything/else']
+
+  const refusal = (mode: LaunchMode): Outcome =>
+    mode === 'PRIVATE'
+      ? { kind: 'status', status: 503, reason: 'private' }
+      : NOT_FOUND
+
+  it('are never served by a production build, in any mode', () => {
+    for (const mode of LAUNCH_MODES) {
+      for (const path of PREVIEWS) {
+        for (const method of HTTP_METHODS) {
+          assert.deepEqual(
+            observe(gate(path, method, mode)),
+            refusal(mode),
+            `${mode} ${method} ${path}`,
+          )
+        }
+      }
+    }
+  })
+
+  it('are served by the dev server in FULL, and in no other mode', () => {
+    for (const mode of LAUNCH_MODES) {
+      for (const path of PREVIEWS) {
+        assert.deepEqual(
+          observe(gate(path, 'GET', mode, { development: true })),
+          mode === 'FULL' ? { kind: 'pass' } : refusal(mode),
+          `${mode} ${path}`,
+        )
+      }
+    }
+  })
+
+  it('cannot be opened by anything in the request', () => {
+    for (const mode of LAUNCH_MODES) {
+      for (const query of ['?preview=1', '?mode=FULL', '?_rsc=x']) {
+        assert.deepEqual(
+          observe(gate(`/nahled/homepage${query}`, 'GET', mode)),
+          refusal(mode),
+        )
+      }
+      for (const headers of [
+        { rsc: '1' },
+        { rsc: '1', 'next-router-prefetch': '1' },
+        { cookie: '__prerender_bypass=x; payload-token=x' },
+        { 'x-middleware-subrequest': 'src/proxy:src/proxy:src/proxy' },
+        { 'x-forwarded-host': 'localhost:3000' },
+        { 'next-action': '7f0000000000000000000000000000000000000000' },
+      ] as Record<string, string>[]) {
+        assert.deepEqual(
+          observe(gate('/nahled/homepage', 'GET', mode, { headers })),
+          refusal(mode),
+          JSON.stringify(headers),
+        )
+      }
+    }
+  })
+
+  it('are closed by a missing or invalid mode, on the dev server too', () => {
+    for (const mode of [undefined, '', 'full', 'DEVELOPMENT']) {
+      for (const development of [false, true]) {
+        assert.deepEqual(
+          observe(gate('/nahled/homepage', 'GET', mode, { development })),
+          refusal('PRIVATE'),
+        )
+      }
+    }
+  })
+})
+
+/* -------------------------------------------------------------------------- */
 /* Framework paths                                                            */
 /* -------------------------------------------------------------------------- */
 
 describe('framework paths', () => {
-  it('serves the image optimiser exactly when the public pages are served', () => {
-    assert.equal(
-      gate('/_next/image?url=%2Fx.png&w=64&q=75', 'GET', 'PRIVATE').status,
-      503,
-    )
-    assert.deepEqual(
-      observe(
-        gate('/_next/image?url=%2Fx.png&w=64&q=75', 'GET', 'INFORMATIONAL'),
-      ),
-      { kind: 'pass' },
-    )
+  const PRIVATE_REFUSAL = {
+    kind: 'status',
+    status: 503,
+    reason: 'private',
+  } as const
+
+  it('serves the unused image optimiser in FULL only', () => {
+    const path = '/_next/image?url=%2Fx.png&w=64&q=75'
+
+    assert.deepEqual(observe(gate(path, 'GET', 'PRIVATE')), PRIVATE_REFUSAL)
+    assert.deepEqual(observe(gate(path, 'GET', 'INFORMATIONAL')), NOT_FOUND)
+    assert.deepEqual(observe(gate(path, 'GET', 'FULL')), { kind: 'pass' })
   })
 
   it('opens the dev server endpoints under next dev only', () => {
@@ -635,11 +712,56 @@ describe('framework paths', () => {
     })
   })
 
-  it('passes the rest of /_next in every mode', () => {
+  it('closes the rest of /_next outside FULL, except to the dev server', () => {
+    for (const path of [
+      '/_next/webpack-hmr',
+      '/_next/does-not-exist',
+      '/_next/image/x',
+      '/_next/staticx/a.js',
+    ]) {
+      for (const method of HTTP_METHODS) {
+        assert.deepEqual(
+          observe(gate(path, method, 'PRIVATE')),
+          PRIVATE_REFUSAL,
+        )
+        assert.deepEqual(
+          observe(gate(path, method, 'INFORMATIONAL')),
+          NOT_FOUND,
+        )
+        assert.deepEqual(observe(gate(path, method, 'FULL')), { kind: 'pass' })
+
+        for (const mode of LAUNCH_MODES) {
+          assert.deepEqual(
+            observe(gate(path, method, mode, { development: true })),
+            { kind: 'pass' },
+          )
+        }
+      }
+    }
+  })
+
+  it('closes a closed page requested as page data, on the dev server too', () => {
+    // The framework reads this as a request for `/prihlaseni`.
+    const path = '/_next/data/build/prihlaseni.json'
+
+    for (const development of [false, true]) {
+      assert.deepEqual(
+        observe(gate(path, 'GET', 'PRIVATE', { development })),
+        PRIVATE_REFUSAL,
+      )
+      assert.deepEqual(
+        observe(gate(path, 'GET', 'INFORMATIONAL', { development })),
+        NOT_FOUND,
+      )
+    }
+  })
+
+  it('leaves the build assets to the framework in every mode', () => {
     for (const mode of LAUNCH_MODES) {
-      assert.deepEqual(observe(gate('/_next/webpack-hmr', 'GET', mode)), {
-        kind: 'pass',
-      })
+      assert.deepEqual(
+        observe(gate('/_next/static/chunks/main.js', 'GET', mode)),
+        { kind: 'pass' },
+      )
     }
   })
 

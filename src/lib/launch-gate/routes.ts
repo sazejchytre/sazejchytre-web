@@ -33,8 +33,15 @@
  *                   protected by Payload's own authentication. In PRIVATE mode
  *                   the REST API additionally refuses anonymous reads, see
  *                   `payload-api.ts`
- *   framework       Next.js build output and runtime endpoints under `/_next`
- *   development     the dev server's own endpoints, open only under `next dev`
+ *   preview         design previews drawn from synthetic data. Never served by a
+ *                   production build, in any mode; open only under `next dev`
+ *                   in FULL
+ *   images          Next.js's image optimiser. The application does not use it,
+ *                   so it is closed outside FULL; `routes.test.ts` fails when
+ *                   something starts to
+ *   framework       the build's client assets under `/_next/static`
+ *   development     the dev server's own endpoints (`/__nextjs*` and the rest
+ *                   of `/_next`), open only under `next dev`
  *
  * This module is dependency-free: the proxy, the verification script and the
  * tests all import it.
@@ -46,6 +53,8 @@ export const ROUTE_AREAS = [
   'payments',
   'operations',
   'administration',
+  'preview',
+  'images',
   'framework',
   'development',
 ] as const
@@ -130,11 +139,10 @@ export const ROUTE_RULES: readonly RouteRule[] = Object.freeze([
     PAGE_METHODS,
   ),
 
-  /* --- public: machine-readable outputs and image optimisation ----------- */
+  /* --- public: machine-readable outputs ----------------------------------- */
   rule('robots', 'public', exact('/robots.txt'), READ_METHODS),
   rule('sitemap', 'public', exact('/sitemap.xml'), READ_METHODS),
   rule('llms', 'public', exact('/llms.txt'), READ_METHODS),
-  rule('image-optimizer', 'public', exact('/_next/image'), READ_METHODS),
 
   /* --- accounts ----------------------------------------------------------- */
   rule('sign-in', 'accounts', subtree('/prihlaseni'), 'ANY'),
@@ -157,8 +165,13 @@ export const ROUTE_RULES: readonly RouteRule[] = Object.freeze([
   rule('admin-panel', 'administration', subtree('/admin'), 'ANY'),
   rule('payload-api', 'administration', subtree('/api'), 'ANY'),
 
+  /* --- preview ------------------------------------------------------------ */
+  rule('design-previews', 'preview', subtree('/nahled'), READ_METHODS),
+
   /* --- framework ---------------------------------------------------------- */
-  rule('next-internals', 'framework', /^\/_next\/.+$/, 'ANY'),
+  rule('image-optimizer', 'images', exact('/_next/image'), READ_METHODS),
+  rule('build-assets', 'framework', /^\/_next\/static\/.+$/, 'ANY'),
+  rule('next-internals', 'development', /^\/_next\/.+$/, 'ANY'),
   rule(
     'next-dev-endpoints',
     'development',

@@ -4,6 +4,13 @@ import { env, isDevelopment } from './lib/env.ts'
 import { runLaunchGate } from './lib/launch-gate/proxy-handler.ts'
 
 /**
+ * Both must say "development". Next inlines `process.env.NODE_ENV` when it
+ * builds, so a production build is never the dev server, whatever its runtime
+ * environment claims.
+ */
+const isDevServer = process.env.NODE_ENV === 'development' && isDevelopment
+
+/**
  * Next.js 16 proxy (the file formerly known as `middleware.ts`).
  *
  * Next resolves `(?:src/)?proxy` and prefers a named `proxy` export. Do NOT
@@ -44,7 +51,7 @@ import { runLaunchGate } from './lib/launch-gate/proxy-handler.ts'
  * that a refused request never reaches them.
  */
 export function proxy(request: NextRequest): Response {
-  return runLaunchGate(request, env.LAUNCH_MODE, { development: isDevelopment })
+  return runLaunchGate(request, env.LAUNCH_MODE, { development: isDevServer })
 }
 
 export const config = {

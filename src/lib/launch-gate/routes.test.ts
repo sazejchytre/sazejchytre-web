@@ -64,6 +64,7 @@ describe('route inventory', () => {
     const samples = routes.flatMap((route) => route.samples)
     const frameworkPaths = [
       '/_next/image',
+      '/_next/static/chunks/main.js',
       '/_next/webpack-hmr',
       '/__nextjs_original-stack-frames',
     ]
@@ -74,6 +75,25 @@ describe('route inventory', () => {
       )
       assert.ok(used, `rule "${rule.name}" matches nothing that exists`)
     }
+  })
+})
+
+describe('the image optimiser', () => {
+  it('is used by nothing, which is why it may be closed outside FULL', () => {
+    // Starting to use it means deciding which modes serve it, in routes.ts.
+    const users = readdirSync(join(APP_DIR, '..'), {
+      recursive: true,
+      encoding: 'utf8',
+    }).filter(
+      (file) =>
+        /\.[jt]sx?$/.test(file) &&
+        !file.includes('.test.') &&
+        /from ['"]next\/(?:legacy\/)?image['"]/.test(
+          readFileSync(join(APP_DIR, '..', file), 'utf8'),
+        ),
+    )
+
+    assert.deepEqual(users, [])
   })
 })
 
