@@ -82,7 +82,7 @@ describe('the Content-Security-Policy', () => {
 
   it('names one other origin, for pictures in the administration', () => {
     for (const name of NAMES) {
-      const found = [...contentSecurityPolicy(name).matchAll(/https:\S+/g)]
+      const found = [...contentSecurityPolicy(name).matchAll(/https:[^\s;]+/g)]
 
       assert.deepEqual(
         found.map(([origin]) => origin),
