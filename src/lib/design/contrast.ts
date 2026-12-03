@@ -124,3 +124,56 @@ export const meetsAA = (
 
 /** The required ratio for a level, for assertion messages. */
 export const thresholdFor = (level: ContrastLevel): number => THRESHOLDS[level]
+
+/* -------------------------------------------------------------------------- */
+/* Translucent colours                                                        */
+/* -------------------------------------------------------------------------- */
+
+/** A colour with alpha, 0 to 1. */
+export type Rgba = Rgb & { a: number }
+
+/**
+ * Parse `#rrggbb`, `#rgb` or `rgba(r,g,b,a)`.
+ *
+ * @throws {RangeError} for anything else, for the same reason as `parseHex`.
+ */
+export const parseColour = (value: string): Rgba => {
+  const rgba =
+    /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(0|1|0?\.\d+)\s*\)$/.exec(
+      value.trim(),
+    )
+
+  if (rgba) {
+    const [r, g, b, a] = rgba.slice(1).map(Number) as [
+      number,
+      number,
+      number,
+      number,
+    ]
+
+    if ([r, g, b].some((channel) => channel > 255)) {
+      throw new RangeError(`Not a colour: ${JSON.stringify(value)}`)
+    }
+
+    return { r, g, b, a }
+  }
+
+  return { ...parseHex(value), a: 1 }
+}
+
+const toHex = (channel: number): string =>
+  Math.round(channel).toString(16).padStart(2, '0')
+
+/**
+ * A translucent colour laid over an opaque one, as the opaque hex the eye
+ * sees. Simple source-over compositing in sRGB, which is what browsers do.
+ * This is how a result badge's tint is measured: the tint over the surface
+ * the badge sits on.
+ */
+export const composite = (top: string, bottom: string): string => {
+  const over = parseColour(top)
+  const under = parseHex(bottom)
+  const mix = (a: number, b: number) => a * over.a + b * (1 - over.a)
+
+  return `#${toHex(mix(over.r, under.r))}${toHex(mix(over.g, under.g))}${toHex(mix(over.b, under.b))}`
+}
