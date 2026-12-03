@@ -3,7 +3,7 @@
  *
  *   node src/scripts/verify-launch-gate.ts --base-url <origin> --mode <MODE>
  *        [--target app|proxy] [--proxy-policy none|admin|site]
- *        [--host-header <host>] [--build-dir .next]
+ *        [--host-header <host>] [--build-dir .next] [--expect-build-id <id>]
  *        [--include-unsafe-methods] [--check-links]
  *        [--tolerate-permitted-5xx]
  *
@@ -28,7 +28,8 @@
  *                     included, must be refused by the proxy. Needs
  *                     --build-dir: client assets of the deployed build and an
  *                     image optimiser request for one of them are sent too,
- *                     and must be refused with 401 or 403.
+ *                     and must be refused with 401 or 403. Needs
+ *                     --expect-build-id as well, see below.
  *
  * A cron route the application answers must refuse the anonymous probe with
  * its own status for the method; 200 or 5xx there is always a mismatch.
@@ -54,8 +55,11 @@
  *     the Next client requests pages;
  *   - with `--include-unsafe-methods`, POST/PUT/PATCH/DELETE, and every POST
  *     again as a Server Action call;
- *   - with `--build-dir`, every route in the build's own route manifest, so a
- *     route the build exposes but the source tree does not is reported;
+ *   - with `--build-dir`, the build's route manifest against the source tree,
+ *     both ways, and the build's own client files against what the deployment
+ *     serves, byte for byte: a stale or foreign build fails the run. Under
+ *     `site` those files are refused, so the id a `--target app` run confirmed
+ *     on the host is given with `--expect-build-id`;
  *   - under the `site` policy, one client asset of that build for every folder
  *     and file type under `static/`, and the image optimiser with a valid
  *     request for one of its images;
@@ -63,6 +67,9 @@
  *     parser) so the reverse proxy and the server see exactly these bytes;
  *   - with `--check-links`, the HTML of every public page the gate serves:
  *     each root-relative `href` in it must be a path the gate also serves.
+ *
+ * The health check must report a healthy application, and every page or
+ * document with a fixed address must answer 200 wherever the gate passes it.
  *
  * Every REST answer the application gives must carry
  * `Cache-Control: private, no-store`.
@@ -96,12 +103,16 @@ import {
   PROXY_POLICIES,
   VERIFICATION_TARGETS,
   assetProbePaths,
+  assetUrl,
+  compareBuildRoutes,
   expectationFor,
   followUp,
+  identityFiles,
   imageProbePath,
   isRestPath,
   judge,
   normalisedPath,
+  reportsHealthy,
   softRedirects,
   type BuildImages,
   type Observation,
@@ -114,6 +125,7 @@ type Probe = { method: string; path: string; origin: string; kind: ProbeKind }
 type Response = Observation & {
   contentType: string | null
   body: string
+  bytes: Buffer
 }
 
 /** The report goes to stdout; diagnostics and usage go to stderr. */
@@ -158,6 +170,13 @@ const RAW_SPELLINGS = [
   '/does-not-exist',
   '/historie/../admin',
   '/historie/%2e%2e/api/users/me',
+  '/nahled',
+  '/nahled/homepage/',
+  '/n%61hled/homepage',
+  '/NAHLED/homepage',
+  '/historie/../nahled/homepage',
+  '/_next/does-not-exist',
+  '/_next/data/build/nahled/homepage.json',
 ]
 
 /** What the application serves to anyone, in every mode, by design. */
@@ -177,7 +196,7 @@ const usage = (message: string): never => {
     'usage: node src/scripts/verify-launch-gate.ts --base-url <origin> ' +
       `--mode <${LAUNCH_MODES.join('|')}> [--target ${VERIFICATION_TARGETS.join('|')}] ` +
       `[--proxy-policy ${PROXY_POLICIES.join('|')}] [--host-header <host>] [--build-dir .next] ` +
-      '[--include-unsafe-methods] [--check-links] [--tolerate-permitted-5xx]',
+      '[--expect-build-id <id>] [--include-unsafe-methods] [--check-links] [--tolerate-permitted-5xx]',
   )
   process.exit(2)
 }
@@ -190,6 +209,7 @@ const { values } = parseArgs({
     'proxy-policy': { type: 'string', default: 'none' },
     'host-header': { type: 'string' },
     'build-dir': { type: 'string' },
+    'expect-build-id': { type: 'string' },
     'include-unsafe-methods': { type: 'boolean', default: false },
     'check-links': { type: 'boolean', default: false },
     'tolerate-permitted-5xx': { type: 'boolean', default: false },
@@ -220,6 +240,11 @@ const hostHeader = values['host-header']
 if (policy === 'site' && values['build-dir'] === undefined) {
   usage(
     '--proxy-policy site needs --build-dir (the deployed build), to request its client assets',
+  )
+}
+if (policy === 'site' && values['expect-build-id'] === undefined) {
+  usage(
+    '--proxy-policy site needs --expect-build-id: the proxy refuses the files that would show which build is deployed, so take the id that --target app confirmed on the host',
   )
 }
 
@@ -280,21 +305,55 @@ if (values['build-dir'] !== undefined) {
     string,
     string
   >
-  const known = new Set(routes.map((route) => route.template))
-  // Framework-generated entries that are not routes of ours.
-  const generated = new Set(['/_not-found', '/_global-error', '/favicon.ico'])
-
   const built = [...new Set(Object.values(manifest))].sort()
+  const { unknown, missing } = compareBuildRoutes(
+    built,
+    routes.map((route) => route.template),
+  )
   print(`Build route manifest: ${built.length} routes`)
 
   for (const template of built) {
-    const listed = known.has(template) || generated.has(template)
-    print(`  ${listed ? 'ok     ' : 'UNKNOWN'} ${template}`)
-
-    if (!listed) buildProblems.push(template)
+    print(`  ${unknown.includes(template) ? 'UNKNOWN' : 'ok     '} ${template}`)
   }
+  for (const template of missing) {
+    print(`  MISSING ${template} (in the source tree, not in this build)`)
+  }
+  buildProblems.push(...unknown, ...missing)
 
   print('')
+}
+
+/* -------------------------------------------------------------------------- */
+/* Which build                                                                */
+/* -------------------------------------------------------------------------- */
+
+const staticDir = join(values['build-dir'] ?? '', 'static')
+
+/** The build's client files, relative to `static/` and `/`-separated. */
+const staticFiles: readonly string[] =
+  values['build-dir'] !== undefined && existsSync(staticDir)
+    ? readdirSync(staticDir, { recursive: true, encoding: 'utf8' })
+        .filter((file) => statSync(join(staticDir, file)).isFile())
+        .map((file) => file.replaceAll('\\', '/'))
+    : []
+
+let buildId: string | undefined
+
+if (values['build-dir'] !== undefined) {
+  const idPath = join(values['build-dir'], 'BUILD_ID')
+
+  if (!existsSync(idPath)) usage(`no build id at ${idPath}`)
+
+  buildId = readFileSync(idPath, 'utf8').trim()
+
+  const expectedId = values['expect-build-id']
+
+  if (expectedId !== undefined && expectedId !== buildId) {
+    print(`WRONG BUILD: expected ${expectedId}, ${idPath} holds ${buildId}\n`)
+    buildProblems.push(`build id ${buildId}`)
+  }
+} else if (values['expect-build-id'] !== undefined) {
+  usage('--expect-build-id needs --build-dir')
 }
 
 /* -------------------------------------------------------------------------- */
@@ -302,13 +361,7 @@ if (values['build-dir'] !== undefined) {
 /* -------------------------------------------------------------------------- */
 
 if (policy === 'site' && values['build-dir'] !== undefined) {
-  const staticDir = join(values['build-dir'], 'static')
-  const files = existsSync(staticDir)
-    ? readdirSync(staticDir, { recursive: true, encoding: 'utf8' })
-        .filter((file) => statSync(join(staticDir, file)).isFile())
-        .map((file) => file.replaceAll('\\', '/'))
-    : []
-  const assets = assetProbePaths(files)
+  const assets = assetProbePaths(staticFiles)
 
   const imagesPath = join(values['build-dir'], 'images-manifest.json')
 
@@ -320,7 +373,7 @@ if (policy === 'site' && values['build-dir'] !== undefined) {
     images: BuildImages
   }
   const image =
-    imageProbePath(files, images) ??
+    imageProbePath(staticFiles, images) ??
     usage(`no client assets under ${staticDir}`)
 
   // Plain requests only: an asset has no RSC or Server Action form.
@@ -386,7 +439,8 @@ const send = ({
           const cacheControl = response.headers['cache-control']
           const refresh = response.headers.refresh
           const contentType = response.headers['content-type'] ?? null
-          const body = Buffer.concat(chunks).toString('utf8')
+          const bytes = Buffer.concat(chunks)
+          const body = bytes.toString('utf8')
           resolve({
             status: response.statusCode ?? 0,
             gate: typeof gate === 'string' ? gate : null,
@@ -401,6 +455,8 @@ const send = ({
             }),
             contentType,
             body,
+            bytes,
+            healthy: reportsHealthy(body),
           })
         })
       },
@@ -423,6 +479,44 @@ print(
     (target === 'proxy' ? `, proxy policy ${policy}` : ''),
 )
 print(`Methods: ${methods.join(', ')}; probes: ${probes.length}\n`)
+
+// The gate does not run for build assets, so these are not gate probes: they
+// show whether the deployment under test is the build in --build-dir. Under
+// "site" the proxy must refuse them, and --expect-build-id stands in.
+if (buildId !== undefined && policy !== 'site') {
+  const files = identityFiles(staticFiles, buildId)
+  const different: string[] = []
+
+  if (!files.some((file) => file.startsWith(`${buildId}/`))) {
+    different.push(`${buildId}/ (no file of the build names it)`)
+  }
+
+  for (const file of files) {
+    try {
+      const { status, bytes } = await send({
+        method: 'GET',
+        path: assetUrl(file),
+        kind: 'plain',
+      })
+
+      if (
+        status !== 200 ||
+        !bytes.equals(readFileSync(join(staticDir, file)))
+      ) {
+        different.push(`${file} (${status})`)
+      }
+    } catch (error) {
+      different.push(`${file} (${String(error)})`)
+    }
+  }
+
+  print(
+    different.length === 0
+      ? `Build ${buildId}: the deployment serves this build (${files.length} files compared)\n`
+      : `WRONG BUILD: the deployment does not serve build ${buildId}: ${different.join(', ')}\n`,
+  )
+  buildProblems.push(...different)
+}
 
 let mismatches = 0
 const permitted5xx: string[] = []
@@ -468,6 +562,7 @@ for (const probe of probes) {
   const result = judge(expected, observed, {
     restResponse: isRestPath(normalisedPath(path)),
     baseUrl,
+    kind: probe.kind,
   })
   const redirect =
     !result.ok && observed.location !== null
@@ -523,6 +618,7 @@ const internalLinks = (html: string): string[] => {
 
 let deadLinks = 0
 let pagesChecked = 0
+let pagesUnread = 0
 
 if (values['check-links']) {
   const pages = [
@@ -558,7 +654,15 @@ if (values['check-links']) {
       observed.status !== 200 ||
       !observed.contentType?.includes('text/html')
     ) {
-      print(`  skipped  ${path.padEnd(28)} ${observed.status}, no page to read`)
+      // Only a sample address may have no page behind it.
+      const sample = routes.some(
+        (route) => route.template.includes('[') && route.samples.includes(path),
+      )
+
+      if (!sample) pagesUnread += 1
+      print(
+        `  ${sample ? 'skipped ' : 'MISMATCH'} ${path.padEnd(28)} ${observed.status}, no page to read`,
+      )
       continue
     }
 
@@ -616,9 +720,9 @@ print(
     `${mismatches} mismatches, ${permitted5xx.length} permitted-but-5xx` +
     (values['tolerate-permitted-5xx'] ? ' (tolerated)' : '') +
     `, ${redirected} expected redirects` +
-    `, ${buildProblems.length} unclassified build routes` +
+    `, ${buildProblems.length} build differences` +
     (values['check-links']
-      ? `, ${pagesChecked} pages link-checked, ${deadLinks} links to refused paths` +
+      ? `, ${pagesChecked} pages link-checked, ${pagesUnread} not readable, ${deadLinks} links to refused paths` +
         (linksUnverified ? ' (NO PAGE COULD BE READ)' : '')
       : ''),
 )
@@ -627,6 +731,7 @@ process.exit(
   mismatches === 0 &&
     buildProblems.length === 0 &&
     deadLinks === 0 &&
+    pagesUnread === 0 &&
     !linksUnverified &&
     (permitted5xx.length === 0 || values['tolerate-permitted-5xx'])
     ? 0

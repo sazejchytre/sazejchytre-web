@@ -86,11 +86,11 @@ One run-time variable decides which parts of the application a deployment
 serves. It is read from `.env` when the process starts; changing it means
 restarting the container, not rebuilding the image.
 
-| Mode            | Serves                                                                                                                                              | Refuses                                                                                                                                                                             |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PRIVATE`       | `/healthz`, `/api/cron/*` (bearer), `/admin` and `/api/*` (Payload; anonymous API reads refused, administrator session and sign-in only)            | every page and public output, known or not: **503** with a short Czech "temporarily unavailable" page; `robots.txt` answers `Disallow: /`                                           |
-| `INFORMATIONAL` | the above, plus `/`, `/historie`, `/metodika`, `/cenik`, `/kontakt`, the three legal pages, `/tipy/<slug>`, `robots.txt`, `sitemap.xml`, `llms.txt` | registration, sign-in, password and email flows, `/ucet/*`, `/auth/*`, `/predplatne`, `/webhooks/*`, and any path not in the route table: **404** with a short Czech not-found page |
-| `FULL`          | everything, unchanged behaviour                                                                                                                     | nothing                                                                                                                                                                             |
+| Mode            | Serves                                                                                                                                              | Refuses                                                                                                                                                                                                          |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PRIVATE`       | `/healthz`, `/api/cron/*` (bearer), `/admin` and `/api/*` (Payload; anonymous API reads refused, administrator session and sign-in only)            | every page and public output, known or not, and every `/_next/` path except the build's client assets: **503** with a short Czech "temporarily unavailable" page; `robots.txt` answers `Disallow: /`             |
+| `INFORMATIONAL` | the above, plus `/`, `/historie`, `/metodika`, `/cenik`, `/kontakt`, the three legal pages, `/tipy/<slug>`, `robots.txt`, `sitemap.xml`, `llms.txt` | registration, sign-in, password and email flows, `/ucet/*`, `/auth/*`, `/predplatne`, `/webhooks/*`, `/nahled/*`, `/_next/image`, and any path not in the route table: **404** with a short Czech not-found page |
+| `FULL`          | everything else, unchanged behaviour                                                                                                                | `/nahled/*`: **404** with the same page                                                                                                                                                                          |
 
 Rules that hold in every mode:
 
@@ -118,6 +118,21 @@ Rules that hold in every mode:
   HTML (no script, stylesheet or image) in
   `src/lib/launch-gate/responses.ts`; `responses.test.ts` checks their copy
   against the copy rules.
+- **No design preview in production.** `/nahled/*` draws synthetic data. A
+  production build refuses it in every mode, `FULL` included; the dev server
+  serves it in `FULL` only. The preview pages keep their own check
+  (`src/lib/design/preview-gate.ts`) underneath. The gate takes "dev server"
+  from the build and from the runtime together, so starting a production
+  build with `NODE_ENV=development` does not open anything.
+- **Next's own paths.** The gate runs for every path under `/_next/` except
+  `/_next/static/`. Outside `FULL` it refuses them all; nothing in a
+  production build needs one. `/_next/static/*` is served without the gate in
+  every mode, `PRIVATE` included: those files hold code, styles and fonts, no
+  data. A file the build does not have answers a plain-text 404 "Not Found"
+  without the gate marker. The image optimiser (`/_next/image`) is unused, so
+  it is refused outside `FULL`; `routes.test.ts` fails when something imports
+  `next/image`. Decide whether to
+  disable it before `FULL` is used in production.
 - **Refusals are `Cache-Control: no-store`, `X-Robots-Tag: noindex`** and
   carry `x-launch-gate: <reason>`. Every response the gate handled, passed
   or refused, carries `x-launch-gate-seen: 1`, which lets the verification
@@ -154,6 +169,9 @@ tested in CI and depends on VPS Centrum configuration that is not verified
 yet. The reverse proxy is the second layer, not the only one.
 
 ### Verified locally vs. to be verified on the server
+
+The results below are those of the dates given, on the builds of those days.
+The current ones are in the pull request.
 
 **Verified locally** (2026-11-28, production build of this branch, marked
 disposable local Postgres): `node src/scripts/verify-launch-gate.ts
@@ -209,12 +227,12 @@ script's proxy mode (next section).
 
 ### Verification script: targets and proxy policies
 
-| Invocation                            | Use it                                                       | Passes when                                                                                                                                                                                                                                  |
-| ------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--target app` (default)              | against the container port, on the host                      | every answer is the application's (`x-launch-gate-seen`) and is what the gate decides for the mode; each cron route refuses the anonymous probe                                                                                              |
-| `--target proxy --proxy-policy none`  | through the public host, from an allowlisted client          | the same as `app`                                                                                                                                                                                                                            |
-| `--target proxy --proxy-policy admin` | through the public host, from a client outside the allowlist | `/admin` and `/api/*` are refused **by the proxy** (401, 403 or 404 without the gate marker); an application answer there fails, whatever its status. `/api/cron/*` is refused by the proxy or by the route itself. Everything else as `app` |
-| `--target proxy --proxy-policy site`  | a non-public host (staging, closed production)               | every path except `/healthz`, `/api/cron/*` included, is refused by the proxy with 401, 403 or 404; the build's client assets and `/_next/image` are refused with 401 or 403; `/healthz` reaches the application. Needs `--build-dir`        |
+| Invocation                            | Use it                                                       | Passes when                                                                                                                                                                                                                                                   |
+| ------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--target app` (default)              | against the container port, on the host                      | every answer is the application's (`x-launch-gate-seen`) and is what the gate decides for the mode; each cron route refuses the anonymous probe                                                                                                               |
+| `--target proxy --proxy-policy none`  | through the public host, from an allowlisted client          | the same as `app`                                                                                                                                                                                                                                             |
+| `--target proxy --proxy-policy admin` | through the public host, from a client outside the allowlist | `/admin` and `/api/*` are refused **by the proxy** (401, 403 or 404 without the gate marker); an application answer there fails, whatever its status. `/api/cron/*` is refused by the proxy or by the route itself. Everything else as `app`                  |
+| `--target proxy --proxy-policy site`  | a non-public host (staging, closed production)               | every path except `/healthz`, `/api/cron/*` included, is refused by the proxy with 401, 403 or 404; the build's client assets and `/_next/image` are refused with 401 or 403; `/healthz` reaches the application. Needs `--build-dir` and `--expect-build-id` |
 
 A proxy refusal of a public page under `admin` fails too: that would be a
 different policy. Every REST answer the application gives must carry
@@ -222,6 +240,23 @@ different policy. Every REST answer the application gives must carry
 "permitted but 5xx" and fails the run unless `--tolerate-permitted-5xx` is
 given; a route the gate must refuse that answers 5xx is always a mismatch.
 `--host-header <host>` repeats the run with another `Host`.
+
+**Health check.** GET must answer 200 with a body that reports `status: ok`
+and `database: up`; HEAD must answer 200. Anything else, 5xx included, is a
+mismatch, and `--tolerate-permitted-5xx` does not cover it.
+
+**Pages and documents with a fixed address** (`FIXED_ADDRESSES` in
+`verification.ts`) must answer 200 to GET and HEAD wherever the gate passes
+them. A 4xx is accepted only from sample addresses (`/tipy/<sample>`) and
+anonymous API calls. With `--check-links`, a fixed page that cannot be read
+fails the run.
+
+**Which build.** With `--build-dir` the script compares the routes of that
+build with the source tree, both ways, and requests the build's own client
+files from the deployment: they must come back byte for byte, or the run fails
+with `WRONG BUILD`. Under `site` the proxy refuses those files, so the run
+needs `--expect-build-id` with the id a `--target app` run confirmed on the
+host; it must equal the `BUILD_ID` in `--build-dir`.
 
 **Cron routes.** Where the application answers a cron route, it must refuse
 the anonymous probe: 404 to GET and HEAD, the framework's 204 to OPTIONS,
@@ -244,6 +279,10 @@ them counts as the route working:
 | ----------------------------------------- | ------------------------------------ |
 | `/ucet`, `/ucet/doklady`, `…/zabezpeceni` | `/prihlaseni`                        |
 | `/admin` and below, except the sign-in    | `/admin/login` (may name the return) |
+
+These pages must send an anonymous visitor there: a GET that shows anything
+else, a 200 or a 404 alike, is a mismatch. A prefetch may answer with the page
+shell, which carries no data, and a HEAD answer has no body to read.
 
 An expected redirect (by 200 body or by 307, same origin) is marked
 `REDIRECT`, counted and listed apart from the answers "as expected", and does
@@ -285,8 +324,9 @@ The script tells the application's answers from the proxy's by the
 - Redirects are read from the status, the `Refresh` header, a refresh element
   and the framework's digest. A redirect a page script performs on its own is
   not recognised, and a HEAD answer has no body to read.
-- A passed route that answers 4xx, or a 200 showing a not-found page, counts
-  as passed: the probes use sample addresses and no session.
+- A sample address (`/tipy/<sample>`) or an anonymous API call that answers
+  4xx counts as passed, and so does any page that answers 200 while showing a
+  not-found text: the probes use no real record and no session.
 - It sees the host from one client address, at one moment. A restriction by
   address must be checked from outside the allowlist.
 
@@ -354,7 +394,8 @@ done yet):
    host and keep its summary line with the deploy record:
    `node src/scripts/verify-launch-gate.ts --base-url https://<host> --mode <MODE> --target proxy --proxy-policy <policy>`,
    and on the host against the container port with `--target app`.
-   With `--proxy-policy site`, add `--build-dir <.next of the deployed build>`.
+   Add `--build-dir <.next of the deployed build>` to both, and with
+   `--proxy-policy site` also `--expect-build-id <id>`.
    Add `--check-links` in `INFORMATIONAL` (it fails if no public page could
    be read). Do not use `--tolerate-permitted-5xx` on a real host. Add
    `--include-unsafe-methods` only on staging: it sends anonymous empty

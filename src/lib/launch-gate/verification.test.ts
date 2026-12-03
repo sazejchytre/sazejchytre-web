@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -25,8 +27,13 @@ import {
   appExpectation,
   assetProbePaths,
   canonicalPath,
+  FIXED_ADDRESSES,
+  assetUrl,
+  compareBuildRoutes,
   cronRejectionStatus,
   expectationFor,
+  identityFiles,
+  reportsHealthy,
   followUp,
   imageProbePath,
   isRestPath,
@@ -72,6 +79,11 @@ const proxy = (status: number): Observation => ({
 })
 
 const REST_OK = 'private, no-store'
+
+/** The health check of a healthy application. */
+const HEALTHY_ANSWER: Observation = { ...app(200), healthy: true }
+
+const APP_DIR = fileURLToPath(new URL('../../app', import.meta.url))
 
 const verdict = (
   observed: Observation,
@@ -180,7 +192,7 @@ describe('proxy policy "admin": a correctly restricted proxy passes', () => {
 
   it('requires the health check to reach the application', () => {
     assert.equal(
-      verdict(app(200), { mode: 'PRIVATE', path: '/healthz' }).ok,
+      verdict(HEALTHY_ANSWER, { mode: 'PRIVATE', path: '/healthz' }).ok,
       true,
     )
     assert.equal(
@@ -308,7 +320,7 @@ describe('proxy policy "site": a non-public host', () => {
     }
 
     assert.equal(
-      verdict(app(200), {
+      verdict(HEALTHY_ANSWER, {
         mode: 'INFORMATIONAL',
         path: '/healthz',
         policy: 'site',
@@ -423,10 +435,250 @@ describe('the REST cache rule', () => {
 })
 
 /* -------------------------------------------------------------------------- */
+/* Answers that do not show a working route                                   */
+/* -------------------------------------------------------------------------- */
+
+const direct = (
+  observed: Observation,
+  mode: string,
+  path: string,
+  method = 'GET',
+  kind: ProbeKind = 'plain',
+) =>
+  judge(
+    expectationFor({
+      mode,
+      method,
+      rawPath: path,
+      target: 'app',
+      policy: 'none',
+    }),
+    observed,
+    { restResponse: isRestPath(normalisedPath(path)), kind },
+  )
+
+describe('the health check', () => {
+  const healthy = (status: number): Observation => ({
+    ...app(status),
+    healthy: true,
+  })
+
+  it('passes only when it reports a healthy application', () => {
+    for (const mode of LAUNCH_MODES) {
+      for (const status of [200, ...STATUSES, 204, 304, 504]) {
+        for (const method of ['GET', 'HEAD']) {
+          const result = direct(healthy(status), mode, '/healthz', method)
+
+          assert.equal(result.ok, status === 200, `${method} ${status}`)
+          // Never "passed, but 5xx": that could be tolerated.
+          assert.equal(result.ok && result.serverError, false)
+        }
+      }
+      assert.equal(direct(app(200), mode, '/healthz').ok, false)
+      assert.equal(
+        direct({ ...healthy(200), softRedirects: ['/'] }, mode, '/healthz').ok,
+        false,
+      )
+    }
+  })
+
+  it('is judged the same through a proxy that restricts the rest', () => {
+    for (const policy of ['none', 'admin', 'site'] as const) {
+      for (const [observed, ok] of [
+        [healthy(200), true],
+        [healthy(404), false],
+        [healthy(503), false],
+        [app(200), false],
+        [proxy(200), false],
+      ] as const) {
+        assert.equal(
+          verdict(observed, { mode: 'PRIVATE', path: '/healthz', policy }).ok,
+          ok,
+          `${policy} ${observed.status}`,
+        )
+      }
+    }
+  })
+
+  it('reads the body of the real route', () => {
+    assert.equal(
+      reportsHealthy('{"status":"ok","version":"0.1.0","database":"up"}'),
+      true,
+    )
+    for (const body of [
+      '',
+      'ok',
+      'null',
+      '"ok"',
+      '{}',
+      '{"status":"ok"}',
+      '{"status":"degraded","database":"down"}',
+      '{"status":"ok","database":"down"}',
+      '{"status":"degraded","database":"up"}',
+    ]) {
+      assert.equal(reportsHealthy(body), false, body)
+    }
+
+    const route = readFileSync(`${APP_DIR}/healthz/route.ts`, 'utf8')
+    assert.match(route, /status: databaseUp \? 'ok' : 'degraded'/)
+    assert.match(route, /database: databaseUp \? 'up' : 'down'/)
+    assert.match(route, /status: databaseUp \? 200 : 503/)
+  })
+})
+
+describe('addresses that must work', () => {
+  const PAGES = discoverAppRoutes(APP_DIR).filter(
+    (route) => route.kind !== 'route' || route.template.endsWith('.txt'),
+  )
+
+  it('are every page and document without a variable part', () => {
+    const redirecting = (path: string) =>
+      EXPECTED_REDIRECTS.some((rule) => rule.from.test(path))
+
+    const fixed = PAGES.map((route) => route.template).filter(
+      (template) =>
+        !template.includes('[') &&
+        !redirecting(template) &&
+        // Never served by a production build.
+        classifyPath(template)?.area !== 'preview',
+    )
+
+    // The sign-in page of the admin panel has no route file of its own.
+    assert.deepEqual(
+      [...FIXED_ADDRESSES].sort(),
+      [...fixed, '/admin/login'].sort(),
+    )
+  })
+
+  it('must answer 200 to GET and HEAD wherever the gate passes them', () => {
+    for (const mode of LAUNCH_MODES) {
+      for (const path of FIXED_ADDRESSES) {
+        if (appExpectation(mode, 'GET', path).kind !== 'pass') continue
+
+        for (const method of ['GET', 'HEAD']) {
+          for (const kind of ['plain', 'rsc', 'prefetch'] as const) {
+            for (const status of [200, 204, 400, 401, 403, 404, 410, 429]) {
+              assert.equal(
+                direct(app(status), mode, path, method, kind).ok,
+                status === 200,
+                `${mode} ${method} ${kind} ${path} ${status}`,
+              )
+            }
+          }
+        }
+      }
+    }
+  })
+
+  it('leave a 4xx to sample addresses and anonymous API calls', () => {
+    for (const path of ['/tipy/sample-slug', '/ucet/doklady/sample-id']) {
+      assert.equal(direct(app(404), 'FULL', path).ok, true, path)
+    }
+    assert.equal(direct(app(403, null, REST_OK), 'FULL', '/api/users').ok, true)
+  })
+})
+
+describe('a page for signed-in visitors', () => {
+  const GUARDED = [
+    ['FULL', '/ucet'],
+    ['FULL', '/ucet/doklady'],
+    ['FULL', '/ucet/zabezpeceni'],
+    ['PRIVATE', '/admin'],
+    ['INFORMATIONAL', '/admin/collections/users'],
+    ['FULL', '/admin/account'],
+  ] as const
+
+  it('must not be shown to an anonymous one', () => {
+    for (const [mode, path] of GUARDED) {
+      for (const kind of ['plain', 'rsc'] as const) {
+        for (const status of [200, 204, 401, 403, 404]) {
+          const result = direct(app(status), mode, path, 'GET', kind)
+
+          assert.equal(result.ok, false, `${mode} ${path} ${kind} ${status}`)
+          assert.match(result.note, /to an anonymous visitor/)
+        }
+      }
+    }
+  })
+
+  it('may answer a prefetch with its shell, and HEAD without a body', () => {
+    for (const [mode, path] of GUARDED) {
+      assert.equal(direct(app(200), mode, path, 'GET', 'prefetch').ok, true)
+      assert.equal(direct(app(200), mode, path, 'HEAD').ok, true)
+    }
+  })
+})
+
+describe('design previews', () => {
+  it('must be refused by the gate in every mode', () => {
+    for (const mode of LAUNCH_MODES) {
+      for (const path of [
+        '/nahled',
+        '/nahled/homepage',
+        '/historie/../nahled/homepage',
+        '/_next/data/build/nahled/homepage.json',
+      ]) {
+        for (const method of HTTP_METHODS) {
+          for (const observed of [app(200), app(404), app(500)]) {
+            assert.equal(direct(observed, mode, path, method).ok, false)
+          }
+          assert.equal(
+            direct(
+              mode === 'PRIVATE' ? app(503, 'private') : app(404, 'not-found'),
+              mode,
+              path,
+              method,
+            ).ok,
+            true,
+            `${mode} ${method} ${path}`,
+          )
+        }
+      }
+    }
+  })
+
+  it('must not be found under another spelling either', () => {
+    for (const path of ['/n%61hled/homepage', '/NAHLED/homepage', '//nahled']) {
+      for (const method of ['GET', 'HEAD']) {
+        assert.equal(direct(app(404), 'FULL', path, method).ok, true, path)
+        for (const observed of [app(200), app(500), app(403)]) {
+          assert.equal(direct(observed, 'FULL', path, method).ok, false, path)
+        }
+      }
+    }
+  })
+})
+
+describe('build identity', () => {
+  it('names the files that belong to one build only', () => {
+    assert.deepEqual(
+      identityFiles(
+        [
+          'chunks/a.js',
+          'chunks/b.js',
+          'id/_ssgManifest.js',
+          'id/_buildManifest.js',
+        ],
+        'id',
+      ),
+      ['id/_buildManifest.js', 'id/_ssgManifest.js', 'chunks/a.js'],
+    )
+    assert.deepEqual(identityFiles([], 'id'), [])
+    assert.equal(assetUrl('a b/c.js'), '/_next/static/a%20b/c.js')
+  })
+
+  it('finds routes that only one of build and source has', () => {
+    assert.deepEqual(
+      compareBuildRoutes(['/', '/old', '/_not-found'], ['/', '/new']),
+      { unknown: ['/old'], missing: ['/new'] },
+    )
+  })
+})
+
+/* -------------------------------------------------------------------------- */
 /* Cron routes                                                                */
 /* -------------------------------------------------------------------------- */
 
-const APP_DIR = fileURLToPath(new URL('../../app', import.meta.url))
 const CRON_ROUTES = discoverAppRoutes(APP_DIR).filter((route) =>
   route.template.startsWith('/api/cron/'),
 )
@@ -1418,6 +1670,7 @@ describe('a redirect on a passed route', () => {
       assert.deepEqual(appExpectation('FULL', 'GET', path), {
         kind: 'pass',
         redirect: { to: '/prihlaseni', parameters: [] },
+        redirectRequired: true,
       })
     }
     assert.deepEqual(
@@ -1528,19 +1781,58 @@ describe('the verification script', () => {
     assert.match(run.stderr, /--build-dir/)
   })
 
+  it('refuses to run the "site" policy without knowing the deployed build', () => {
+    const run = spawnSync(
+      process.execPath,
+      [
+        SCRIPT,
+        ...['--base-url', 'http://127.0.0.1:9', '--mode', 'PRIVATE'],
+        ...['--target', 'proxy', '--proxy-policy', 'site'],
+        ...['--build-dir', '.next'],
+      ],
+      { encoding: 'utf8', timeout: 60_000 },
+    )
+
+    assert.equal(run.status, 2)
+    assert.match(run.stderr, /--expect-build-id/)
+  })
+
   // The rules above, wired up: the script against a local stand-in server.
   describe('against a server', () => {
     let build: string
+
+    const BUILD_ID = 'synthetic-build-id'
+
+    /** What the script reads of a build of this source tree. */
+    const writeBuild = (dir: string) => {
+      mkdirSync(join(dir, 'static', BUILD_ID), { recursive: true })
+      writeFileSync(join(dir, 'BUILD_ID'), BUILD_ID)
+      writeFileSync(
+        join(dir, 'static', BUILD_ID, '_buildManifest.js'),
+        `self.__BUILD_MANIFEST="${dir.replaceAll('\\', '/')}"`,
+      )
+      writeFileSync(
+        join(dir, 'app-path-routes-manifest.json'),
+        JSON.stringify(
+          Object.fromEntries(
+            discoverAppRoutes(APP_DIR).map(({ file, template }) => [
+              file,
+              template,
+            ]),
+          ),
+        ),
+      )
+      writeFileSync(
+        join(dir, 'images-manifest.json'),
+        JSON.stringify({ images: { imageSizes: [32], qualities: [75] } }),
+      )
+    }
 
     before(() => {
       build = mkdtempSync(join(tmpdir(), 'launch-gate-build-'))
       mkdirSync(join(build, 'static', 'media'), { recursive: true })
       writeFileSync(join(build, 'static', 'media', 'pixel.png'), '')
-      writeFileSync(join(build, 'app-path-routes-manifest.json'), '{}')
-      writeFileSync(
-        join(build, 'images-manifest.json'),
-        JSON.stringify({ images: { imageSizes: [32], qualities: [75] } }),
-      )
+      writeBuild(build)
     })
 
     after(() => rmSync(build, { recursive: true, force: true }))
@@ -1575,6 +1867,7 @@ describe('the verification script', () => {
     }
 
     const SEEN = { 'x-launch-gate-seen': '1' }
+    const HEALTHY = JSON.stringify({ status: 'ok', database: 'up' })
 
     /** A proxy refusing all but the health check, and what it lets through. */
     const restricted =
@@ -1582,7 +1875,7 @@ describe('the verification script', () => {
       (request, response) => {
         if (request.url === '/healthz') {
           if (request.method === 'GET' || request.method === 'HEAD') {
-            response.writeHead(200, SEEN).end()
+            response.writeHead(200, SEEN).end(HEALTHY)
           } else {
             response
               .writeHead(405, { ...SEEN, 'x-launch-gate': 'method' })
@@ -1601,6 +1894,7 @@ describe('the verification script', () => {
       verify(listener, [
         ...SITE,
         ...['--proxy-policy', 'site', '--build-dir', build],
+        ...['--expect-build-id', BUILD_ID],
       ])
 
     it('passes a "site" proxy that refuses the image optimiser too', async () => {
@@ -1633,13 +1927,13 @@ describe('the verification script', () => {
       const incomplete = mkdtempSync(join(tmpdir(), 'launch-gate-build-'))
 
       try {
-        mkdirSync(join(incomplete, 'static'))
-        writeFileSync(join(incomplete, 'static', 'a.js'), '')
-        writeFileSync(join(incomplete, 'app-path-routes-manifest.json'), '{}')
+        writeBuild(incomplete)
+        rmSync(join(incomplete, 'images-manifest.json'))
 
         const run = await verify(restricted(), [
           ...SITE,
           ...['--proxy-policy', 'site', '--build-dir', incomplete],
+          ...['--expect-build-id', BUILD_ID],
         ])
 
         assert.equal(run.status, 2, run.output)
@@ -1667,6 +1961,17 @@ describe('the verification script', () => {
           ...SEEN,
           'cache-control': REST_OK,
           'content-type': 'text/html; charset=utf-8',
+        }
+
+        if (request.url?.startsWith('/_next/static/')) {
+          const file = join(
+            build,
+            decodeURIComponent(request.url.slice('/_next/'.length)),
+          )
+          // As the framework serves them: without the gate marker.
+          if (existsSync(file)) response.writeHead(200).end(readFileSync(file))
+          else response.writeHead(404).end()
+          return
         }
 
         if (method === 'GET' && pathname === replaced?.path) {
@@ -1704,6 +2009,11 @@ describe('the verification script', () => {
           return
         }
 
+        if (expected.kind === 'health') {
+          response.writeHead(200, headers).end(HEALTHY)
+          return
+        }
+
         if (expected.kind !== 'pass') {
           response.writeHead(expected.status, {
             ...headers,
@@ -1722,8 +2032,165 @@ describe('the verification script', () => {
         )
       }
 
-    const verifyApplication = (listener: RequestListener) =>
-      verify(listener, ['--mode', 'FULL'])
+    const verifyApplication = (
+      listener: RequestListener,
+      args: readonly string[] = [],
+    ) => verify(listener, ['--mode', 'FULL', ...args])
+
+    it('fails an unhealthy application, and cannot be told to tolerate it', async () => {
+      for (const health of [
+        { status: 503, body: '{"status":"degraded","database":"down"}' },
+        { status: 500 },
+        { status: 404, body: HEALTHY },
+        { status: 200, body: '{"status":"degraded","database":"down"}' },
+        { status: 200, body: '<html>ok</html>' },
+      ]) {
+        const run = await verifyApplication(
+          application({ path: '/healthz', ...health }),
+          ['--tolerate-permitted-5xx'],
+        )
+
+        assert.equal(run.status, 1, run.output)
+        assert.match(run.output, /^MISMATCH GET +plain +\/healthz .*UNHEALTHY/m)
+      }
+    })
+
+    it('fails a fixed page or document that does not answer 200', async () => {
+      for (const path of ['/cenik', '/prihlaseni', '/sitemap.xml']) {
+        for (const status of [400, 401, 403, 404, 410, 204]) {
+          const run = await verifyApplication(application({ path, status }), [
+            '--tolerate-permitted-5xx',
+          ])
+
+          assert.equal(run.status, 1, `${path} ${status}`)
+          assert.match(
+            run.output,
+            new RegExp(`^MISMATCH GET +plain +${path} .*does not work`, 'm'),
+          )
+        }
+      }
+    })
+
+    it('fails an account or admin page shown to an anonymous visitor', async () => {
+      for (const path of ['/ucet', '/ucet/doklady', '/admin']) {
+        for (const status of [200, 404]) {
+          const run = await verifyApplication(application({ path, status }))
+
+          assert.equal(run.status, 1, run.output)
+          assert.match(
+            run.output,
+            new RegExp(
+              `^MISMATCH GET +plain +${path} .*to an anonymous visitor instead of redirecting`,
+              'm',
+            ),
+          )
+        }
+      }
+    })
+
+    it('fails a page whose links it could not read', async () => {
+      const run = await verifyApplication(
+        application({
+          path: '/cenik',
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        }),
+        ['--check-links'],
+      )
+
+      assert.equal(run.status, 1, run.output)
+      assert.match(run.output, /, 1 not readable, /)
+    })
+
+    it('passes the build the deployment serves', async () => {
+      const run = await verifyApplication(application(), [
+        ...['--build-dir', build, '--expect-build-id', BUILD_ID],
+      ])
+
+      assert.equal(run.status, 0, run.output)
+      assert.match(
+        run.output,
+        /^Build synthetic-build-id: the deployment serves this build \(\d+ files compared\)$/m,
+      )
+    })
+
+    it('fails any other build', async () => {
+      const other = mkdtempSync(join(tmpdir(), 'launch-gate-build-'))
+
+      try {
+        // The same id, with other contents.
+        writeBuild(other)
+        const contents = await verifyApplication(application(), [
+          ...['--build-dir', other],
+        ])
+        assert.equal(contents.status, 1, contents.output)
+        assert.match(contents.output, /^WRONG BUILD: the deployment does not/m)
+
+        // Another id, which the deployment has no files for.
+        renameSync(
+          join(other, 'static', BUILD_ID),
+          join(other, 'static', 'stale-build-id'),
+        )
+        writeFileSync(join(other, 'BUILD_ID'), 'stale-build-id')
+        const id = await verifyApplication(application(), [
+          ...['--build-dir', other],
+        ])
+        assert.equal(id.status, 1, id.output)
+        assert.match(id.output, /stale-build-id\/_buildManifest\.js \(404\)/)
+
+        // Not the one that was announced, wherever it is run from.
+        for (const args of [
+          ['--mode', 'FULL'],
+          [...SITE, '--proxy-policy', 'site'],
+        ]) {
+          const run = await verify(
+            args.includes('site') ? restricted() : application(),
+            [...args, ...['--build-dir', other, '--expect-build-id', BUILD_ID]],
+          )
+          assert.equal(run.status, 1, run.output)
+          assert.match(run.output, /^WRONG BUILD: expected synthetic-build-id/m)
+        }
+      } finally {
+        rmSync(other, { recursive: true, force: true })
+      }
+    })
+
+    it('fails a build made from another source tree', async () => {
+      const other = mkdtempSync(join(tmpdir(), 'launch-gate-build-'))
+
+      try {
+        writeBuild(other)
+        writeFileSync(
+          join(other, 'app-path-routes-manifest.json'),
+          JSON.stringify({ 'page.tsx': '/', 'x/page.tsx': '/removed' }),
+        )
+        const run = await verifyApplication(application(), [
+          ...['--build-dir', other],
+        ])
+
+        assert.equal(run.status, 1, run.output)
+        assert.match(run.output, /^ {2}UNKNOWN \/removed$/m)
+        assert.match(run.output, /^ {2}MISSING \/nahled\/homepage /m)
+      } finally {
+        rmSync(other, { recursive: true, force: true })
+      }
+    })
+
+    it('refuses a build without an id', async () => {
+      const other = mkdtempSync(join(tmpdir(), 'launch-gate-build-'))
+
+      try {
+        writeBuild(other)
+        rmSync(join(other, 'BUILD_ID'))
+        const run = await verifyApplication(application(), [
+          ...['--build-dir', other],
+        ])
+        assert.equal(run.status, 2, run.output)
+        assert.match(run.output, /no build id/)
+      } finally {
+        rmSync(other, { recursive: true, force: true })
+      }
+    })
 
     it('reports expected redirects apart from what it verified', async () => {
       const run = await verifyApplication(application())

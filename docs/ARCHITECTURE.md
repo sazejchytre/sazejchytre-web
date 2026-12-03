@@ -53,7 +53,8 @@ which areas a deployment serves. Enforcement points, in request order:
    `/_next/static`. The decision (`src/lib/launch-gate/decide.ts`) is a pure
    function of mode, method and pathname over an allowlist
    (`src/lib/launch-gate/routes.ts`): a path that matches no rule is refused
-   outside `FULL`. Every refusal is answered there in full (no rewrite or
+   outside `FULL`, and design previews (`/nahled/*`) are refused by a production
+   build in `FULL` too. Every refusal is answered there in full (no rewrite or
    redirect), so it does not depend on host names.
 2. `src/app/(payload)/api/[...slug]/route.ts` wraps Payload's REST handlers
    in the REST guard (`src/lib/launch-gate/rest-guard.ts`): in `PRIVATE` mode

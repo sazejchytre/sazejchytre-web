@@ -73,6 +73,16 @@
  * evidence that the path works: it is reported separately (`serverError`),
  * never as "as expected". A path the gate must refuse that answers anything
  * other than the gate's own refusal, a 5xx included, is a mismatch.
+ *
+ * Nor is an answer other than the one a working route gives:
+ *
+ *   - the health check must report a healthy application. Anything else, a
+ *     5xx included, is a mismatch that cannot be tolerated;
+ *   - a page or document with a fixed address must answer 200
+ *     (`FIXED_ADDRESSES`). A 4xx is accepted only where the probe uses a
+ *     sample address or an anonymous API call;
+ *   - the account area and the admin panel must send an anonymous visitor to
+ *     sign in (`EXPECTED_REDIRECTS`). Showing the page is a mismatch.
  */
 import { decide } from './decide.ts'
 import { resolveLaunchMode, type LaunchMode } from './modes.ts'
@@ -174,6 +184,36 @@ export const EXPECTED_REDIRECTS: readonly (ExpectedRedirect & {
 ]
 
 /**
+ * Addresses with nothing variable in them: wherever the gate passes one, a
+ * GET or HEAD must be answered 200. `verification.test.ts` holds this list to
+ * the pages and documents under `src/app`.
+ */
+export const FIXED_ADDRESSES: ReadonlySet<string> = new Set([
+  '/',
+  '/admin/login',
+  '/cenik',
+  '/cookies',
+  '/historie',
+  '/kontakt',
+  '/llms.txt',
+  '/metodika',
+  '/obchodni-podminky',
+  '/obnova-hesla',
+  '/ochrana-osobnich-udaju',
+  '/overeni-emailu',
+  '/predplatne',
+  '/prihlaseni',
+  '/prihlaseni/dvoufazove',
+  '/registrace',
+  '/robots.txt',
+  '/sitemap.xml',
+  '/zapomenute-heslo',
+])
+
+const isRead = (method: string): boolean =>
+  ['GET', 'HEAD'].includes(method.toUpperCase())
+
+/**
  * What a cron route answers a caller without the bearer secret. GET, and HEAD
  * which the framework derives from it, reach the handler, which refuses with
  * 404; OPTIONS is the framework's own empty 204; no other method is exported,
@@ -193,7 +233,19 @@ export const cronRejectionStatus = (method: string): number => {
 
 /** The application's answer, as the gate decides it. */
 export type AppExpectation =
-  | { kind: 'pass'; redirect?: ExpectedRedirect }
+  /** The health check, which must report a healthy application. */
+  | { kind: 'health'; body: boolean }
+  | {
+      kind: 'pass'
+      /** The only status that shows the route works. */
+      status?: number
+      redirect?: ExpectedRedirect
+      /**
+       * Without the redirect, the route let an anonymous visitor in. A
+       * prefetch is exempt: it carries the shell of the page, not the page.
+       */
+      redirectRequired?: boolean
+    }
   | { kind: 'refused'; status: number; reason: string }
   /** Refused by the framework after the gate passed it (e.g. 405). */
   | { kind: 'framework'; status: number }
@@ -218,6 +270,26 @@ export type Observation = {
   location: string | null
   /** Where the answer redirects other than by status: see `softRedirects`. */
   softRedirects: readonly string[]
+  /** For the health check: does the body report a healthy application? */
+  healthy?: boolean
+}
+
+/** Reads the body of `src/app/healthz/route.ts`. */
+export const reportsHealthy = (body: string): boolean => {
+  try {
+    const report: unknown = JSON.parse(body)
+
+    return (
+      typeof report === 'object' &&
+      report !== null &&
+      'status' in report &&
+      report.status === 'ok' &&
+      'database' in report &&
+      report.database === 'up'
+    )
+  } catch {
+    return false
+  }
 }
 
 export type Verdict =
@@ -230,10 +302,21 @@ export type Verdict =
     }
   | { ok: false; note: string }
 
-/** The path the server classifies: dot segments resolved, as Next does. */
-export const normalisedPath = (rawPath: string): string =>
+const PAGE_DATA = /^\/_next\/data\/[^/]+\/(.+)\.json$/
+
+/**
+ * The path the server classifies: dot segments resolved, and a page-data
+ * request read as the page it names, as Next does.
+ */
+export const normalisedPath = (rawPath: string): string => {
   // Concatenated: `new URL('//x', base)` would read `//x` as a host.
-  new URL(`http://verification.invalid${rawPath}`).pathname
+  const { pathname } = new URL(`http://verification.invalid${rawPath}`)
+  const page = PAGE_DATA.exec(pathname)?.[1]
+
+  if (page === undefined) return pathname
+
+  return page === 'index' ? '/' : `/${page}`
+}
 
 export const probeCategory = (pathname: string): ProbeCategory => {
   const rule = classifyPath(pathname)
@@ -251,6 +334,14 @@ export const probeCategory = (pathname: string): ProbeCategory => {
 const isAdministrative = (category: ProbeCategory): boolean =>
   category === 'administration' || category === 'payload-api'
 
+const spellsPreview = (pathname: string): boolean => {
+  try {
+    return /^\/+nahled/i.test(decodeURIComponent(pathname))
+  } catch {
+    return false
+  }
+}
+
 export const appExpectation = (
   mode: LaunchMode,
   method: string,
@@ -264,6 +355,10 @@ export const appExpectation = (
       status: STATUS_BY_REASON[decision.reason] ?? 0,
       reason: decision.reason,
     }
+  }
+
+  if (decision.rule?.name === 'health' && isRead(method)) {
+    return { kind: 'health', body: method.toUpperCase() === 'GET' }
   }
 
   if (decision.rule?.name === 'cron') {
@@ -281,14 +376,30 @@ export const appExpectation = (
     }
   }
 
+  // The gate knows the previews by their own spelling. Any other that the
+  // framework could resolve to one must find nothing behind it.
+  if (
+    decision.rule === undefined &&
+    isRead(method) &&
+    spellsPreview(pathname)
+  ) {
+    return { kind: 'framework', status: 404 }
+  }
+
   const redirect = EXPECTED_REDIRECTS.find((rule) => rule.from.test(pathname))
 
-  return redirect === undefined
-    ? { kind: 'pass' }
-    : {
-        kind: 'pass',
-        redirect: { to: redirect.to, parameters: redirect.parameters },
-      }
+  if (redirect !== undefined) {
+    return {
+      kind: 'pass',
+      redirect: { to: redirect.to, parameters: redirect.parameters },
+      // Pages answer a GET. A HEAD answer has no body to carry a redirect.
+      ...(method.toUpperCase() === 'GET' && { redirectRequired: true }),
+    }
+  }
+
+  return FIXED_ADDRESSES.has(pathname) && isRead(method)
+    ? { kind: 'pass', status: 200 }
+    : { kind: 'pass' }
 }
 
 export const expectationFor = ({
@@ -405,7 +516,11 @@ const judgeRedirect = (
 const judgeApp = (
   app: AppExpectation,
   observed: Observation,
-  { restCacheRule, baseUrl }: { restCacheRule: boolean; baseUrl: string },
+  {
+    restCacheRule,
+    baseUrl,
+    kind,
+  }: { restCacheRule: boolean; baseUrl: string; kind: ProbeKind },
 ): Verdict => {
   if (!observed.seen) {
     return {
@@ -429,6 +544,26 @@ const judgeApp = (
   }
 
   switch (app.kind) {
+    case 'health':
+      if (
+        (observed.status >= 300 && observed.status < 400) ||
+        observed.softRedirects.length > 0
+      ) {
+        return judgeRedirect(undefined, observed, baseUrl)
+      }
+      if (observed.gate !== null || observed.status !== 200) {
+        return {
+          ok: false,
+          note: `UNHEALTHY: the health check answered ${observed.status} ${observed.gate ?? ''}`.trim(),
+        }
+      }
+      return app.body && observed.healthy !== true
+        ? {
+            ok: false,
+            note: 'UNHEALTHY: the health check answered 200 without reporting a healthy application',
+          }
+        : { ok: true, serverError: false, note: 'healthy, 200' }
+
     case 'pass':
       if (observed.gate !== null) {
         return {
@@ -448,6 +583,22 @@ const judgeApp = (
         observed.softRedirects.length > 0
       ) {
         return judgeRedirect(app.redirect, observed, baseUrl)
+      }
+      if (
+        app.redirect !== undefined &&
+        app.redirectRequired === true &&
+        kind !== 'prefetch'
+      ) {
+        return {
+          ok: false,
+          note: `answered ${observed.status} to an anonymous visitor instead of redirecting to ${app.redirect.to}`,
+        }
+      }
+      if (app.status !== undefined && observed.status !== app.status) {
+        return {
+          ok: false,
+          note: `passed by the gate, answered ${observed.status} instead of ${app.status}: this address does not work`,
+        }
       }
       return {
         ok: true,
@@ -496,7 +647,8 @@ export const judge = (
     restResponse = false,
     // Without one, only a redirect given as a path can be an expected one.
     baseUrl = 'http://verification.invalid',
-  }: { restResponse?: boolean; baseUrl?: string } = {},
+    kind = 'plain',
+  }: { restResponse?: boolean; baseUrl?: string; kind?: ProbeKind } = {},
 ): Verdict => {
   if (expected.by === 'proxy') {
     if (isProxyRefusal(observed, expected.statuses)) {
@@ -534,6 +686,7 @@ export const judge = (
     restCacheRule:
       restResponse && observed.seen && expected.app.kind !== 'framework',
     baseUrl,
+    kind,
   })
 }
 
@@ -739,6 +892,50 @@ export const softRedirects = ({
 }
 
 /* -------------------------------------------------------------------------- */
+/* Build identity                                                             */
+/* -------------------------------------------------------------------------- */
+
+/** Entries of the route manifest that the framework adds itself. */
+const GENERATED_ROUTES: ReadonlySet<string> = new Set([
+  '/_not-found',
+  '/_global-error',
+  '/favicon.ico',
+])
+
+/**
+ * How the routes of a build differ from those of the source tree. Either kind
+ * of difference means the build was not made from this source.
+ */
+export const compareBuildRoutes = (
+  built: readonly string[],
+  source: readonly string[],
+): { unknown: string[]; missing: string[] } => ({
+  unknown: [...new Set(built)]
+    .filter((route) => !source.includes(route) && !GENERATED_ROUTES.has(route))
+    .sort(),
+  missing: [...new Set(source)]
+    .filter((route) => !built.includes(route))
+    .sort(),
+})
+
+/**
+ * Client files that tell one build from another: every file in the folder
+ * named after the build, and the build's other sampled assets. The deployment
+ * must serve them byte for byte, or it is not this build.
+ */
+export const identityFiles = (
+  files: readonly string[],
+  buildId: string,
+): string[] => {
+  const own = files.filter((file) => file.startsWith(`${buildId}/`)).sort()
+
+  return [
+    ...own,
+    ...assetProbeFiles(files).filter((file) => !own.includes(file)),
+  ]
+}
+
+/* -------------------------------------------------------------------------- */
 /* Build assets                                                               */
 /* -------------------------------------------------------------------------- */
 
@@ -748,7 +945,10 @@ export const softRedirects = ({
  * top-level folder and file extension, so that a proxy rule which exempts one
  * kind of asset is seen. Only files that exist are ever probed.
  */
-export const assetProbePaths = (files: readonly string[]): string[] => {
+export const assetProbePaths = (files: readonly string[]): string[] =>
+  assetProbeFiles(files).map(assetUrl)
+
+const assetProbeFiles = (files: readonly string[]): string[] => {
   const chosen = new Map<string, string>()
 
   for (const file of [...files].sort()) {
@@ -760,10 +960,11 @@ export const assetProbePaths = (files: readonly string[]): string[] => {
     if (!chosen.has(group)) chosen.set(group, file)
   }
 
-  return [...chosen.values()].map(assetUrl)
+  return [...chosen.values()]
 }
 
-const assetUrl = (file: string): string =>
+/** Where the deployment serves a file of the build's `static/` folder. */
+export const assetUrl = (file: string): string =>
   `${ASSET_PREFIX}${file.split('/').map(encodeURIComponent).join('/')}`
 
 /** The part of the build's `images-manifest.json` a valid request depends on. */
