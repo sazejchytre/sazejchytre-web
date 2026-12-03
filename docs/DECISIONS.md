@@ -1176,11 +1176,10 @@ else in them stands.
 Cost accepted with this decision: GitHub no longer blocks a merge without a
 review, so the merge condition depends on the maintainer following point 2.
 
-## D-027 · 2026-12-03 · Proposed (approved by the owner)
+## D-027 · 2026-12-03 · Accepted (owner)
 
 **Homepage scope and the result filter of the public history.** Approved by
-the owner on 2026-12-03 for SC-006 and SC-007. The owner sets the status to
-Accepted.
+the owner on 2026-12-03 for SC-006 and SC-007.
 
 1. **Homepage (SC-006).** The approved V3 homepage stays as it is. A pricing
    section and an FAQ section are no longer required on it. The price list
