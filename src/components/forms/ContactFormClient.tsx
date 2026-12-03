@@ -31,7 +31,6 @@
  * would throw the text away.
  */
 import { useActionState, useState } from 'react'
-import { useTranslations } from 'next-intl'
 
 import { Button } from '@/components/ui/Button'
 import { Field, Input, Textarea } from '@/components/ui/Input'
@@ -42,8 +41,21 @@ import { submitContactForm } from '@/lib/forms/contact'
 import { HoneypotField } from './HoneypotField'
 import { Turnstile } from './Turnstile'
 
-export const ContactFormClient = ({ siteKey }: { siteKey: string }) => {
-  const t = useTranslations('contact.form')
+/** The texts of the form, read on the server. */
+export type ContactFormLabels = Readonly<
+  Record<
+    'name' | 'email' | 'subject' | 'message' | 'sending' | 'submit',
+    string
+  >
+>
+
+export const ContactFormClient = ({
+  siteKey,
+  labels,
+}: {
+  siteKey: string
+  labels: ContactFormLabels
+}) => {
   const [state, action, pending] = useActionState<ContactFormState, FormData>(
     submitContactForm,
     idleState(),
@@ -77,7 +89,7 @@ export const ContactFormClient = ({ siteKey }: { siteKey: string }) => {
 
       <Field
         id="kontakt-jmeno"
-        label={t('name')}
+        label={labels.name}
         required
         error={state.errors?.name}
       >
@@ -95,7 +107,7 @@ export const ContactFormClient = ({ siteKey }: { siteKey: string }) => {
 
       <Field
         id="kontakt-email"
-        label={t('email')}
+        label={labels.email}
         required
         error={state.errors?.email}
       >
@@ -116,7 +128,7 @@ export const ContactFormClient = ({ siteKey }: { siteKey: string }) => {
 
       <Field
         id="kontakt-predmet"
-        label={t('subject')}
+        label={labels.subject}
         required
         error={state.errors?.subject}
       >
@@ -133,7 +145,7 @@ export const ContactFormClient = ({ siteKey }: { siteKey: string }) => {
 
       <Field
         id="kontakt-zprava"
-        label={t('message')}
+        label={labels.message}
         required
         error={state.errors?.message}
       >
@@ -156,7 +168,7 @@ export const ContactFormClient = ({ siteKey }: { siteKey: string }) => {
 
       <div className="flex flex-wrap items-center gap-4">
         <Button type="submit" variant="primary" size="lg" disabled={pending}>
-          {pending ? t('sending') : t('submit')}
+          {pending ? labels.sending : labels.submit}
         </Button>
       </div>
 

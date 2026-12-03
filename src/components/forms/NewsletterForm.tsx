@@ -1,9 +1,20 @@
-import { FormMessages } from './FormMessages'
+import { getTranslations } from 'next-intl/server'
+
 import { NewsletterFormClient } from './NewsletterFormClient'
 
-/** The form with the texts it needs in the browser. */
-export const NewsletterForm = ({ siteKey }: { siteKey: string }) => (
-  <FormMessages>
-    <NewsletterFormClient siteKey={siteKey} />
-  </FormMessages>
-)
+/** The form with its texts, so the browser needs no translation library. */
+export const NewsletterForm = async ({ siteKey }: { siteKey: string }) => {
+  const t = await getTranslations('newsletter')
+
+  return (
+    <NewsletterFormClient
+      siteKey={siteKey}
+      labels={{
+        email: t('email'),
+        consent: t('consent'),
+        sending: t('sending'),
+        submit: t('submit'),
+      }}
+    />
+  )
+}

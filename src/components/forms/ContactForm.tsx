@@ -1,9 +1,22 @@
-import { FormMessages } from './FormMessages'
+import { getTranslations } from 'next-intl/server'
+
 import { ContactFormClient } from './ContactFormClient'
 
-/** The form with the texts it needs in the browser. */
-export const ContactForm = ({ siteKey }: { siteKey: string }) => (
-  <FormMessages>
-    <ContactFormClient siteKey={siteKey} />
-  </FormMessages>
-)
+/** The form with its texts, so the browser needs no translation library. */
+export const ContactForm = async ({ siteKey }: { siteKey: string }) => {
+  const t = await getTranslations('contact.form')
+
+  return (
+    <ContactFormClient
+      siteKey={siteKey}
+      labels={{
+        name: t('name'),
+        email: t('email'),
+        subject: t('subject'),
+        message: t('message'),
+        sending: t('sending'),
+        submit: t('submit'),
+      }}
+    />
+  )
+}

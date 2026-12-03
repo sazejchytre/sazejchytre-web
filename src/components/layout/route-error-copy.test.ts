@@ -21,6 +21,8 @@ describe('error page texts', () => {
 
   it('reach no page through next-intl in the browser (D-024 budget)', () => {
     for (const file of [
+      'components/forms/ContactFormClient.tsx',
+      'components/forms/NewsletterFormClient.tsx',
       'components/layout/RouteError.tsx',
       'components/layout/PublicHeaderBar.tsx',
       'components/layout/ThemeSwitch.tsx',

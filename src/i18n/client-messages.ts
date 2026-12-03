@@ -15,14 +15,11 @@
  * `home`, `history`, `tip`, `pricing` and `legal` — 7 889 of those bytes —
  * are never read by anything in the browser.
  *
- * Only two namespaces are, and only because two client components call
- * `useTranslations`:
- *
- *   contact     ContactFormClient
- *   newsletter  NewsletterFormClient
- *
- * The provider sits around those forms (`components/forms/FormMessages.tsx`),
- * not in the layout: the library alone is 12 kB gzip on every page (D-024).
+ * Today no namespace is sent. The forms and the error page get their texts as
+ * props or from a small file, because the library alone is 12 kB gzip on every
+ * page that uses it (D-024). The list stays as a guard: a client component that
+ * calls `useTranslations` fails `client-messages.test.ts` until it is added
+ * here and a provider is placed around it.
  *
  * ──────────────────────────────────────────────────────────────────────────
  * THE FAILURE MODE IF THIS LIST GOES STALE
@@ -46,7 +43,8 @@ import type { Messages } from './messages/cs.ts'
  * A client component may use a nested path — `contact.form`, `errors.generic`
  * — and the test resolves those to their top-level namespace before checking.
  */
-export const CLIENT_NAMESPACES = ['contact', 'newsletter'] as const
+export const CLIENT_NAMESPACES =
+  [] as const satisfies readonly (keyof Messages)[]
 
 export type ClientNamespace = (typeof CLIENT_NAMESPACES)[number]
 
@@ -59,7 +57,7 @@ export type ClientMessages = Pick<Messages, ClientNamespace>
  * that a renamed namespace is a type error here rather than an empty object
  * in the browser.
  */
-export const pickClientMessages = (messages: Messages): ClientMessages => ({
-  contact: messages.contact,
-  newsletter: messages.newsletter,
-})
+export const pickClientMessages = (messages: Messages): ClientMessages =>
+  Object.fromEntries(
+    CLIENT_NAMESPACES.map((namespace) => [namespace, messages[namespace]]),
+  ) as ClientMessages

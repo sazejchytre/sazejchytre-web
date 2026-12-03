@@ -26,7 +26,6 @@
  * the copy rules are hardest to hold.
  */
 import { useActionState, useState } from 'react'
-import { useTranslations } from 'next-intl'
 
 import { Button } from '@/components/ui/Button'
 import { Checkbox, Field, Input } from '@/components/ui/Input'
@@ -37,8 +36,18 @@ import { submitNewsletterForm } from '@/lib/forms/newsletter'
 import { HoneypotField } from './HoneypotField'
 import { Turnstile } from './Turnstile'
 
-export const NewsletterFormClient = ({ siteKey }: { siteKey: string }) => {
-  const t = useTranslations('newsletter')
+/** The texts of the form, read on the server. */
+export type NewsletterFormLabels = Readonly<
+  Record<'email' | 'consent' | 'sending' | 'submit', string>
+>
+
+export const NewsletterFormClient = ({
+  siteKey,
+  labels,
+}: {
+  siteKey: string
+  labels: NewsletterFormLabels
+}) => {
   const [state, action, pending] = useActionState<
     NewsletterFormState,
     FormData
@@ -72,7 +81,7 @@ export const NewsletterFormClient = ({ siteKey }: { siteKey: string }) => {
 
       <Field
         id="novinky-email"
-        label={t('email')}
+        label={labels.email}
         required
         error={state.errors?.email}
       >
@@ -94,7 +103,7 @@ export const NewsletterFormClient = ({ siteKey }: { siteKey: string }) => {
       <Checkbox
         id="novinky-souhlas"
         name="consent"
-        label={t('consent')}
+        label={labels.consent}
         error={state.errors?.consent}
         required
       />
@@ -107,7 +116,7 @@ export const NewsletterFormClient = ({ siteKey }: { siteKey: string }) => {
 
       <div>
         <Button type="submit" variant="primary" disabled={pending}>
-          {pending ? t('sending') : t('submit')}
+          {pending ? labels.sending : labels.submit}
         </Button>
       </div>
 
