@@ -2,9 +2,8 @@
  * No price pushes its page sideways or is cut off by its card (DESIGN.md rule
  * 18, WCAG 1.4.10), measured in a real browser.
  *
- * The homepage and the pricing page draw their prices with `TierCards`, inside
- * the same `page-shell page-gutter`. That is what is rendered here, for the
- * D-006 prices, the seeded monthly and yearly prices and one far longer.
+ * The homepage draws its prices with `TierCards`, inside `page-shell
+ * page-gutter`. That is what is rendered here, for the D-006 prices, the seeded monthly and yearly prices and one far longer.
  *
  * The card hides its overflow, so a price can lose its currency while
  * `scrollWidth` still looks right. The text itself is measured, and the page
@@ -208,12 +207,11 @@ describe('prices stay whole, inside their cards and inside the page', () => {
     )
   })
 
-  it('is what both public pages draw their prices with', () => {
-    for (const page of ['page.tsx', 'cenik/page.tsx']) {
-      const source = readFileSync(`src/app/(frontend)/${page}`, 'utf8')
-      assert.match(source, /<TierCards/, page)
-      assert.match(source, /page-shell page-gutter/, page)
-    }
+  // The pricing page has its own prices: pricing-info.test.ts measures them.
+  it('is what the homepage draws its prices with', () => {
+    const source = readFileSync('src/app/(frontend)/page.tsx', 'utf8')
+    assert.match(source, /<TierCards/)
+    assert.match(source, /page-shell page-gutter/)
   })
 
   it('measures every price at every width, in both themes', () => {
