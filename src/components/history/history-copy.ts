@@ -12,6 +12,11 @@ export const HISTORY_COPY = {
   emptyTitle: 'Zatím žádné vyhodnocené analýzy',
   emptyBody:
     'Až nějakou vyhodnotíme, najdete tu všechny výsledky, i ty prohrané.',
+  lead: 'Každý vyhodnocený tip, jak byl zveřejněn, včetně proher. Filtr mění jen to, které tipy vidíte v tabulce.',
+  resultFilter: 'Výsledek',
+  allResults: 'Všechny výsledky',
+  resultFilterNote:
+    'Filtr mění jen tabulku. Čísla a graf se vždy počítají z celé historie.',
   howWeCount: 'Jak to počítáme',
   toRows: 'Přejít na tipy',
   oddsNote: 'Kurz je ten, který platil v době zveřejnění.',

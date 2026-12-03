@@ -46,3 +46,7 @@ yarn-error.log*
 
 # test / coverage
 coverage/
+
+# Playwright (pnpm test:e2e)
+/test-results/
+/playwright-report/

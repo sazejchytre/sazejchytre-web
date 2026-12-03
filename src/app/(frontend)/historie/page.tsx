@@ -141,7 +141,9 @@ export default async function HistoryPage({
 
       <header className="flex flex-col gap-4">
         <h1 className="text-display-lg text-ink">{t('heading')}</h1>
-        <p className="max-w-prose text-body text-ink-muted">{t('lead')}</p>
+        <p className="max-w-prose text-body text-ink-muted">
+          {HISTORY_COPY.lead}
+        </p>
         <p className="text-body-sm text-ink-muted">
           <span className="text-data-sm text-ink">
             {t('sampleSize', { count: record.settled })}
@@ -243,7 +245,14 @@ export default async function HistoryPage({
                 to: t('filters.to'),
                 apply: t('filters.apply'),
                 reset: t('filters.reset'),
-                noResultFilterNote: t('filters.noResultFilterNote'),
+                result: HISTORY_COPY.resultFilter,
+                allResults: HISTORY_COPY.allResults,
+                results: {
+                  vyhra: common('result.won'),
+                  prohra: common('result.lost'),
+                  vraceno: common('result.void'),
+                },
+                resultFilterNote: HISTORY_COPY.resultFilterNote,
               }}
             />
           </Card>

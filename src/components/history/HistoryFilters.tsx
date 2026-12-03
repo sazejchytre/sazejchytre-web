@@ -18,14 +18,11 @@
  * sorted by — which looks like the page losing its place.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * THERE IS NO RESULT FILTER, AND THE PAGE SAYS SO
+ * THE RESULT FILTER NEVER TOUCHES THE FIGURES, AND THE PAGE SAYS SO
  *
- * Not as a quiet omission: the note is rendered next to the controls. A
- * reader looking for "show me only the wins" should find out immediately that
- * it is deliberate rather than missing, because the absence is the point —
- * a history from which the losses can be filtered out is not evidence of
- * anything. `ArchiveFilter` has no field for it either, so no component can
- * add one by accident.
+ * A reader may list only the losses or only the wins. The default lists every
+ * result, and the note next to the controls says that the figures and the
+ * chart always come from the whole record.
  */
 import { Button } from '@/components/ui/Button'
 import { Field, Input, Select } from '@/components/ui/Input'
@@ -33,6 +30,7 @@ import {
   type ArchiveQuery,
   DEFAULT_DIRECTION,
   DEFAULT_SORT,
+  type ResultFilter,
 } from '@/lib/tips/archive'
 
 export type HistoryFiltersLabels = {
@@ -43,7 +41,10 @@ export type HistoryFiltersLabels = {
   to: string
   apply: string
   reset: string
-  noResultFilterNote: string
+  result: string
+  allResults: string
+  results: Readonly<Record<ResultFilter, string>>
+  resultFilterNote: string
 }
 
 export type HistoryFiltersProps = {
@@ -79,7 +80,7 @@ export const HistoryFilters = ({
       <input type="hidden" name="smer" value={query.direction} />
     ) : null}
 
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 lg:items-end">
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5 lg:items-end">
       <Field id="filtr-sport" label={labels.sport}>
         {({ id }) => (
           <Select id={id} name="sport" defaultValue={query.filter.sport ?? ''}>
@@ -87,6 +88,23 @@ export const HistoryFilters = ({
             {sports.map((sport) => (
               <option key={sport.code} value={sport.code}>
                 {sport.name}
+              </option>
+            ))}
+          </Select>
+        )}
+      </Field>
+
+      <Field id="filtr-vysledek" label={labels.result}>
+        {({ id }) => (
+          <Select
+            id={id}
+            name="vysledek"
+            defaultValue={query.filter.result ?? ''}
+          >
+            <option value="">{labels.allResults}</option>
+            {Object.entries(labels.results).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
               </option>
             ))}
           </Select>
@@ -129,7 +147,7 @@ export const HistoryFilters = ({
     </div>
 
     <p className="max-w-prose text-body-sm text-ink-muted">
-      {labels.noResultFilterNote}
+      {labels.resultFilterNote}
     </p>
   </form>
 )

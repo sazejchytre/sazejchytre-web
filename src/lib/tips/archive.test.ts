@@ -107,36 +107,63 @@ describe('buildArchiveRows', () => {
 
 /* -------------------------------------------------------------------------- */
 
-describe('the filter cannot exclude a loss', () => {
-  it('has exactly three fields, and none of them is a result', () => {
-    // The guard that matters. If a fourth key appears here, a result filter
-    // has become expressible and the history stops proving anything.
-    assert.deepEqual(Object.keys(EMPTY_FILTER).sort(), ['from', 'sport', 'to'])
+describe('the filter chooses rows and never changes a figure', () => {
+  const tips = [
+    tip(1, '2026-03-01T10:00:00.000Z', 'WON'),
+    tip(2, '2026-03-01T12:00:00.000Z', 'LOST'),
+    tip(3, '2026-03-01T14:00:00.000Z', 'VOID'),
+  ]
+  const rows = buildArchiveRows(tips)
+
+  it('lists every result by default, losses included', () => {
+    assert.equal(filterArchiveRows(rows, EMPTY_FILTER).length, 3)
+    assert.equal(EMPTY_FILTER.result, null)
+    assert.equal(parseArchiveQuery({}).filter.result, null)
   })
 
-  it('keeps or drops two otherwise-identical rows together, whatever their results', () => {
-    // Same sport, same day, different outcomes. No filter may separate them.
-    const rows = buildArchiveRows([
-      tip(1, '2026-03-01T10:00:00.000Z', 'WON'),
-      tip(2, '2026-03-01T12:00:00.000Z', 'LOST'),
-      tip(3, '2026-03-01T14:00:00.000Z', 'VOID'),
-    ])
+  it('reads an unknown result as no filter at all', () => {
+    for (const vysledek of ['WON', 'cokoli', 'toString', '__proto__', '']) {
+      assert.equal(
+        parseArchiveQuery({ vysledek }).filter.result,
+        null,
+        vysledek,
+      )
+    }
+  })
 
+  it('lists one result on request, losses as easily as wins', () => {
+    const ids = (result: 'vyhra' | 'prohra' | 'vraceno') =>
+      filterArchiveRows(rows, { ...EMPTY_FILTER, result }).map((row) => row.id)
+
+    assert.deepEqual(ids('vyhra'), [1])
+    assert.deepEqual(ids('prohra'), [2])
+    assert.deepEqual(ids('vraceno'), [3])
+  })
+
+  it('keeps every value of a row, the running total included', () => {
+    for (const result of ['vyhra', 'prohra', 'vraceno'] as const) {
+      for (const row of filterArchiveRows(rows, { ...EMPTY_FILTER, result })) {
+        assert.equal(
+          row,
+          rows.find((each) => each.id === row.id),
+        )
+      }
+    }
+  })
+
+  it('separates rows by result only when a result was asked for', () => {
     const filters = [
       EMPTY_FILTER,
-      { sport: 'FOOTBALL', from: null, to: null },
-      { sport: null, from: '2026-03-01', to: '2026-03-01' },
-      { sport: 'FOOTBALL', from: '2026-03-01', to: '2026-03-31' },
-      { sport: 'HOCKEY', from: null, to: null },
-      { sport: null, from: '2026-04-01', to: null },
+      { ...EMPTY_FILTER, sport: 'FOOTBALL' },
+      { ...EMPTY_FILTER, from: '2026-03-01', to: '2026-03-01' },
+      { ...EMPTY_FILTER, sport: 'FOOTBALL', to: '2026-03-31' },
+      { ...EMPTY_FILTER, sport: 'HOCKEY' },
+      { ...EMPTY_FILTER, from: '2026-04-01' },
     ]
 
     for (const filter of filters) {
       const kept = filterArchiveRows(rows, filter)
 
-      // All three or none. Any other count means the filter separated rows
-      // that differ ONLY by their result, which is the thing that must be
-      // impossible.
       assert.ok(
         kept.length === 0 || kept.length === 3,
         `filter ${JSON.stringify(filter)} kept ${kept.length} of 3 rows that ` +
@@ -270,12 +297,18 @@ describe('parseArchiveQuery', () => {
       sport: 'HOCKEY',
       od: '2026-03-01',
       do: '2026-03-31',
+      vysledek: 'prohra',
     })
 
     assert.deepEqual(query, {
       sort: 'odds',
       direction: 'asc',
-      filter: { sport: 'HOCKEY', from: '2026-03-01', to: '2026-03-31' },
+      filter: {
+        sport: 'HOCKEY',
+        from: '2026-03-01',
+        to: '2026-03-31',
+        result: 'prohra',
+      },
     })
   })
 
@@ -300,7 +333,12 @@ describe('archiveQueryString', () => {
     const query = {
       sort: 'profit' as const,
       direction: 'asc' as const,
-      filter: { sport: 'HOCKEY', from: '2026-03-01', to: '2026-03-31' },
+      filter: {
+        sport: 'HOCKEY',
+        from: '2026-03-01',
+        to: '2026-03-31',
+        result: 'vyhra' as const,
+      },
     }
 
     const params = Object.fromEntries(
@@ -315,10 +353,11 @@ describe('archiveQueryString', () => {
     const encoded = archiveQueryString({
       sort: 'odds',
       direction: 'desc',
-      filter: { sport: 'HOCKEY', from: null, to: null },
+      filter: { ...EMPTY_FILTER, sport: 'HOCKEY', result: 'prohra' },
     })
 
     assert.match(encoded, /sport=HOCKEY/)
+    assert.match(encoded, /vysledek=prohra/)
   })
 })
 
@@ -331,5 +370,6 @@ describe('hasActiveFilter', () => {
     assert.equal(hasActiveFilter({ ...EMPTY_FILTER, sport: 'HOCKEY' }), true)
     assert.equal(hasActiveFilter({ ...EMPTY_FILTER, from: '2026-03-01' }), true)
     assert.equal(hasActiveFilter({ ...EMPTY_FILTER, to: '2026-03-01' }), true)
+    assert.equal(hasActiveFilter({ ...EMPTY_FILTER, result: 'prohra' }), true)
   })
 })
