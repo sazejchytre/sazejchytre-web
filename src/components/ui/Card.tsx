@@ -20,6 +20,7 @@
 import type { ComponentProps, ReactNode } from 'react'
 
 import { cn } from './cn'
+import { figureEm } from './figure-fit'
 
 /* -------------------------------------------------------------------------- */
 /* Card                                                                       */
@@ -200,6 +201,10 @@ const FIGURE_TONES = {
   void: 'text-void',
 } as const
 
+/**
+ * One column below 30rem, where half the width is too little for a signed
+ * amount. The list sets the size; see `figure-fit.ts`.
+ */
 export const Figure = ({
   label,
   value,
@@ -207,10 +212,16 @@ export const Figure = ({
   foot,
   className,
 }: FigureProps) => (
-  <div className={cn('flex flex-col gap-1', className)}>
+  <div
+    data-figure-em={figureEm(value)}
+    className={cn(
+      '@container col-span-full flex flex-col gap-1 min-[30rem]:col-span-1',
+      className,
+    )}
+  >
     <dt className="font-mono text-label text-muted">{label}</dt>
     <dd className="flex flex-col gap-1">
-      <span className={cn('font-display text-data-xl', FIGURE_TONES[tone])}>
+      <span className={cn('font-display text-figure', FIGURE_TONES[tone])}>
         {value}
       </span>
       {foot ? <span className="text-body-sm text-muted">{foot}</span> : null}
