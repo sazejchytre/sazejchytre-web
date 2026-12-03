@@ -56,7 +56,9 @@ export const RouteError = ({ error, retry, event }: RouteErrorProps) => {
   }, [error, event])
 
   return (
-    <div className="page-shell page-gutter py-16">
+    // A screen high: the loading state it replaces is tall, and a short page
+    // would pull the footer up into view (layout shift 0.57 on /historie).
+    <div className="page-shell page-gutter min-h-screen py-16">
       <ErrorState
         title={ROUTE_ERROR_COPY.heading}
         action={

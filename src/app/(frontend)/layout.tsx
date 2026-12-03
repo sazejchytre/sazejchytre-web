@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import { getLocale, getTranslations } from 'next-intl/server'
 import type { ReactNode } from 'react'
 
+import { NavigationProgress } from '@/components/layout/NavigationProgress'
 import { PublicFooter } from '@/components/layout/PublicFooter'
 import { PublicHeader } from '@/components/layout/PublicHeader'
 import { loadSiteSettings } from '@/lib/content/loaders'
@@ -143,6 +144,8 @@ export default async function FrontendLayout({
         >
           {t('skipToContent')}
         </a>
+
+        <NavigationProgress label={t('loading')} />
 
         <PublicHeader ageLong={t('ageMarkerLong')} />
 

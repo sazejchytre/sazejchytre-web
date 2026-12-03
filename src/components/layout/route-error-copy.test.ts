@@ -24,6 +24,7 @@ describe('error page texts', () => {
       'components/forms/ContactFormClient.tsx',
       'components/forms/NewsletterFormClient.tsx',
       'components/layout/RouteError.tsx',
+      'components/layout/NavigationProgress.tsx',
       'components/layout/PublicHeaderBar.tsx',
       'components/layout/ThemeSwitch.tsx',
     ]) {
