@@ -49,6 +49,7 @@ import {
   yearlyPerMonthMinor,
   yearlySavingMinor,
 } from '@/lib/billing/pricing-view'
+import { PRICE_LINE, priceFit } from './price-fit'
 
 export type TierCardsLabels = {
   recommended: string
@@ -101,8 +102,12 @@ export const TierCards = ({ tiers, interval, labels }: TierCardsProps) => (
             <div className="flex flex-col gap-1">
               {price ? (
                 <>
-                  <p className="flex flex-wrap items-baseline gap-2">
-                    <span className="text-data-xl text-ink">
+                  <p
+                    className={`flex flex-wrap items-baseline gap-2 ${PRICE_LINE}`}
+                  >
+                    <span
+                      className={`text-price text-ink ${priceFit(formatMinorAmount(price.amountMinor, price.currency))}`}
+                    >
                       {formatMinorAmount(price.amountMinor, price.currency)}
                     </span>
                     <span className="text-body-sm text-ink-muted">

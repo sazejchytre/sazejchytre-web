@@ -151,7 +151,7 @@ export default async function TipPage({ params }: PageProps) {
               {result === 'VOID' ? <VoidRoiNote /> : null}
             </div>
 
-            <dl className="grid grid-cols-2 gap-6 sm:grid-cols-4">
+            <dl className="grid grid-cols-2 gap-6 lg:grid-cols-4">
               <Figure
                 label={history('table.columns.profit')}
                 value={`${formatProfitUnits(profit)} ${common('metrics.unitsShort')}`}

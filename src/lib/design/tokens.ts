@@ -1,412 +1,316 @@
 /**
- * The palette, as data.
+ * The V3 design tokens (D-005), as data a test can measure.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * WHY THE COLOURS EXIST TWICE
+ * SOURCE
  *
- * The authority is `globals.css`: that is what the browser reads, and a page
- * cannot get its colours from here. This file is the same values in a form a
- * test can check, which buys the one thing CSS cannot — a build failure when
- * someone nudges a green and drops body text under 4.5:1.
+ * The approved V3 artifact, copied verbatim; the same table is in
+ * `docs/DESIGN.md`. `contrast.test.ts` asserts three things about them:
+ * that this file equals the DESIGN.md table, that `globals.css` declares
+ * exactly these values under both theme selectors, and that every text pair
+ * the design draws reaches WCAG AA in both themes.
  *
- * Two copies can drift, and that would be worse than one unchecked copy. So
- * `contrast.test.ts` reads `globals.css` off disk and asserts that every
- * value here appears in it. Drift is therefore a failing test, not a
- * discovery made months later by a user who cannot read the page.
- *
- * ──────────────────────────────────────────────────────────────────────────
- * THE RULES ARE A CROSS PRODUCT, NOT A LIST OF PAIRS
- *
- * This started as an explicit list of the pairs the design puts on screen,
- * and that list had a hole in it: `border-strong` was checked against white,
- * passed at 3.06:1, and was wrong on the other two surfaces — 2.94:1 on
- * `surface-raised` and 2.45:1 on `surface-accent`. The list was the bug. A
- * colour had been verified against one background and declared fine.
- *
- * So foregrounds now declare WHICH SURFACES THEY MAY APPEAR ON, and the test
- * multiplies that out. Adding a surface, or changing a shade, is then checked
- * everywhere it can possibly land rather than everywhere somebody remembered
- * to write down.
+ * The values are approved. If a pair does not reach AA, the colour is NOT
+ * changed here on our own: the measurement is pinned in `CONTRAST_FINDINGS`
+ * and reported to the owner. The two that were pinned have been fixed with
+ * the owner's approval, see `APPROVED_TOKEN_ADJUSTMENTS`.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * THE RULE THAT IS EASIEST TO BREAK
+ * NAMES
  *
- * `brand` (#5bc894) and `accent` (#ffd93d) are SURFACE colours. White text on
- * them measures 2.07:1 and 1.38:1 — both far below AA, and both the first
- * thing a designer reaches for. Text on those surfaces is always
- * `ink-on-brand` / `ink-on-accent`, which are dark.
- *
- * `brand` is also never text on a page background: #5bc894 on white is
- * 2.07:1. The green you may WRITE with is `brand-text`. The test enforces
- * both halves of this.
- *
- * ──────────────────────────────────────────────────────────────────────────
- * THAT RULE IS SCOPED TO `brand` AND `accent`, AND NOWHERE ELSE
- *
- * White on a solid RESULT fill is fine and is used: in light mode it measures
- * 5.33:1 on win, 7.30:1 on loss, 5.63:1 on void. A blanket "never white on a
- * fill" would ban a badge that is perfectly legible.
- *
- * But it cannot be written as literal white either, because the dark-theme
- * result values are LIGHT colours — they are foregrounds meant for a dark
- * surface. Fill a badge with them and write white on it and you get 1.77:1 on
- * win, 2.58:1 on loss, 2.32:1 on void. Dark ink on those same fills measures
- * 8.17 / 5.59 / 6.22.
- *
- * So a filled result badge uses `ink-on-result`, which is white in light mode
- * and dark in dark mode — exactly the same arrangement as `ink-on-brand`. The
- * component names the token and the theme decides the colour, which is the
- * only version of this that is correct in both.
+ * The artifact's own names (`--bg`, `--surface`, `--ink`, …) are the custom
+ * properties. Pages outside SC-005 still write the older semantic utility
+ * names (`bg-surface-page`, `text-ink-muted`, …); `LEGACY_UTILITIES` maps
+ * each of those onto a V3 token so they keep rendering, now in V3 colours.
  */
 
-export type ThemeMode = 'light' | 'dark'
+export type ThemeMode = 'dark' | 'light'
 
-/** Every semantic colour token, by mode. */
+/** Opaque colours, by theme. Hex, verbatim from the artifact. */
 export const PALETTE = {
-  light: {
-    'surface-page': '#ffffff',
-    'surface-raised': '#f8fbf7',
-    'surface-accent': '#c5f0d8',
-    'border-subtle': '#dde8e0',
-    /**
-     * Control borders. Reaches 3:1 on ALL THREE surfaces — see the note about
-     * the cross product above, and the value this replaced.
-     */
-    'border-strong': '#6d8775',
-    ink: '#1a2e1f',
-    'ink-muted': '#4a5f50',
-    'ink-on-brand': '#1a2e1f',
-    'ink-on-accent': '#1a2e1f',
-    /**
-     * Text on a FILLED result badge. White here, dark in dark mode.
-     *
-     * Not a literal `#ffffff` at the call site: white is correct on these
-     * fills in light mode only. See the note above.
-     */
-    'ink-on-result': '#ffffff',
-    brand: '#5bc894',
-    'brand-text': '#27714e',
-    accent: '#ffd93d',
-    'result-win': '#1e7a4c',
-    'result-loss': '#9e2f1c',
-    'result-void': '#5c6b60',
-  },
   dark: {
-    'surface-page': '#0f1711',
-    'surface-raised': '#1a2e1f',
-    'surface-accent': '#22402c',
-    'border-subtle': '#2c4634',
-    'border-strong': '#71927b',
-    ink: '#f2f8f3',
-    'ink-muted': '#a8bfaf',
-    'ink-on-brand': '#1a2e1f',
-    'ink-on-accent': '#1a2e1f',
-    // Dark, because the dark-theme result values are light colours.
-    'ink-on-result': '#1a2e1f',
-    brand: '#5bc894',
-    'brand-text': '#7fd9ac',
-    accent: '#ffd93d',
-    'result-win': '#6ed79f',
-    'result-loss': '#ee8468',
-    'result-void': '#9bafa1',
+    bg: '#0A0C0B',
+    surface: '#111513',
+    raised: '#181D1A',
+    border: '#232A26',
+    input: '#5A665F',
+    ink: '#F2F4F1',
+    muted: '#9AA39E',
+    accent: '#4FE3A1',
+    onaccent: '#04130C',
+    win: '#4FE3A1',
+    loss: '#FF6B5C',
+    pend: '#F0B93B',
+    void: '#8E9892',
+    ctabg: '#0A0C0B',
+    ctaink: '#F2F4F1',
+    ctamuted: '#9AA39E',
+  },
+  light: {
+    bg: '#F6F7F4',
+    surface: '#FFFFFF',
+    raised: '#EEF1EC',
+    border: '#DCE1DD',
+    input: '#88918B',
+    ink: '#101412',
+    muted: '#5B635E',
+    accent: '#0F7A4D',
+    onaccent: '#FFFFFF',
+    win: '#14733F',
+    loss: '#B42318',
+    pend: '#865C00',
+    void: '#5B635E',
+    ctabg: '#0E1512',
+    ctaink: '#F2F4F1',
+    ctamuted: '#A7B0AB',
   },
 } as const satisfies Record<ThemeMode, Record<string, string>>
 
-export type ColourToken = keyof (typeof PALETTE)['light']
-
-/* -------------------------------------------------------------------------- */
-/* Surfaces                                                                   */
-/* -------------------------------------------------------------------------- */
+/** Translucent tokens and effects, by theme. Verbatim strings. */
+export const EFFECTS = {
+  dark: {
+    winbg: 'rgba(79,227,161,0.12)',
+    lossbg: 'rgba(255,107,92,0.12)',
+    pendbg: 'rgba(240,185,59,0.12)',
+    voidbg: 'rgba(142,152,146,0.14)',
+    glow: '0 0 56px -14px rgba(79,227,161,0.30)',
+    heroglow: 'rgba(79,227,161,0.10)',
+    grid: 'rgba(255,255,255,0.035)',
+    ctaglow: 'rgba(79,227,161,0.14)',
+    shadow: 'none',
+    areafill: 'rgba(79,227,161,0.10)',
+  },
+  light: {
+    winbg: 'rgba(20,115,63,0.10)',
+    lossbg: 'rgba(180,35,24,0.08)',
+    pendbg: 'rgba(138,95,0,0.10)',
+    voidbg: 'rgba(91,99,94,0.10)',
+    glow: 'none',
+    heroglow: 'rgba(15,122,77,0.0)',
+    grid: 'rgba(16,20,18,0.05)',
+    ctaglow: 'rgba(79,227,161,0.16)',
+    shadow: '0 1px 2px rgba(16,20,18,0.04)',
+    areafill: 'rgba(15,122,77,0.08)',
+  },
+} as const satisfies Record<ThemeMode, Record<string, string>>
 
 /**
- * Every background a foreground can land on.
+ * Constants outside the themed set, identical in both themes.
  *
- * `brand` and `accent` are surfaces too, but they are FILLED controls with
- * exactly one legal foreground each, so they are handled by `FILLED_PAIRS`
- * rather than by the cross product. `border-subtle` is never a background.
+ * The demonstration banner pair is listed in DESIGN.md. The final call to
+ * action is dark in both themes and the artifact writes its accent and its
+ * button as literals there, so they are constants too.
  */
-export const SURFACE_TOKENS = [
-  'surface-page',
-  'surface-raised',
-  'surface-accent',
+export const CONSTANTS = {
+  'demo-banner-bg': '#F0B93B',
+  'demo-banner-ink': '#1A1300',
+  'cta-accent': '#4FE3A1',
+  'cta-onaccent': '#04130C',
+} as const
+
+export type ColourToken = keyof (typeof PALETTE)['dark']
+export type EffectToken = keyof (typeof EFFECTS)['dark']
+
+/** Every token name the DESIGN.md table lists, in its order. */
+export const DESIGN_TABLE_TOKENS = [
+  'bg',
+  'surface',
+  'raised',
+  'border',
+  'input',
+  'ink',
+  'muted',
+  'accent',
+  'onaccent',
+  'win',
+  'loss',
+  'pend',
+  'void',
+  'winbg',
+  'lossbg',
+  'pendbg',
+  'voidbg',
+  'glow',
+  'heroglow',
+  'grid',
+  'ctabg',
+  'ctaink',
+  'ctamuted',
+  'ctaglow',
+  'shadow',
+  'areafill',
 ] as const
 
-export type SurfaceToken = (typeof SURFACE_TOKENS)[number]
-
-export type ContrastLevelName = 'normal' | 'large' | 'non-text'
-
 /* -------------------------------------------------------------------------- */
-/* Foreground rules                                                           */
+/* Contrast rules                                                             */
 /* -------------------------------------------------------------------------- */
 
-/**
- * Which surfaces each foreground may be used on, and at what threshold.
- *
- * The test multiplies these out across both themes. A foreground listed
- * against `SURFACE_TOKENS` must work on every one of them — that is the
- * generalisation that would have caught the old `border-strong`.
- */
-export const FOREGROUND_RULES: readonly {
-  readonly fg: ColourToken
-  readonly on: readonly SurfaceToken[]
-  readonly level: ContrastLevelName
-  readonly note: string
-}[] = [
-  /* --- Text, on every surface ------------------------------------------- */
-  { fg: 'ink', on: SURFACE_TOKENS, level: 'normal', note: 'body text' },
-  {
-    fg: 'ink-muted',
-    on: SURFACE_TOKENS,
-    level: 'normal',
-    note: 'secondary text',
-  },
-  {
-    fg: 'brand-text',
-    on: SURFACE_TOKENS,
-    level: 'normal',
-    note: 'links and emphasis',
-  },
+/** The three surfaces text is drawn on in the design. */
+export const SURFACES = ['bg', 'surface', 'raised'] as const
+export type Surface = (typeof SURFACES)[number]
 
-  /* --- Non-text, on every surface --------------------------------------- */
-  {
-    fg: 'border-strong',
-    on: SURFACE_TOKENS,
-    level: 'non-text',
-    note: 'control borders — inputs, selects, checkboxes',
-  },
-  {
-    fg: 'brand-text',
-    on: SURFACE_TOKENS,
-    level: 'non-text',
-    note: 'the focus ring, which can appear over any surface',
-  },
-
-  /* --- Result tones ------------------------------------------------------
-     NOT on surface-accent. See EXCLUDED_PLACEMENTS for the measurements and
-     for why the component cannot produce that combination.
-     ---------------------------------------------------------------------- */
-  {
-    fg: 'result-win',
-    on: ['surface-page', 'surface-raised'],
-    level: 'normal',
-    note: 'a won result',
-  },
-  {
-    fg: 'result-loss',
-    on: ['surface-page', 'surface-raised'],
-    level: 'normal',
-    note: 'a lost result',
-  },
-  {
-    fg: 'result-void',
-    on: ['surface-page', 'surface-raised'],
-    level: 'normal',
-    note: 'a void result',
-  },
-]
+/** Every text colour the design uses on those surfaces. */
+export const TEXT_TOKENS = [
+  'ink',
+  'muted',
+  'accent',
+  'win',
+  'loss',
+  'pend',
+  'void',
+] as const
 
 /**
- * Filled controls: a foreground bound to one specific background.
- *
- * Not part of the cross product because the binding is the point. There is
- * exactly one legal foreground for each of these fills, and the whole reason
- * they are separate tokens is so that a component cannot reach for white.
+ * Result badges: state colour on its own tint, the tint composited over the
+ * surface the badge sits on. Badges sit on `surface` (the results table,
+ * the dashboard's ROI badge, the free-tip card) and on `bg` (the mobile row
+ * list). The hovered desktop table row is `raised`; that placement is a
+ * finding below.
  */
+export const BADGE_PAIRS = [
+  { fg: 'win', tint: 'winbg' },
+  { fg: 'loss', tint: 'lossbg' },
+  { fg: 'pend', tint: 'pendbg' },
+  { fg: 'void', tint: 'voidbg' },
+] as const
+
+export const BADGE_SURFACES = ['bg', 'surface'] as const
+
+/** Text bound to one fill. */
 export const FILLED_PAIRS: readonly {
-  readonly fg: ColourToken
-  readonly bg: ColourToken
-  readonly note: string
+  fg: string
+  bg: string
+  note: string
 }[] = [
-  {
-    fg: 'ink-on-brand',
-    bg: 'brand',
-    note: 'the primary button and the brand badge',
-  },
-  {
-    fg: 'ink-on-accent',
-    bg: 'accent',
-    note: 'the accent button and the recommended badge',
-  },
-  /* --- Filled result badges ---------------------------------------------
-     White in light mode, dark in dark mode, via one token. The outlined
-     result treatment in `FOREGROUND_RULES` is the other option; both are
-     legal and the badge chooses.
-     --------------------------------------------------------------------- */
-  {
-    fg: 'ink-on-result',
-    bg: 'result-win',
-    note: 'a filled won badge',
-  },
-  {
-    fg: 'ink-on-result',
-    bg: 'result-loss',
-    note: 'a filled lost badge',
-  },
-  {
-    fg: 'ink-on-result',
-    bg: 'result-void',
-    note: 'a filled void badge',
-  },
+  { fg: 'onaccent', bg: 'accent', note: 'primary button, logo tile' },
+  { fg: 'ctaink', bg: 'ctabg', note: 'final call to action heading' },
+  { fg: 'ctamuted', bg: 'ctabg', note: 'final call to action paragraph' },
+  { fg: 'cta-accent', bg: 'ctabg', note: 'final call to action accent line' },
+  { fg: 'cta-onaccent', bg: 'cta-accent', note: 'final call to action button' },
+  { fg: 'demo-banner-ink', bg: 'demo-banner-bg', note: 'demonstration banner' },
 ]
 
 /**
- * Placements that are deliberately NOT allowed, with the measurement.
- *
- * Pinned rather than merely omitted. An absence from `FOREGROUND_RULES` says
- * nothing about whether the combination was considered; this says it was,
- * gives the number, and names the thing that stops it happening. If a palette
- * change ever made one of these pass, the test fails and somebody has to come
- * here and allow it on purpose.
+ * The navigation draws every item but the first in `--ink` at this opacity
+ * (handoff 6.2), so the effective colour is `--ink` composited over `--bg`.
  */
-export const EXCLUDED_PLACEMENTS: readonly {
-  readonly fg: ColourToken
-  readonly bg: SurfaceToken
-  readonly level: ContrastLevelName
-  /**
-   * Why it is excluded, and the two are not the same thing.
-   *
-   * `fails` — it measures under the threshold. The test asserts that, so a
-   * palette change that fixed it would show up as a failing test rather than
-   * as a restriction nobody could justify any more.
-   *
-   * `policy` — it PASSES, and is still not allowed. `result-void` on
-   * `surface-accent` is 4.52:1 in light, which clears 4.5 by two hundredths:
-   * that is luck, not margin. One rule about where result tones may go is
-   * worth more than a per-placement list that happens to have a gap in it,
-   * so the near-miss is excluded with the two real failures.
-   */
-  readonly basis: 'fails' | 'policy'
-  readonly why: string
-  readonly prevention: string
-}[] = [
-  {
-    fg: 'result-win',
-    bg: 'surface-accent',
-    level: 'normal',
-    basis: 'fails',
-    why: 'measures 4.27:1 in light mode, under the 4.5:1 floor for body text',
-    prevention:
-      'ResultIndicator sets bg-surface-page on itself, so it never inherits an accent background',
-  },
-  {
-    fg: 'result-loss',
-    bg: 'surface-accent',
-    level: 'normal',
-    basis: 'fails',
-    why: 'measures 4.43:1 in dark mode, under the 4.5:1 floor',
-    prevention: 'same — ResultIndicator carries its own background',
-  },
-  {
-    fg: 'result-void',
-    bg: 'surface-accent',
-    level: 'normal',
-    basis: 'policy',
-    why:
-      'measures 4.52:1 light and 4.92:1 dark. It PASSES — by two hundredths ' +
-      'in light, which is luck rather than margin. Excluded with the other ' +
-      'two so that the restriction is one rule about where result tones go, ' +
-      'not a per-placement exception list that happens to have a gap',
-    prevention:
-      'ResultIndicator carries its own background, so no result tone ever ' +
-      'inherits an accent surface',
-  },
-]
+export const NAV_DIM_OPACITY = 0.72
 
 /**
- * Pairs that must NOT be used, asserted to fail.
- *
- * A test that only checks the good pairs cannot stop anyone adding a bad one.
- * These are the specific mistakes the palette invites, pinned so that if a
- * future change ever made white-on-brand legal, somebody would have to come
- * here and say so deliberately.
+ * Non-text pairs that must reach 3:1 (WCAG 1.4.11): the focus outline in
+ * `--accent` against every surface it can sit on, the final call to action
+ * included, because that section is dark in both themes.
  */
-export const FORBIDDEN_PAIRS: readonly {
-  readonly fg: string
-  readonly bg: ColourToken
-  readonly why: string
-}[] = [
-  {
-    fg: '#ffffff',
-    bg: 'brand',
-    why: 'white on the brand green measures about 2.07:1',
-  },
-  {
-    fg: '#ffffff',
-    bg: 'accent',
-    why: 'white on the accent yellow measures about 1.38:1',
-  },
-  {
-    fg: '#5bc894',
-    bg: 'surface-page',
-    why: 'brand is a surface colour; write with brand-text instead',
-  },
-]
+export const FOCUS_SURFACES = ['bg', 'surface', 'raised', 'ctabg'] as const
+
+/**
+ * Where `--input` draws a control outline: the theme toggle, the hamburger
+ * and the 18+ badge on `bg`; the secondary buttons on `bg` and `surface`;
+ * the free-tip chips on `surface`.
+ */
+export const OUTLINE_SURFACES = ['bg', 'surface'] as const
+
+/**
+ * Measured placements below a threshold, reported to the owner rather than
+ * fixed, because the colours are approved. Pinned so a palette change
+ * re-opens them: the test asserts each still measures what is written here,
+ * and that every failing placement is listed.
+ *
+ * When `tint` is set, the background is that tint composited over `bg`.
+ */
+export type ContrastFinding = {
+  theme: ThemeMode
+  level: 'normal' | 'non-text'
+  fg: ColourToken
+  bg: ColourToken
+  tint?: EffectToken
+  measured: number
+  note: string
+}
+
+export const CONTRAST_FINDINGS: readonly ContrastFinding[] = []
+
+/**
+ * Two light-theme values moved from the DESIGN.md table by the smallest step
+ * that reaches WCAG AA, approved by the owner on 2026-11-30 (the findings
+ * this branch first pinned). No other token moved and nothing was redrawn.
+ *
+ * - `input` `#8A938D` to `#88918B`: the control outline on `--bg` measured
+ *   2.94:1, now 3.02:1 (3.25:1 on `--surface`), against the 3:1 the
+ *   non-text rule asks for.
+ * - `pend` `#8A5F00` to `#865C00`: the pending badge on its tint over the
+ *   hovered table row (`--raised`) measured 4.34:1, now 4.56:1, against 4.5:1.
+ *   The tint `pendbg` keeps its approved value.
+ *
+ * `docs/DESIGN.md` may list either `designValue` (before the documentation
+ * owner updates it) or `value` (after). The table test accepts exactly those
+ * two states for exactly these two tokens, so the documentation-only update
+ * passes without a code change, and rejects every other difference. Once the
+ * table carries both new values, this list may be emptied in a later code
+ * change; nothing forces it.
+ */
+export const APPROVED_TOKEN_ADJUSTMENTS = [
+  { theme: 'light', token: 'input', designValue: '#8A938D', value: '#88918B' },
+  { theme: 'light', token: 'pend', designValue: '#8A5F00', value: '#865C00' },
+] as const
 
 /* -------------------------------------------------------------------------- */
-/* Type scale                                                                 */
+/* Older utility names, kept working                                          */
 /* -------------------------------------------------------------------------- */
 
 /**
- * The type styles, with the numeric ones marked.
- *
- * `tabular` is not cosmetic. Odds, money, dates and percentages sit in
- * columns, and proportional digits make a column of numbers ragged enough
- * that comparing two rows means reading rather than glancing — which is the
- * entire job of the track record page.
+ * Utility names written by pages outside SC-005, and the V3 token each now
+ * resolves to. `globals.css` declares `--color-<name>: var(--<token>)` for
+ * every entry; the test checks both directions.
  */
-export const TYPE_SCALE = {
-  'display-xl': { size: 56, lineHeight: 60, weight: 700, tabular: false },
-  'display-lg': { size: 36, lineHeight: 40, weight: 700, tabular: false },
-  heading: { size: 22, lineHeight: 28, weight: 600, tabular: false },
-  body: { size: 16, lineHeight: 24, weight: 400, tabular: false },
-  'body-sm': { size: 14, lineHeight: 20, weight: 400, tabular: false },
-  label: { size: 12, lineHeight: 16, weight: 600, tabular: false },
-  'data-xl': { size: 32, lineHeight: 36, weight: 600, tabular: true },
-  data: { size: 16, lineHeight: 20, weight: 500, tabular: true },
-  'data-sm': { size: 13, lineHeight: 18, weight: 500, tabular: true },
-} as const satisfies Record<
-  string,
-  { size: number; lineHeight: number; weight: number; tabular: boolean }
->
-
-export type TypeToken = keyof typeof TYPE_SCALE
-
-/** Styles at or above 24px, which WCAG lets reach 3:1 instead of 4.5:1. */
-export const LARGE_TEXT_TOKENS: readonly TypeToken[] = [
-  'display-xl',
-  'display-lg',
-  'data-xl',
-]
+export const LEGACY_UTILITIES = {
+  'surface-page': 'bg',
+  'surface-raised': 'surface',
+  'surface-accent': 'raised',
+  'border-subtle': 'border',
+  'border-strong': 'input',
+  'ink-muted': 'muted',
+  'ink-on-brand': 'onaccent',
+  'ink-on-result': 'onaccent',
+  brand: 'accent',
+  'brand-text': 'accent',
+  'result-win': 'win',
+  'result-loss': 'loss',
+  'result-pending': 'pend',
+  'result-void': 'void',
+} as const satisfies Record<string, ColourToken>
 
 /* -------------------------------------------------------------------------- */
-/* Geometry                                                                   */
+/* Geometry and type                                                          */
 /* -------------------------------------------------------------------------- */
 
-/**
- * Radii, named by what they are for.
- *
- * Named rather than t-shirt-sized so that "nothing below 6px" is enforceable
- * by the absence of a token rather than by a rule in a document. There is no
- * `radius-sm`, so nobody can reach for 2px.
- */
+/** Radii the artifact uses (DESIGN.md rule 44). Nothing else exists. */
 export const RADII = {
-  input: 6,
   badge: 6,
-  button: 8,
+  button: 10,
+  input: 10,
+  tile: 12,
   card: 16,
-  modal: 24,
-  pill: 999,
+  panel: 20,
 } as const
 
 export const LAYOUT = {
-  /** Container max width. */
-  containerMax: 1280,
-  columns: 12,
-  gutter: 24,
-  /** Page margins, by breakpoint. */
-  pageMarginDesktop: 64,
-  pageMarginTablet: 48,
-  pageMarginMobile: 24,
-  /** The smallest a tappable thing may be, in px. */
-  minTouchTarget: 44,
+  /** `width: min(1240px, 100% - 48px)` everywhere. */
+  containerMax: 1240,
+  containerGutterTotal: 48,
+  /** Responsive bands (D-005). */
+  desktopMin: 1280,
+  tabletMin: 768,
+  /** Section padding: desktop, mobile. */
+  sectionPadDesktop: 128,
+  sectionPadMobile: 64,
 } as const
+
+/**
+ * Archivo is loaded at weight 800 only, from these two static subset files.
+ * `contrast.test.ts` reads `fonts.ts` and rejects any other Archivo file.
+ */
+export const ARCHIVO_FILES = [
+  '@fontsource/archivo/files/archivo-latin-800-normal.woff2',
+  '@fontsource/archivo/files/archivo-latin-ext-800-normal.woff2',
+] as const
