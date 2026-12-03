@@ -29,11 +29,12 @@
  * is what correlates this render with the server-side log entry holding the
  * real stack.
  */
-import { useTranslations } from 'next-intl'
 import { useEffect } from 'react'
 
 import { Button } from '@/components/ui/Button'
 import { ErrorState } from '@/components/ui/States'
+
+import { ROUTE_ERROR_COPY } from './route-error-copy'
 
 export type RouteErrorProps = {
   error: Error & { digest?: string }
@@ -43,9 +44,6 @@ export type RouteErrorProps = {
 }
 
 export const RouteError = ({ error, retry, event }: RouteErrorProps) => {
-  const t = useTranslations('errors.generic')
-  const notFound = useTranslations('errors.notFound')
-
   useEffect(() => {
     console.error(
       JSON.stringify({
@@ -60,19 +58,19 @@ export const RouteError = ({ error, retry, event }: RouteErrorProps) => {
   return (
     <div className="page-shell page-gutter py-16">
       <ErrorState
-        title={t('heading')}
+        title={ROUTE_ERROR_COPY.heading}
         action={
           <div className="flex flex-wrap gap-3">
             <Button onClick={retry} variant="primary">
-              {t('retryCta')}
+              {ROUTE_ERROR_COPY.retryCta}
             </Button>
             <Button href="/" variant="secondary">
-              {notFound('homeCta')}
+              {ROUTE_ERROR_COPY.homeCta}
             </Button>
           </div>
         }
       >
-        {t('body')}
+        {ROUTE_ERROR_COPY.body}
       </ErrorState>
     </div>
   )

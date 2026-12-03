@@ -24,7 +24,7 @@
  *
  * The field is called `website`, not `honeypot`. See `schema.ts`.
  */
-import { HONEYPOT_FIELD } from '@/lib/forms/schema'
+import { HONEYPOT_FIELD } from '@/lib/forms/honeypot'
 
 export const HoneypotField = () => (
   <div

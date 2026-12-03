@@ -15,13 +15,14 @@
  * `home`, `history`, `tip`, `pricing` and `legal` — 7 889 of those bytes —
  * are never read by anything in the browser.
  *
- * Only three namespaces are, and only because three client components call
+ * Only two namespaces are, and only because two client components call
  * `useTranslations`:
  *
- *   errors      RouteError, which is an error boundary and must be able to
- *               render on any route
- *   contact     ContactForm
- *   newsletter  NewsletterForm
+ *   contact     ContactFormClient
+ *   newsletter  NewsletterFormClient
+ *
+ * The provider sits around those forms (`components/forms/FormMessages.tsx`),
+ * not in the layout: the library alone is 12 kB gzip on every page (D-024).
  *
  * ──────────────────────────────────────────────────────────────────────────
  * THE FAILURE MODE IF THIS LIST GOES STALE
@@ -45,7 +46,7 @@ import type { Messages } from './messages/cs.ts'
  * A client component may use a nested path — `contact.form`, `errors.generic`
  * — and the test resolves those to their top-level namespace before checking.
  */
-export const CLIENT_NAMESPACES = ['errors', 'contact', 'newsletter'] as const
+export const CLIENT_NAMESPACES = ['contact', 'newsletter'] as const
 
 export type ClientNamespace = (typeof CLIENT_NAMESPACES)[number]
 
@@ -59,7 +60,6 @@ export type ClientMessages = Pick<Messages, ClientNamespace>
  * in the browser.
  */
 export const pickClientMessages = (messages: Messages): ClientMessages => ({
-  errors: messages.errors,
   contact: messages.contact,
   newsletter: messages.newsletter,
 })
