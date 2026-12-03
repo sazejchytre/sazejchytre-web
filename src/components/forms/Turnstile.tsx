@@ -53,11 +53,9 @@
  * why the contact page shows the operator's email address in plain text:
  * there is always a route that does not depend on a third-party script.
  */
-import Script from 'next/script'
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 
-const SCRIPT_SRC =
-  'https://challenges.cloudflare.com/turnstile/v0/api.js?render=auto'
+const TurnstileWidget = lazy(() => import('./TurnstileWidget'))
 
 /** The sliver of Cloudflare's global API this component uses. */
 type TurnstileApi = { reset: (container?: string | HTMLElement) => void }
@@ -98,26 +96,16 @@ export const Turnstile = ({
 
   return (
     // The slot keeps its size whether or not the widget is in it, so the
-    // widget's arrival cannot shift the page. See `globals.css`.
-    <div className="turnstile-slot">
-      {active ? (
-        <>
-          <div
-            className="cf-turnstile"
-            data-sitekey={siteKey}
-            data-theme={theme}
-            // Czech, so the challenge matches the language of the form.
-            data-language="cs"
-          />
-
-          {/*
-            `afterInteractive` rather than `lazyOnload`: by the time this
-            mounts the visitor is already filling the form in, so the token
-            is wanted promptly rather than at the next idle moment.
-          */}
-          <Script src={SCRIPT_SRC} strategy="afterInteractive" />
-        </>
-      ) : null}
+    // widget's arrival cannot shift the page. See `globals.css`. The grid
+    // lets the 300px slot shrink: on its own it widened a 320px page.
+    <div className="grid grid-cols-[minmax(0,300px)]">
+      <div className="turnstile-slot">
+        {active ? (
+          <Suspense fallback={null}>
+            <TurnstileWidget siteKey={siteKey} theme={theme} />
+          </Suspense>
+        ) : null}
+      </div>
     </div>
   )
 }
