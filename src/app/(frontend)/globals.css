@@ -1,285 +1,290 @@
 @import 'tailwindcss';
 
 /* ===========================================================================
-   DESIGN TOKENS
+   DESIGN TOKENS: the approved V3 design (D-005, docs/DESIGN.md)
    ---------------------------------------------------------------------------
-   Tailwind v4 generates utilities from the custom properties below, so a
-   token here becomes a class automatically: `--color-ink` produces
-   `text-ink`, `bg-ink`, `border-ink`.
+   The artifact's own custom property names and values, copied verbatim, on
+   the root element and switched by `data-theme`. Dark is the default: the
+   server renders `data-theme="dark"` and a stored preference may replace it
+   before first paint (see `src/lib/design/theme.ts`). The system colour
+   scheme is deliberately not read (D-005: a manual, persisted toggle).
 
-   THE COLOURS ARE SEMANTIC, NOT A HUE RAMP. There is no `green-500`. A
-   component says what a colour is FOR — `surface-raised`, `ink-muted`,
-   `result-loss` — which is what makes the dark theme a value swap rather than
-   a second set of components.
-
-   The same values exist as data in `src/lib/design/tokens.ts`, and
-   `contrast.test.ts` reads this file to prove the two have not drifted. Edit
-   both or the build fails, which is the point.
+   The same values are data in `src/lib/design/tokens.ts`; `contrast.test.ts`
+   asserts that this file, tokens.ts and the DESIGN.md table agree, and that
+   every text pair reaches AA in both themes.
    =========================================================================== */
 
-/* ---------------------------------------------------------------------------
-   LIGHT THEME VALUES
-   ---------------------------------------------------------------------------
-   Declared as plain custom properties rather than inside `@theme` so the dark
-   theme can redefine them. `@theme inline` below points the utilities at
-   these, so a single media query re-themes the whole site.
-   --------------------------------------------------------------------------- */
-
-:root {
-  /* Surfaces. `brand` and `accent` are surfaces too — see the note below. */
-  --sc-surface-page: #ffffff;
-  --sc-surface-raised: #f8fbf7;
-  --sc-surface-accent: #c5f0d8;
-
-  /* ─────────────────────────────────────────────────────────────────────────
-     Borders.
-
-     `subtle` is DECORATIVE ONLY — 1.26:1 against the page. It separates
-     things that are already distinguishable; it never carries meaning.
-
-     `strong` is for CONTROL borders and must reach 3:1 against every surface
-     it can land on. It does:
-
-                     page    raised   accent
-         light       3.91     3.75     3.13
-         dark        5.30     4.19     3.32
-
-     The value before this one was #7e9a87, which reached 3.06:1 on white and
-     was therefore declared fine — while measuring 2.94:1 on `surface-raised`
-     and 2.45:1 on `surface-accent`. Checking a border against one background
-     is how that happens, which is why the test now multiplies every
-     foreground across every surface in both themes.
-     ───────────────────────────────────────────────────────────────────────── */
-  --sc-border-subtle: #dde8e0;
-  --sc-border-strong: #6d8775;
-
-  /* Text. */
-  --sc-ink: #1a2e1f;
-  --sc-ink-muted: #4a5f50;
-
-  /* ─────────────────────────────────────────────────────────────────────────
-     THE CONTRAST RULE, NON-NEGOTIABLE
-
-     Text on `brand` or `accent` is ALWAYS one of these two, never white:
-
-       white on brand  (#5bc894) = 2.07:1
-       white on accent (#ffd93d) = 1.38:1
-
-     Both are far below the 4.5:1 floor, and both are the first thing anyone
-     reaches for on a saturated fill. These tokens are dark on purpose.
-     ───────────────────────────────────────────────────────────────────────── */
-  --sc-ink-on-brand: #1a2e1f;
-  --sc-ink-on-accent: #1a2e1f;
-
-  /* ─────────────────────────────────────────────────────────────────────────
-     Text on a FILLED result badge.
-
-     The "never white" rule above is scoped to `brand` and `accent`. White on
-     a solid result fill is fine — 5.33:1 on win, 7.30:1 on loss, 5.63:1 on
-     void — and is used.
-
-     It is a token rather than a literal because the DARK theme's result
-     values are light colours, meant as foregrounds on a dark surface. White
-     on those measures 1.77 / 2.58 / 2.32; dark ink measures 8.17 / 5.59 /
-     6.22. So this flips with the theme, exactly like --sc-ink-on-brand.
-     ───────────────────────────────────────────────────────────────────────── */
-  --sc-ink-on-result: #ffffff;
-
-  /* ─────────────────────────────────────────────────────────────────────────
-     `brand` IS A SURFACE COLOUR. It is never text on a light background:
-     #5bc894 on white is 1.95–2.07:1. `brand-text` is the green you may
-     WRITE with, and it is also the focus ring.
-     ───────────────────────────────────────────────────────────────────────── */
-  --sc-brand: #5bc894;
-  --sc-brand-text: #27714e;
-  --sc-accent: #ffd93d;
-
-  /* Results. Never the ONLY signal — always paired with text or a glyph, or
-     a colour-blind reader loses the meaning entirely. */
-  --sc-result-win: #1e7a4c;
-  --sc-result-loss: #9e2f1c;
-  --sc-result-void: #5c6b60;
-
-  /* Shadows are TINTED, never pure black: a neutral black shadow over a green
-     page reads as grey dirt rather than as depth. */
-  --sc-shadow-ambient: rgba(26, 46, 31, 0.06);
-  --sc-shadow-direct: rgba(26, 46, 31, 0.1);
-  --sc-shadow-strong: rgba(26, 46, 31, 0.16);
-
-  /* Reserved for the sticky header, so page offsets are computed once. */
-  --sc-header-h: 4rem; /* 64px */
-}
-
-/* ---------------------------------------------------------------------------
-   DARK THEME VALUES
-   ---------------------------------------------------------------------------
-   Follows the system by default. `[data-theme]` is an override hook for a
-   future toggle; no UI sets it today, and nothing depends on one existing.
-
-   Because the VALUES flip, Tailwind's `dark:` variant is not needed for
-   colour — and should not be used for it. Two mechanisms for one decision is
-   how a component ends up correct in one theme only.
-   --------------------------------------------------------------------------- */
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    --sc-surface-page: #0f1711;
-    --sc-surface-raised: #1a2e1f;
-    --sc-surface-accent: #22402c;
-    --sc-border-subtle: #2c4634;
-    --sc-border-strong: #71927b;
-    --sc-ink: #f2f8f3;
-    --sc-ink-muted: #a8bfaf;
-    --sc-ink-on-brand: #1a2e1f;
-    --sc-ink-on-accent: #1a2e1f;
-    /* Dark, because the dark result values are light colours. */
-    --sc-ink-on-result: #1a2e1f;
-    --sc-brand: #5bc894;
-    --sc-brand-text: #7fd9ac;
-    --sc-accent: #ffd93d;
-    --sc-result-win: #6ed79f;
-    --sc-result-loss: #ee8468;
-    --sc-result-void: #9bafa1;
-
-    /* A tinted shadow over a dark page is invisible; depth there comes from
-       the raised surface instead, so these go almost flat. */
-    --sc-shadow-ambient: rgba(0, 0, 0, 0.3);
-    --sc-shadow-direct: rgba(0, 0, 0, 0.4);
-    --sc-shadow-strong: rgba(0, 0, 0, 0.5);
-  }
-}
-
+/* The artifact's values, copied verbatim; contrast.test.ts compares them. */
+/* prettier-ignore */
+:root,
 :root[data-theme='dark'] {
-  --sc-surface-page: #0f1711;
-  --sc-surface-raised: #1a2e1f;
-  --sc-surface-accent: #22402c;
-  --sc-border-subtle: #2c4634;
-  --sc-border-strong: #71927b;
-  --sc-ink: #f2f8f3;
-  --sc-ink-muted: #a8bfaf;
-  --sc-ink-on-brand: #1a2e1f;
-  --sc-ink-on-accent: #1a2e1f;
-  --sc-ink-on-result: #1a2e1f;
-  --sc-brand: #5bc894;
-  --sc-brand-text: #7fd9ac;
-  --sc-accent: #ffd93d;
-  --sc-result-win: #6ed79f;
-  --sc-result-loss: #ee8468;
-  --sc-result-void: #9bafa1;
-  --sc-shadow-ambient: rgba(0, 0, 0, 0.3);
-  --sc-shadow-direct: rgba(0, 0, 0, 0.4);
-  --sc-shadow-strong: rgba(0, 0, 0, 0.5);
+  color-scheme: dark;
+  --bg: #0A0C0B;
+  --surface: #111513;
+  --raised: #181D1A;
+  --border: #232A26;
+  --input: #5A665F;
+  --ink: #F2F4F1;
+  --muted: #9AA39E;
+  --accent: #4FE3A1;
+  --onaccent: #04130C;
+  --win: #4FE3A1;
+  --loss: #FF6B5C;
+  --pend: #F0B93B;
+  --void: #8E9892;
+  --winbg: rgba(79,227,161,0.12);
+  --lossbg: rgba(255,107,92,0.12);
+  --pendbg: rgba(240,185,59,0.12);
+  --voidbg: rgba(142,152,146,0.14);
+  --glow: 0 0 56px -14px rgba(79,227,161,0.30);
+  --heroglow: rgba(79,227,161,0.10);
+  --grid: rgba(255,255,255,0.035);
+  --ctabg: #0A0C0B;
+  --ctaink: #F2F4F1;
+  --ctamuted: #9AA39E;
+  --ctaglow: rgba(79,227,161,0.14);
+  --shadow: none;
+  --areafill: rgba(79,227,161,0.10);
+}
+
+/* The artifact's values, copied verbatim; contrast.test.ts compares them. */
+/* prettier-ignore */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #F6F7F4;
+  --surface: #FFFFFF;
+  --raised: #EEF1EC;
+  --border: #DCE1DD;
+  --input: #88918B;
+  --ink: #101412;
+  --muted: #5B635E;
+  --accent: #0F7A4D;
+  --onaccent: #FFFFFF;
+  --win: #14733F;
+  --loss: #B42318;
+  --pend: #865C00;
+  --void: #5B635E;
+  --winbg: rgba(20,115,63,0.10);
+  --lossbg: rgba(180,35,24,0.08);
+  --pendbg: rgba(138,95,0,0.10);
+  --voidbg: rgba(91,99,94,0.10);
+  --glow: none;
+  --heroglow: rgba(15,122,77,0.0);
+  --grid: rgba(16,20,18,0.05);
+  --ctabg: #0E1512;
+  --ctaink: #F2F4F1;
+  --ctamuted: #A7B0AB;
+  --ctaglow: rgba(79,227,161,0.16);
+  --shadow: 0 1px 2px rgba(16,20,18,0.04);
+  --areafill: rgba(15,122,77,0.08);
+}
+
+/* Constants outside the themed set, identical in both themes. The final
+   call to action is dark in both themes and writes its accent and button
+   as literals in the artifact. */
+/* prettier-ignore */
+:root {
+  --demo-banner-bg: #F0B93B;
+  --demo-banner-ink: #1A1300;
+  --cta-accent: #4FE3A1;
+  --cta-onaccent: #04130C;
+
+  /* `width: min(1240px, 100% - 48px)` (D-005 responsive rules). */
+  --container: min(1240px, 100% - 48px);
 }
 
 @theme inline {
-  /* --- Colours ----------------------------------------------------------- */
-  --color-surface-page: var(--sc-surface-page);
-  --color-surface-raised: var(--sc-surface-raised);
-  --color-surface-accent: var(--sc-surface-accent);
-  --color-border-subtle: var(--sc-border-subtle);
-  --color-border-strong: var(--sc-border-strong);
-  --color-ink: var(--sc-ink);
-  --color-ink-muted: var(--sc-ink-muted);
-  --color-ink-on-brand: var(--sc-ink-on-brand);
-  --color-ink-on-accent: var(--sc-ink-on-accent);
-  --color-ink-on-result: var(--sc-ink-on-result);
-  --color-brand: var(--sc-brand);
-  --color-brand-text: var(--sc-brand-text);
-  --color-accent: var(--sc-accent);
-  --color-result-win: var(--sc-result-win);
-  --color-result-loss: var(--sc-result-loss);
-  --color-result-void: var(--sc-result-void);
+  /* --- V3 colours, by their own names ------------------------------------ */
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-onaccent: var(--onaccent);
+  --color-win: var(--win);
+  --color-loss: var(--loss);
+  --color-pend: var(--pend);
+  --color-void: var(--void);
+  --color-winbg: var(--winbg);
+  --color-lossbg: var(--lossbg);
+  --color-pendbg: var(--pendbg);
+  --color-voidbg: var(--voidbg);
+  --color-cta-accent: var(--cta-accent);
+  --color-cta-onaccent: var(--cta-onaccent);
 
-  /* --- Fonts -------------------------------------------------------------
-     Supplied by next/font in `layout.tsx`, which self-hosts the files. No
-     <link> to Google: a third-party font request on every page is a
-     third-party dependency on every page, and it leaks visitor IPs.
-     ---------------------------------------------------------------------- */
-  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  /* --- Older utility names, resolved to V3 tokens -------------------------
+     Written by pages outside SC-005; see LEGACY_UTILITIES in tokens.ts. */
+  --color-surface-page: var(--bg);
+  --color-surface-raised: var(--surface);
+  --color-surface-accent: var(--raised);
+  --color-border-subtle: var(--border);
+  --color-border-strong: var(--input);
+  --color-ink-muted: var(--muted);
+  --color-ink-on-brand: var(--onaccent);
+  --color-ink-on-result: var(--onaccent);
+  --color-brand: var(--accent);
+  --color-brand-text: var(--accent);
+  --color-result-win: var(--win);
+  --color-result-loss: var(--loss);
+  --color-result-pending: var(--pend);
+  --color-result-void: var(--void);
+
+  /* --- Fonts ---------------------------------------------------------------
+     The artifact's stacks, with the metric-adjusted fallback face generated
+     by next/font inserted after the web font (DESIGN.md rule 23). */
   --font-display:
-    var(--font-barlow), var(--font-inter), ui-sans-serif, sans-serif;
+    'Archivo', 'archivoLatin Fallback', 'Arial Narrow', Arial, sans-serif;
+  --font-sans:
+    'Geist', 'geistLatin Fallback', system-ui, -apple-system, 'Segoe UI', Arial,
+    sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, Menlo, Consolas, monospace;
 }
 
 @theme {
-  /* --- Spacing -----------------------------------------------------------
-     THE GRID IS 8px. The base unit stays 4px so that `2` = 8px and `6` =
-     24px, which is the scale every Tailwind reader already knows — changing
-     the base to 0.5rem would make `gap-3` mean 24px and confuse every future
-     reader for no gain.
+  --spacing: 0.25rem; /* 4px base; the artifact's values are multiples of 2 */
 
-     So the grid is a rule, not an arithmetic impossibility: use EVEN steps
-     (2, 4, 6, 8, 12, 16). The odd ones exist for one purpose only, the 4px
-     gap between an icon and its label, where 8px reads as a gap rather than
-     as a pair.
-     ---------------------------------------------------------------------- */
-  --spacing: 0.25rem; /* 4px */
+  /* --- Radii: the artifact's, and nothing else (DESIGN.md rule 44) ------- */
+  --radius-badge: 0.375rem; /* 6px: result badges, chips, 18+ */
+  --radius-button: 0.625rem; /* 10px: buttons, theme toggle */
+  --radius-input: 0.625rem; /* 10px */
+  --radius-tile: 0.75rem; /* 12px: mobile KPI tiles */
+  --radius-card: 1rem; /* 16px: cards, results table */
+  --radius-panel: 1.25rem; /* 20px: dashboard card, free-tip card */
+  /* Older names, resolved to the nearest artifact radius. */
+  --radius-modal: 1.25rem;
+  --radius-pill: 0.375rem;
 
-  /* --- Radii -------------------------------------------------------------
-     Named by purpose, and NOTHING BELOW 6px EXISTS. That is deliberate:
-     "nothing below 6" is enforced by the absence of a token rather than by a
-     line in a document nobody reads, so a 2px corner is not reachable
-     without adding one here on purpose.
-     ---------------------------------------------------------------------- */
-  --radius-input: 0.375rem; /*  6px — inputs, selects, checkboxes */
-  --radius-badge: 0.375rem; /*  6px — badges, result chips */
-  --radius-button: 0.5rem; /*  8px */
-  --radius-card: 1rem; /* 16px */
-  --radius-modal: 1.5rem; /* 24px */
-  --radius-pill: 999px;
+  --container-page: 77.5rem; /* 1240px */
+  --container-reading: 40rem; /* 640px: tablet text cap (rule 32) */
 
-  /* --- Shadows ------------------------------------------------------------ */
-  --shadow-raised: 0 1px 2px var(--sc-shadow-ambient);
-  --shadow-card:
-    0 1px 3px var(--sc-shadow-ambient), 0 4px 12px var(--sc-shadow-direct);
-  --shadow-modal: 0 8px 32px var(--sc-shadow-strong);
+  /* --- Type scale for pages outside the preview ---------------------------
+     The preview route writes its own classes from the artifact. These keep
+     the older utilities meaningful in V3 terms, mobile first, stepping up at
+     the desktop band (1280px). */
+  --text-display-xl: 2.25rem; /* hero H1 36/38 → 80/76 */
+  --text-display-xl--line-height: 2.375rem;
+  --text-display-xl--font-weight: 800;
+  --text-display-xl--letter-spacing: -0.03em;
 
-  /* --- Layout ------------------------------------------------------------- */
-  --container-page: 80rem; /* 1280px */
+  --text-display-lg: 2.125rem; /* section H2 34/36 → 56/56 */
+  --text-display-lg--line-height: 2.25rem;
+  --text-display-lg--font-weight: 800;
+  --text-display-lg--letter-spacing: -0.025em;
 
-  /* --- Type scale ---------------------------------------------------------
-     Absolute line heights, not ratios: a 56px heading at 60px leading is a
-     specific decision, and a unitless 1.07 invites drift the first time
-     someone changes the size.
-
-     Weight is part of the token so that `text-heading` is the whole style and
-     a caller cannot get the size right and the weight wrong.
-     ---------------------------------------------------------------------- */
-  --text-display-xl: 3.5rem; /* 56 */
-  --text-display-xl--line-height: 3.75rem; /* 60 */
-  --text-display-xl--font-weight: 700;
-
-  --text-display-lg: 2.25rem; /* 36 */
-  --text-display-lg--line-height: 2.5rem; /* 40 */
-  --text-display-lg--font-weight: 700;
-
-  --text-heading: 1.375rem; /* 22 */
-  --text-heading--line-height: 1.75rem; /* 28 */
+  --text-heading: 1.25rem; /* 20/28 */
+  --text-heading--line-height: 1.75rem;
   --text-heading--font-weight: 600;
+  --text-heading--letter-spacing: 0;
 
-  --text-body: 1rem; /* 16 */
-  --text-body--line-height: 1.5rem; /* 24 */
+  --text-lead: 1.125rem; /* 18/28 → 20/30 */
+  --text-lead--line-height: 1.75rem;
+  --text-lead--font-weight: 400;
+
+  --text-body: 1rem; /* 16/26 */
+  --text-body--line-height: 1.625rem;
   --text-body--font-weight: 400;
 
-  --text-body-sm: 0.875rem; /* 14 */
-  --text-body-sm--line-height: 1.25rem; /* 20 */
+  --text-body-sm: 0.875rem; /* 14/20 */
+  --text-body-sm--line-height: 1.25rem;
   --text-body-sm--font-weight: 400;
 
-  --text-label: 0.75rem; /* 12 */
-  --text-label--line-height: 1rem; /* 16 */
-  --text-label--font-weight: 600;
+  --text-label: 0.8125rem; /* 13/16 */
+  --text-label--line-height: 1rem;
+  --text-label--font-weight: 500;
 
-  /* The data styles. Every one of these is tabular — see the rule below. */
-  --text-data-xl: 2rem; /* 32 */
-  --text-data-xl--line-height: 2.25rem; /* 36 */
-  --text-data-xl--font-weight: 600;
+  --text-data-xl: 3.5rem; /* metric 56/56 → 72/72 */
+  --text-data-xl--line-height: 3.5rem;
+  --text-data-xl--font-weight: 800;
+  --text-data-xl--letter-spacing: -0.03em;
 
-  --text-data: 1rem; /* 16 */
-  --text-data--line-height: 1.25rem; /* 20 */
+  --text-data: 0.9375rem; /* 15/20 */
+  --text-data--line-height: 1.25rem;
   --text-data--font-weight: 500;
 
-  --text-data-sm: 0.8125rem; /* 13 */
-  --text-data-sm--line-height: 1.125rem; /* 18 */
-  --text-data-sm--font-weight: 500;
+  --text-data-sm: 0.875rem; /* 14/20 */
+  --text-data-sm--line-height: 1.25rem;
+  --text-data-sm--font-weight: 400;
+}
+
+/* The only two shadows in the design (DESIGN.md rule 43). Written as plain
+   utilities because both tokens are `none` in one theme, which Tailwind's
+   composed shadow utilities cannot carry. */
+@utility shadow-card {
+  box-shadow: var(--shadow);
+}
+
+@utility shadow-glow {
+  box-shadow: var(--glow);
+}
+
+/* A price: `text-data-xl`, made smaller only where it would not fit the line
+   that contains it. `--price-em` is the width of the text in ems, set beside
+   it by `price-fit.ts`. It may use 8px of the card's own padding, so that a
+   three-figure price keeps its full size in the desktop column. Text wider
+   than that wraps, so nothing is cut off. */
+@utility text-price {
+  flex: none;
+  max-width: calc(100% + 0.5rem);
+  font-size: min(
+    var(--text-data-xl),
+    calc((100cqi + 0.5rem) / var(--price-em))
+  );
+  font-weight: var(--text-data-xl--font-weight);
+  line-height: var(--text-data-xl--line-height);
+  letter-spacing: var(--text-data-xl--letter-spacing);
+  overflow-wrap: break-word;
+}
+
+/* A statistic: `text-data-xl`, made smaller only where the widest figure of
+   its list would not fit one column. `--figure-em` is set on that list, see
+   "Figures" below. */
+@utility text-figure {
+  font-size: min(var(--text-data-xl), calc(100cqi / var(--figure-em, 6.6)));
+  font-weight: var(--text-data-xl--font-weight);
+  line-height: 1;
+  letter-spacing: var(--text-data-xl--letter-spacing);
+  overflow-wrap: anywhere;
+}
+
+/* Figures: the list takes the width of its widest figure, in the steps of
+   `figure-fit.ts`, so all of them share one size. Ascending, so the widest
+   match wins. */
+@layer components {
+  :has(> [data-figure-em]) {
+    --figure-em: 3.5;
+  }
+
+  :has(> [data-figure-em='4.5']) {
+    --figure-em: 4.5;
+  }
+
+  :has(> [data-figure-em='5.1']) {
+    --figure-em: 5.1;
+  }
+
+  :has(> [data-figure-em='5.8']) {
+    --figure-em: 5.8;
+  }
+
+  :has(> [data-figure-em='6.6']) {
+    --figure-em: 6.6;
+  }
+}
+
+@media (min-width: 80rem) {
+  :root {
+    --text-display-xl: 5rem;
+    --text-display-xl--line-height: 4.75rem;
+    --text-display-lg: 3.5rem;
+    --text-display-lg--line-height: 3.5rem;
+    --text-lead: 1.25rem;
+    --text-lead--line-height: 1.875rem;
+    --text-data-xl: 4.5rem;
+    --text-data-xl--line-height: 4.5rem;
+  }
 }
 
 /* ===========================================================================
@@ -290,101 +295,61 @@
   html {
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
-    /* Reserves the scrollbar's width at all times, so a page that grows past
-       one screen does not shift horizontally when the bar appears. */
     scrollbar-gutter: stable;
   }
 
   body {
-    background-color: var(--color-surface-page);
-    color: var(--color-ink);
+    background-color: var(--bg);
+    color: var(--ink);
     font-family: var(--font-sans);
     font-size: var(--text-body);
     line-height: var(--text-body--line-height);
     -webkit-font-smoothing: antialiased;
   }
 
+  /* Display headings are Archivo, as in the artifact. */
   h1,
-  h2,
-  h3 {
+  h2 {
     font-family: var(--font-display);
   }
 
-  /* ───────────────────────────────────────────────────────────────────────
-     TABULAR FIGURES ON EVERY DATA STYLE
-
-     Not cosmetic. Odds, money, dates and percentages sit in columns, and
-     proportional digits make a column ragged enough that comparing two rows
-     means reading them rather than glancing — which is the entire job of the
-     track-record page.
-
-     Applied by selector so that choosing the data style is enough; a caller
-     cannot pick the size and forget the figures.
-     ─────────────────────────────────────────────────────────────────────── */
+  /* Figures that are compared line up. */
   .text-data-xl,
+  .text-price,
+  .text-figure,
   .text-data,
   .text-data-sm {
     font-variant-numeric: tabular-nums;
   }
 
+  .text-data,
+  .text-data-sm {
+    font-family: var(--font-mono);
+  }
+
   /* ───────────────────────────────────────────────────────────────────────
-     THE FOCUS RING
-
-     2px in `brand-text` at 2px offset, on everything interactive. Never
-     removed — replaced if the default is unwanted.
-
-     `brand-text` rather than `brand`: the ring has to reach 3:1 against the
-     surface behind it, and the surface green does not (2.07:1 on white).
+     FOCUS (D-005, handoff 6.14): `:focus-visible` only, 2px in `--accent`
+     at a 2px offset, on everything interactive. Never removed without this
+     replacement. `--accent` reaches 3:1 against every surface it can sit on
+     in both themes (tested).
      ─────────────────────────────────────────────────────────────────────── */
   :focus-visible {
-    outline: 2px solid var(--color-brand-text);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
-    border-radius: var(--radius-input);
   }
 
-  /* ───────────────────────────────────────────────────────────────────────
-     AND THE SAME RING FOR A CONTROL WHOSE FOCUS IS INSIDE ITS SHADOW ROOT
-
-     `<input type="date">` is not one tab stop in Chrome — it is several. The
-     day, month and year segments each take focus inside the input's shadow
-     tree, and while focus is in there the HOST matches `:focus-within` but
-     NOT `:focus-visible`. Measured directly: `fv: false, fw: true,
-     outline: none`.
-
-     So a real keyboard tab-through of the history filter found two of the
-     eight date stops with no ring from us at all. Chrome draws its own
-     indicator on the segment, but the field itself was unoutlined, which on
-     a page of controls is exactly the moment a keyboard user loses their
-     place.
-
-     Scoped to `input` deliberately. `:focus-within` on anything else would
-     outline every ancestor of a focused control — the form, the card, the
-     page — and an `<input>` cannot contain another focusable element except
-     its own internal parts, which is precisely the case being covered.
-     ─────────────────────────────────────────────────────────────────────── */
   input:focus-within {
-    outline: 2px solid var(--color-brand-text);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
-    border-radius: var(--radius-input);
-  }
-
-  /* A visible ring is useless if it is clipped by an ancestor's overflow. */
-  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
-    position: relative;
-    z-index: 1;
-  }
-
-  /* Anything tappable is at least 44px in its smaller dimension. Declared
-     once here rather than remembered per component. */
-  :where(button, a[role='button'], [type='button'], [type='submit']) {
-    min-height: 2.75rem; /* 44px */
   }
 
   ::selection {
-    background-color: var(--color-surface-accent);
-    color: var(--color-ink);
+    background-color: var(--accent);
+    color: var(--onaccent);
   }
 
+  /* Nothing in the design animates, so there is nothing to reduce; this
+     keeps anything added later honest. */
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -402,50 +367,31 @@
    =========================================================================== */
 
 @layer utilities {
-  /* The page gutter, in one place. 64 desktop / 48 tablet / 24 mobile. A
-     component that needs the page edge uses this rather than guessing. */
-  .page-gutter {
-    padding-inline: 1.5rem; /* 24px */
-  }
-
-  @media (min-width: 48rem) {
-    .page-gutter {
-      padding-inline: 3rem; /* 48px */
-    }
-  }
-
-  @media (min-width: 64rem) {
-    .page-gutter {
-      padding-inline: 4rem; /* 64px */
-    }
-  }
-
-  /* Centred content column: 1280px max, with the gutter above. */
+  /* The one container rule: `min(1240px, 100% - 48px)`, centred. The two
+     classes stay separate because pages outside SC-005 write both. */
   .page-shell {
     margin-inline: auto;
-    width: 100%;
-    max-width: var(--container-page);
+    width: var(--container);
+  }
+
+  .page-gutter {
+    padding-inline: 0;
   }
 
   /* ─────────────────────────────────────────────────────────────────────────
      LONG-FORM PROSE, FOR THE LEGAL DOCUMENTS
 
      The terms, the privacy policy and the methodology come out of Payload as
-     rich text, so their markup is whatever the editor produced — `h2`, `p`,
-     `ul`, `a`, `strong`. Those elements have no classes to hang utilities on,
-     which is the one case Tailwind cannot address directly.
+     rich text, so their markup is whatever the editor produced. Those
+     elements have no classes to hang utilities on, which is the one case
+     Tailwind cannot address directly. Written by hand rather than adding
+     `@tailwindcss/typography`, whose defaults would fight these tokens.
 
-     Written by hand rather than adding `@tailwindcss/typography`: the plugin
-     brings its own type scale and its own colours, both of which would have
-     to be overridden token by token to match this design system. Twenty lines
-     here, against a dependency whose defaults fight ours.
-
-     The measure is capped at 68ch. A privacy policy set across 1280px is
-     physically hard to read — the eye loses the line on the way back — and
-     this is the one page type whose whole job is being readable.
+     The measure is ~68 characters and never wider than the 720px reading
+     column (DESIGN.md rule 32).
      ───────────────────────────────────────────────────────────────────────── */
   .prose-sc {
-    max-width: 68ch;
+    max-width: min(68ch, 45rem);
     color: var(--color-ink);
   }
 
@@ -454,15 +400,14 @@
   }
 
   .prose-sc h2 {
-    font-family: var(--font-display);
     font-size: var(--text-heading);
     line-height: var(--text-heading--line-height);
     font-weight: var(--text-heading--font-weight);
+    letter-spacing: var(--text-heading--letter-spacing);
     margin-block-start: 2rem;
   }
 
   .prose-sc h3 {
-    font-family: var(--font-display);
     font-size: var(--text-body);
     line-height: var(--text-body--line-height);
     font-weight: 600;
@@ -516,28 +461,21 @@
   /* ─────────────────────────────────────────────────────────────────────────
      THE DATA TABLE, AND WHAT IT DOES ON A PHONE
 
-     Nine columns of track record. On a narrow screen there are three ways to
-     handle that and two of them are wrong:
+     Restyled to the tokens here; its structure belongs to `TipsTable`
+     (SC-007). One semantic `<table>`, re-laid-out below 768px so each row
+     becomes a block and each cell carries its own label from `data-label`.
+     One DOM, real table semantics, no duplication, no horizontal scroll.
 
-       - HORIZONTAL SCROLL. Explicitly not acceptable. A reader has to scroll
-         right to find out whether a tip won, then left again for the date,
-         and comparing two rows becomes impossible.
-       - A SECOND, SEPARATE CARD LIST. Works, but it means every row exists
-         twice in the DOM, both copies have to be kept in step, and a
-         `display: none` list is still downloaded and still parsed.
-       - THIS. One semantic `<table>`, re-laid-out below 768px so each row
-         becomes a card and each cell carries its own label from
-         `data-label`. One DOM, real table semantics, no duplication.
-
-     The labels come from `data-label` on each `<td>`, which the component
-     sets from the same strings it puts in the `<th>`s — so a column cannot
-     be renamed in one place and not the other.
+     Editorial rules rather than a grid of boxes: a firm rule under the
+     header, hairlines between rows, no zebra striping, no radius on rows.
      ───────────────────────────────────────────────────────────────────────── */
   .data-table {
     width: 100%;
     border-collapse: collapse;
     /* Figures line up: see the tabular-nums rule in the base layer. */
     font-variant-numeric: tabular-nums;
+    font-size: var(--text-data-sm);
+    line-height: var(--text-data-sm--line-height);
   }
 
   .data-table caption {
@@ -551,10 +489,9 @@
   .data-table th,
   .data-table td {
     text-align: start;
-    /* 4px block padding, not 8px: the tip link in the event cell carries a
-       44px minimum height for touch, and without trimming here every row
-       would grow by 20px. This keeps the growth to 4px, so the table stays
-       dense enough to scan while its links stay tappable. */
+    /* 4px block padding: the tip link in the event cell carries a 44px
+       minimum height for touch, and without trimming here every row would
+       grow by 20px. */
     padding: 0.25rem 0.75rem;
     border-block-end: 1px solid var(--color-border-subtle);
     vertical-align: top;
@@ -563,20 +500,24 @@
   .data-table thead th {
     font-size: var(--text-label);
     line-height: var(--text-label--line-height);
-    font-weight: 600;
+    font-weight: var(--text-label--font-weight);
     color: var(--color-ink-muted);
     white-space: nowrap;
-    border-block-end: 1px solid var(--color-border-strong);
+    padding-block: 0.5rem;
+    border-block-end: 1px solid var(--color-ink);
   }
 
+  /* A tint of the ink rather than a surface token, so the hover reads on
+     whichever surface the table sits on, in both themes. Decorative only. */
   .data-table tbody tr:hover {
-    background-color: var(--color-surface-raised);
+    background-color: color-mix(in srgb, var(--color-ink) 4%, transparent);
   }
 
   /* Numeric columns right-align, so the digits form a column rather than a
      ragged edge. Set per cell by the component via `data-align`. */
   .data-table [data-align='end'] {
     text-align: end;
+    font-family: var(--font-mono);
   }
 
   @media (max-width: 47.999rem) {
@@ -592,11 +533,8 @@
 
     .data-table tr {
       display: block;
-      border: 1px solid var(--color-border-subtle);
-      border-radius: var(--radius-card);
-      padding: 0.75rem;
-      margin-block-end: 0.75rem;
-      background-color: var(--color-surface-page);
+      border-block-end: 1px solid var(--color-border-subtle);
+      padding-block: 0.75rem;
     }
 
     .data-table td {
@@ -604,7 +542,7 @@
       justify-content: space-between;
       align-items: baseline;
       gap: 1rem;
-      padding: 0.25rem 0;
+      padding: 0.125rem 0;
       border-block-end: none;
     }
 
@@ -614,9 +552,17 @@
       content: attr(data-label);
       flex: 0 0 auto;
       color: var(--color-ink-muted);
+      font-family: var(--font-sans);
       font-size: var(--text-label);
       line-height: var(--text-label--line-height);
-      font-weight: 600;
+      font-weight: var(--text-label--font-weight);
+    }
+
+    /* A badge does not shrink. It goes below its label when they do not fit
+       side by side, instead of past the edge of the card. */
+    .data-table td:has(> .rounded-badge) {
+      flex-wrap: wrap;
+      row-gap: 0.25rem;
     }
 
     /* A cell with nothing in it would show a lonely label. */
@@ -632,19 +578,11 @@
   /* ─────────────────────────────────────────────────────────────────────────
      THE TURNSTILE SLOT
 
-     Cloudflare's normal widget is 300x65 CSS pixels, and it arrives in an
-     iframe some time after the page does. Without a reserved box it pushed
-     everything below it down — on the home page a Lighthouse run measured
-     CLS 0.104, over the 0.1 threshold, and named the FOOTER as the shifting
-     element, because the footer was what moved.
-
-     So the slot holds the space from first paint. The numbers are the
-     widget's documented size and are therefore magic numbers; they live here,
-     once, next to the reason, rather than as an arbitrary utility at a call
-     site.
-
-     `max-width: 100%` so the fixed 300px cannot cause horizontal overflow
-     inside a narrower container at 320px viewport width.
+     Cloudflare's normal widget is 300x65 CSS pixels and arrives in an iframe
+     after the page does. Without a reserved box it pushed the footer down
+     (CLS 0.104 measured on the home page). So the slot holds the space from
+     first paint. `max-width: 100%` so the fixed 300px cannot overflow a
+     narrower container at 320px viewport width.
      ───────────────────────────────────────────────────────────────────────── */
   .turnstile-slot {
     min-height: 65px;
