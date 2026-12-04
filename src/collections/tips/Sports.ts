@@ -1,6 +1,10 @@
 import type { CollectionConfig } from 'payload'
 
 import { canAccessAdminPanel, isAdmin } from '@/lib/access'
+import {
+  blockDependedReferenceDeletion,
+  guardParentReference,
+} from '@/lib/tips/immutability'
 
 /**
  * A sport. Reference data.
@@ -71,6 +75,11 @@ export const Sports: CollectionConfig = {
       },
     },
   ],
+  hooks: {
+    // A sport a published tip depends on cannot be deleted.
+    beforeValidate: [guardParentReference('sports')],
+    beforeDelete: [blockDependedReferenceDeletion('sports')],
+  },
   labels: { singular: 'Sport', plural: 'Sporty' },
   timestamps: true,
 }

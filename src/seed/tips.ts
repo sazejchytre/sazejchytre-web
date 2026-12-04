@@ -246,7 +246,7 @@ const TIPS: SeedTip[] = [
     // never a result. The accumulator below still carries a settled VOID leg,
     // so both shapes are represented in the fixture.
     voided: true,
-    rationale: 'Tip zrušen — zápas byl odložen kvůli nehratelnému terénu.',
+    rationale: 'Tip vrácen: zápas byl odložen kvůli nehratelnému terénu.',
     selections: [
       {
         home: 'Slavia Praha',
@@ -674,7 +674,12 @@ async function writeFixture(payload: Payload) {
       depth: 0,
     })
 
-    // 2. Events and selections, while it is still a draft.
+    // 2. Events and selections, while it is still a draft. The events are
+    // SCHEDULED until the tip is out: publication is refused for an event
+    // that has started, finished or been postponed, so the fixture plays the
+    // same sequence a real tip does.
+    const eventIds: number[] = []
+
     for (const selection of tip.selections) {
       const competitionId = competitionIds.get(selection.competition)
 
@@ -708,16 +713,15 @@ async function writeFixture(payload: Payload) {
             homeName: selection.home,
             awayName: selection.away,
             startsAt: startsAt.toISOString(),
-            status: tip.voided ? 'POSTPONED' : 'FINISHED',
-            ...(tip.voided
-              ? {}
-              : { finalScore: { home: 2, away: 1, note: 'seeded' } }),
+            status: 'SCHEDULED',
             externalRefs: { seed: `${selection.home}-${selection.away}` },
             seedMarker: SEED_MARKER,
           },
           overrideAccess: true,
           depth: 0,
         }))
+
+      eventIds.push(Number(event.id))
 
       await payload.create({
         collection: 'tip-selections',
@@ -741,16 +745,16 @@ async function writeFixture(payload: Payload) {
 
     // 3. Publish, BACKDATED.
     //
-    // Done in one SQL UPDATE rather than through Payload, because
-    // `stampPublication` deliberately overwrites `publishedAt` with the server
-    // clock — which is right for a real tip and useless for a historical
-    // fixture.
+    // Done in SQL rather than through Payload, because the database stamps
+    // the publication time with its own clock and refuses one sent by the
+    // caller. It takes a caller's time only in a database its owner marked as
+    // disposable (SC-022's name and comment, read live), and only when the
+    // transaction asks for it with `sazejchytre.fixture_publication`. On any
+    // other database this statement is refused, which is the point.
     //
-    // No trigger has to be disabled for this: the immutability trigger lets
-    // any update through while the row is still DRAFT, and this statement is
-    // the DRAFT → PUBLISHED transition itself. So the seed goes through the
-    // triggers rather than around them, and the moment it lands the row is
-    // frozen like any other.
+    // No trigger is disabled: this statement is the DRAFT → PUBLISHED
+    // transition itself, checked like any other, and the moment it commits
+    // the row is frozen like any other.
     const { sql } = await import('@payloadcms/db-postgres/drizzle')
     const db = (
       payload.db as unknown as {
@@ -758,14 +762,48 @@ async function writeFixture(payload: Payload) {
       }
     ).drizzle
 
-    await db.execute(sql`
-      UPDATE "tips"
-         SET "status" = 'PUBLISHED',
-             "published_at" = ${publishedAt.toISOString()}::timestamptz,
-             "public_at" = ${new Date(publishedAt.getTime() + DAY_MS).toISOString()}::timestamptz,
-             "updated_at" = now()
-       WHERE "id" = ${Number(draft.id)} AND "seed_marker" = ${SEED_MARKER}
-    `)
+    const drizzle = (
+      payload.db as unknown as {
+        drizzle: {
+          transaction: (
+            run: (tx: {
+              execute: (query: unknown) => Promise<unknown>
+            }) => Promise<void>,
+          ) => Promise<void>
+        }
+      }
+    ).drizzle
+
+    await drizzle.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT set_config('sazejchytre.fixture_publication', 'backdate', true)`,
+      )
+      await tx.execute(sql`
+        UPDATE "tips"
+           SET "status" = 'PUBLISHED',
+               "published_at" = ${publishedAt.toISOString()}::timestamptz,
+               "public_at" = ${new Date(publishedAt.getTime() + DAY_MS).toISOString()}::timestamptz,
+               "updated_at" = now()
+         WHERE "id" = ${Number(draft.id)} AND "seed_marker" = ${SEED_MARKER}
+      `)
+    })
+
+    // The matches are played (or postponed) after the tip is out. A
+    // postponement after the deadline needs a recorded reason (D-025), which
+    // the event history keeps and the record shows with the tip.
+    for (const eventId of eventIds) {
+      await db.execute(
+        tip.voided
+          ? sql`UPDATE "sporting_events"
+                   SET "status" = 'POSTPONED',
+                       "status_change_reason" = 'Zápas byl odložen kvůli nehratelnému terénu.'
+                 WHERE "id" = ${eventId}`
+          : sql`UPDATE "sporting_events"
+                   SET "status" = 'FINISHED',
+                       "final_score" = '{"home":2,"away":1,"note":"seeded"}'::jsonb
+                 WHERE "id" = ${eventId}`,
+      )
+    }
 
     await payload.create({
       collection: 'tip-audit-events',
@@ -818,13 +856,18 @@ async function writeFixture(payload: Payload) {
         })
       }
     } else {
-      await payload.update({
-        collection: 'tips',
-        id: draft.id,
-        data: { status: 'VOIDED' },
-        overrideAccess: true,
-        depth: 0,
-      })
+      // A void is a recorded act with a corroborated reason, not a status
+      // edit: the database checks that the fixture's event is POSTPONED and
+      // moves the tip to VOIDED in the same statement. Written through SQL,
+      // so the record is attributed to the seed's own database role.
+      await db.execute(sql`
+        INSERT INTO "tip_audit_events"
+          ("tip_id", "type", "occurred_at", "actor", "reason", "note")
+        VALUES (${Number(draft.id)}, 'VOIDED',
+                ${new Date(publishedAt.getTime() + DAY_MS).toISOString()}::timestamptz,
+                'seed', 'EVENT_POSTPONED',
+                ${`Seeded fixture (${SEED_MARKER}): the match was postponed.`})
+      `)
     }
 
     created += 1

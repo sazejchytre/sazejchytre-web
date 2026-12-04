@@ -12,6 +12,22 @@ import * as migration_20261016_083730_step_5b_invoicing from './20261016_083730_
 import * as migration_20261016_084500_credit_note_total_trigger from './20261016_084500_credit_note_total_trigger';
 import * as migration_20261017_110000_step_5c_fakturoid from './20261017_110000_step_5c_fakturoid';
 import * as migration_20261105_111540_step_6_public_site from './20261105_111540_step_6_public_site';
+import * as migration_20261128_191937_sc_023_record_invariants from './20261128_191937_sc_023_record_invariants';
+import * as migration_20261128_192000_sc_023_record_invariant_triggers from './20261128_192000_sc_023_record_invariant_triggers';
+import * as migration_20261130_095557_sc_023_void_requires_record from './20261130_095557_sc_023_void_requires_record';
+import * as migration_20261130_100210_sc_023_publication_integrity from './20261130_100210_sc_023_publication_integrity';
+import * as migration_20261130_100923_sc_023_attribution from './20261130_100923_sc_023_attribution';
+import * as migration_20261130_102113_sc_023_publication_snapshots from './20261130_102113_sc_023_publication_snapshots';
+import * as migration_20261130_110249_sc_023_cancellation from './20261130_110249_sc_023_cancellation';
+import * as migration_20261130_112658_sc_023_constraints_and_grants from './20261130_112658_sc_023_constraints_and_grants';
+import * as migration_20261130_214348_sc_023_observer_evidence from './20261130_214348_sc_023_observer_evidence';
+import * as migration_20261130_215640_sc_023_observer_function from './20261130_215640_sc_023_observer_function';
+import * as migration_20261130_220542_sc_023_cancellation_request_type from './20261130_220542_sc_023_cancellation_request_type';
+import * as migration_20261130_221500_sc_023_cancellation_request from './20261130_221500_sc_023_cancellation_request';
+import * as migration_20261130_223000_sc_023_honest_path_and_freeze from './20261130_223000_sc_023_honest_path_and_freeze';
+import * as migration_20261130_224500_sc_023_event_status_rules from './20261130_224500_sc_023_event_status_rules';
+import * as migration_20261130_230000_sc_023_rollback_guard from './20261130_230000_sc_023_rollback_guard';
+import * as migration_20261201_000500_sc_023_marker_false_not_null from './20261201_000500_sc_023_marker_false_not_null';
 
 export const migrations = [
   {
@@ -82,6 +98,86 @@ export const migrations = [
   {
     up: migration_20261105_111540_step_6_public_site.up,
     down: migration_20261105_111540_step_6_public_site.down,
-    name: '20261105_111540_step_6_public_site'
+    name: '20261105_111540_step_6_public_site',
+  },
+  {
+    up: migration_20261128_191937_sc_023_record_invariants.up,
+    down: migration_20261128_191937_sc_023_record_invariants.down,
+    name: '20261128_191937_sc_023_record_invariants',
+  },
+  {
+    up: migration_20261128_192000_sc_023_record_invariant_triggers.up,
+    down: migration_20261128_192000_sc_023_record_invariant_triggers.down,
+    name: '20261128_192000_sc_023_record_invariant_triggers',
+  },
+  {
+    up: migration_20261130_095557_sc_023_void_requires_record.up,
+    down: migration_20261130_095557_sc_023_void_requires_record.down,
+    name: '20261130_095557_sc_023_void_requires_record',
+  },
+  {
+    up: migration_20261130_100210_sc_023_publication_integrity.up,
+    down: migration_20261130_100210_sc_023_publication_integrity.down,
+    name: '20261130_100210_sc_023_publication_integrity',
+  },
+  {
+    up: migration_20261130_100923_sc_023_attribution.up,
+    down: migration_20261130_100923_sc_023_attribution.down,
+    name: '20261130_100923_sc_023_attribution',
+  },
+  {
+    up: migration_20261130_102113_sc_023_publication_snapshots.up,
+    down: migration_20261130_102113_sc_023_publication_snapshots.down,
+    name: '20261130_102113_sc_023_publication_snapshots',
+  },
+  {
+    up: migration_20261130_110249_sc_023_cancellation.up,
+    down: migration_20261130_110249_sc_023_cancellation.down,
+    name: '20261130_110249_sc_023_cancellation',
+  },
+  {
+    up: migration_20261130_112658_sc_023_constraints_and_grants.up,
+    down: migration_20261130_112658_sc_023_constraints_and_grants.down,
+    name: '20261130_112658_sc_023_constraints_and_grants',
+  },
+  {
+    up: migration_20261130_214348_sc_023_observer_evidence.up,
+    down: migration_20261130_214348_sc_023_observer_evidence.down,
+    name: '20261130_214348_sc_023_observer_evidence',
+  },
+  {
+    up: migration_20261130_215640_sc_023_observer_function.up,
+    down: migration_20261130_215640_sc_023_observer_function.down,
+    name: '20261130_215640_sc_023_observer_function',
+  },
+  {
+    up: migration_20261130_220542_sc_023_cancellation_request_type.up,
+    down: migration_20261130_220542_sc_023_cancellation_request_type.down,
+    name: '20261130_220542_sc_023_cancellation_request_type',
+  },
+  {
+    up: migration_20261130_221500_sc_023_cancellation_request.up,
+    down: migration_20261130_221500_sc_023_cancellation_request.down,
+    name: '20261130_221500_sc_023_cancellation_request',
+  },
+  {
+    up: migration_20261130_223000_sc_023_honest_path_and_freeze.up,
+    down: migration_20261130_223000_sc_023_honest_path_and_freeze.down,
+    name: '20261130_223000_sc_023_honest_path_and_freeze',
+  },
+  {
+    up: migration_20261130_224500_sc_023_event_status_rules.up,
+    down: migration_20261130_224500_sc_023_event_status_rules.down,
+    name: '20261130_224500_sc_023_event_status_rules',
+  },
+  {
+    up: migration_20261130_230000_sc_023_rollback_guard.up,
+    down: migration_20261130_230000_sc_023_rollback_guard.down,
+    name: '20261130_230000_sc_023_rollback_guard',
+  },
+  {
+    up: migration_20261201_000500_sc_023_marker_false_not_null.up,
+    down: migration_20261201_000500_sc_023_marker_false_not_null.down,
+    name: '20261201_000500_sc_023_marker_false_not_null',
   },
 ];
