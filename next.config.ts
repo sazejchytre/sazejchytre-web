@@ -89,6 +89,24 @@ const nextConfig: NextConfig = {
   // Drops the `X-Powered-By: Next.js` fingerprint.
   poweredByHeader: false,
 
+  /**
+   * The image optimiser is off (owner decision R19, SC-030).
+   *
+   * `/_next/image` fetches a URL on the server and keeps the result in a cache
+   * that every visitor shares. Pointed at a file that only an administrator
+   * may read, it could hand that file to anyone. The application uses no
+   * `next/image`, so nothing is lost: with `unoptimized` Next answers 404 to
+   * every `/_next/image` request before it reads the URL or the cache. The
+   * two empty lists are a second line: if somebody switches the optimiser on,
+   * it still accepts no remote host and no local path except Next's own build
+   * files. `src/lib/storage/image-optimizer.test.ts` holds both.
+   */
+  images: {
+    unoptimized: true,
+    localPatterns: [],
+    remotePatterns: [],
+  },
+
   // A type error must fail the build. Never flip this to true.
   // (Next 16 no longer runs ESLint during `next build`; CI runs it as its own
   // step, which is where a lint failure should surface anyway.)
