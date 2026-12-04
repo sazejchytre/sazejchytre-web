@@ -187,7 +187,7 @@ if [[ -n "$insp" ]]; then
   [[ "$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$P-admin")" == "$P-admin " ]] && ok "it is on the internal network only" || ko "networks"
   [[ "$(docker network inspect -f '{{.Internal}}' "$P-admin")" == true ]] && ok "that network is internal" || ko "network not internal"
   [[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.LogConfig.Type}} {{.Config.User}}' "$P-admin")" == "true [ALL] none node" ]] && ok "read-only, no capabilities, no log, unprivileged user" || ko "hardening" "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.LogConfig.Type}} {{.Config.User}}' "$P-admin")"
-  docker top "$P-admin" -eo args 2>/dev/null | grep -q 'admin-access.ts recover' && ok "control: this is the command itself" || ko "control: process"
+  docker top "$P-admin" -eo pid,args 2>/dev/null | grep -q 'admin-access.ts recover' && ok "control: this is the command itself" || ko "control: process"
 else
   ko "the command's container was not seen running" "$(cat "$E/held.log")"
 fi

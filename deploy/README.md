@@ -790,8 +790,10 @@ is the intended order:
 2. `./deploy.sh admin <tag> init --email … --name …`;
 3. `./deploy.sh deploy <tag> --no-migrate …`.
 
-Verified with real containers and a real PostgreSQL
-(`deploy/tests/admin-integration.sh`), on ordinary Docker. Not verified:
+Test: `deploy/tests/admin-integration.sh`, with the real migrator image, a
+real PostgreSQL and ordinary (not rootless) Docker. It needs the SC-019
+command, so the image workflow runs it only once SC-019 is merged. Until then
+it runs only locally, against a temporary merge with SC-019. Not verified:
 rootless Docker on the server and the connection to Neon.
 
 ## Scheduled jobs
