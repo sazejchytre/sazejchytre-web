@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 import net from 'node:net'
 import { after, before, describe, it } from 'node:test'
 
+import type { sql as drizzleSql } from '@payloadcms/db-postgres/drizzle'
 import { getPayload, type Payload } from 'payload'
 
 import config from '@/payload.config'
@@ -33,7 +34,7 @@ const PASSWORD = 'tajne-dlouhe-heslo-2026'
 const address = (suffix: string): string => `${RUN}-${suffix}@example.test`
 
 let payload: Payload
-let sql: (typeof import('@payloadcms/db-postgres/drizzle'))['sql']
+let sql: typeof drizzleSql
 const outside: string[] = []
 const logged: string[] = []
 let restoreLog: (() => void) | undefined
@@ -49,11 +50,11 @@ const db = () =>
 
 const request = (route: string, body: unknown): Promise<Response> =>
   auth.handler(
-    new Request(`${env.NEXT_PUBLIC_SITE_URL}/auth${route}`, {
+    new Request(`${env.BETTER_AUTH_URL}/auth${route}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        origin: env.NEXT_PUBLIC_SITE_URL,
+        origin: env.BETTER_AUTH_URL,
       },
       body: JSON.stringify(body),
     }),
