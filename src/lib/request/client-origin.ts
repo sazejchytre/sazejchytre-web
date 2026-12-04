@@ -143,7 +143,10 @@ export const parseClientAddress = (
   const groups = ipv6Groups(text)
   const [g6 = 0, g7 = 0] = groups.slice(6)
 
-  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+  if (
+    groups.slice(0, 5).every((group) => group === 0) &&
+    groups[5] === 0xffff
+  ) {
     return {
       family: 4,
       value: [g6 >> 8, g6 & 255, g7 >> 8, g7 & 255].join('.'),
@@ -236,9 +239,7 @@ const unknown = (reason: UnknownOriginReason): ClientOrigin => ({
 })
 
 /** Exactly one public address in a header, or the reason there is none. */
-const single = (
-  value: string | null,
-): ClientAddress | UnknownOriginReason => {
+const single = (value: string | null): ClientAddress | UnknownOriginReason => {
   if (value === null || value.trim() === '') return 'missing'
   // Repeated header lines arrive joined with a comma, so this covers them too.
   if (value.includes(',')) return 'list'

@@ -178,11 +178,14 @@ describe('public addresses', () => {
 
 describe('behind an overwriting proxy', () => {
   it('takes the one address both headers state', () => {
-    assert.deepEqual(resolveClientOrigin(proxied('203.0.113.7'), 'overwriting-proxy'), {
-      kind: 'address',
-      address: { family: 4, value: '203.0.113.7' },
-      country: null,
-    })
+    assert.deepEqual(
+      resolveClientOrigin(proxied('203.0.113.7'), 'overwriting-proxy'),
+      {
+        kind: 'address',
+        address: { family: 4, value: '203.0.113.7' },
+        country: null,
+      },
+    )
   })
 
   it('treats two spellings of one address as the same', () => {
@@ -197,15 +200,25 @@ describe('behind an overwriting proxy', () => {
     ['no header at all', {}, 'missing'],
     ['only X-Forwarded-For', { 'x-forwarded-for': '203.0.113.7' }, 'missing'],
     ['only X-Real-IP', { 'x-real-ip': '203.0.113.7' }, 'missing'],
-    ['an empty header', { 'x-real-ip': '', 'x-forwarded-for': '203.0.113.7' }, 'missing'],
+    [
+      'an empty header',
+      { 'x-real-ip': '', 'x-forwarded-for': '203.0.113.7' },
+      'missing',
+    ],
     [
       'an appending proxy',
-      { 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '198.51.100.9, 203.0.113.7' },
+      {
+        'x-real-ip': '203.0.113.7',
+        'x-forwarded-for': '198.51.100.9, 203.0.113.7',
+      },
       'list',
     ],
     [
       'a repeated X-Real-IP',
-      { 'x-real-ip': '198.51.100.9, 203.0.113.7', 'x-forwarded-for': '203.0.113.7' },
+      {
+        'x-real-ip': '198.51.100.9, 203.0.113.7',
+        'x-forwarded-for': '203.0.113.7',
+      },
       'list',
     ],
     [
@@ -213,25 +226,39 @@ describe('behind an overwriting proxy', () => {
       { 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '198.51.100.9' },
       'conflict',
     ],
-    ['text', { 'x-real-ip': 'unknown', 'x-forwarded-for': 'unknown' }, 'invalid'],
+    [
+      'text',
+      { 'x-real-ip': 'unknown', 'x-forwarded-for': 'unknown' },
+      'invalid',
+    ],
     [
       'the socket address Next fills in',
       { 'x-real-ip': '10.0.2.100', 'x-forwarded-for': '10.0.2.100' },
       'not-public',
     ],
-    ['loopback', { 'x-real-ip': '::1', 'x-forwarded-for': '::1' }, 'not-public'],
+    [
+      'loopback',
+      { 'x-real-ip': '::1', 'x-forwarded-for': '::1' },
+      'not-public',
+    ],
   ]
   for (const [name, values, reason] of refused) {
     it(`does not attribute: ${name}`, () => {
       const origin = resolve(values)
       assert.deepEqual(origin, { kind: 'unknown', reason, country: null })
       assert.equal(originLimitKey(origin), null)
-      assert.deepEqual(originForRecord(origin), { network: null, country: null })
+      assert.deepEqual(originForRecord(origin), {
+        network: null,
+        country: null,
+      })
     })
   }
 
   it('ignores every other header a visitor can send', () => {
-    const plain = resolveClientOrigin(proxied('203.0.113.7'), 'overwriting-proxy')
+    const plain = resolveClientOrigin(
+      proxied('203.0.113.7'),
+      'overwriting-proxy',
+    )
     const forged = resolve({
       'x-real-ip': '203.0.113.7',
       'x-forwarded-for': '203.0.113.7',
@@ -282,10 +309,18 @@ describe('behind Cloudflare', () => {
 
   it('gives no country without an address', () => {
     const origin = resolve(
-      { 'cf-ipcountry': 'CZ', 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '203.0.113.7' },
+      {
+        'cf-ipcountry': 'CZ',
+        'x-real-ip': '203.0.113.7',
+        'x-forwarded-for': '203.0.113.7',
+      },
       'cloudflare',
     )
-    assert.deepEqual(origin, { kind: 'unknown', reason: 'missing', country: null })
+    assert.deepEqual(origin, {
+      kind: 'unknown',
+      reason: 'missing',
+      country: null,
+    })
   })
 })
 
@@ -360,7 +395,9 @@ describe('limit keys', () => {
       })
       request.set('x-real-ip', '203.0.113.7')
       request.set('x-forwarded-for', '203.0.113.7')
-      keys.add(originLimitKey(resolveClientOrigin(request, 'overwriting-proxy')))
+      keys.add(
+        originLimitKey(resolveClientOrigin(request, 'overwriting-proxy')),
+      )
     }
     assert.deepEqual([...keys], ['v4:203.0.113.7'])
   })
@@ -389,7 +426,10 @@ describe('what may be stored', () => {
   })
 
   it('never contains the address itself', () => {
-    const origin = resolveClientOrigin(proxied('203.0.113.42'), 'overwriting-proxy')
+    const origin = resolveClientOrigin(
+      proxied('203.0.113.42'),
+      'overwriting-proxy',
+    )
     assert.deepEqual(originForRecord(origin), {
       network: '203.0.113.0/24',
       country: null,
