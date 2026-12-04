@@ -1,0 +1,41 @@
+# sazejchytre.cz — host schedules, ONE CRONTAB PER ENVIRONMENT USER
+# (`crontab -u sc-production -e`, `crontab -u sc-staging -e`). Each user's
+# crontab holds only its own environment's lines and points at its own
+# rootless Docker daemon. NOT ACTIVE until the owner installs it; see
+# deploy/README.md, "Cutover from Vercel Cron" and "Host isolation".
+#
+# Times are UTC, matching vercel.json (CRON_TZ is supported by Debian's cron).
+#
+# APPLICATION JOBS ONLY. The D-025 publication observer runs as pg_cron
+# inside Neon and is deliberately absent from this file.
+
+# ============================ crontab of sc-production =======================
+CRON_TZ=UTC
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# <uid> = `id -u sc-production`
+XDG_RUNTIME_DIR=/run/user/<uid>
+DOCKER_HOST=unix:///run/user/<uid>/docker.sock
+
+17 3 * * *  /srv/sazejchytre/production/cron/run-job.sh /srv/sazejchytre/production sweep-lockouts
+23 * * * *  /srv/sazejchytre/production/cron/run-job.sh /srv/sazejchytre/production retry-document-delivery
+# Nightly encrypted, signed database backup to R2 (writer credentials). It and
+# the jobs skip while a deploy or a recovery holds the environment lock.
+41 2 * * *  /srv/sazejchytre/production/backup/backup.sh /srv/sazejchytre/production
+# Dead-man and health check (read-only): a job or backup that has not
+# SUCCEEDED in its window, an unhealthy app, an unfinished transition, low
+# disk or memory.
+*/10 * * * *  /srv/sazejchytre/production/monitor/check.sh /srv/sazejchytre/production >/dev/null
+
+# ============================ crontab of sc-staging ==========================
+CRON_TZ=UTC
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# <uid> = `id -u sc-staging`
+XDG_RUNTIME_DIR=/run/user/<uid>
+DOCKER_HOST=unix:///run/user/<uid>/docker.sock
+
+11 2 * * *  /srv/sazejchytre/staging/backup/backup.sh /srv/sazejchytre/staging
+47 3 * * *  /srv/sazejchytre/staging/cron/run-job.sh /srv/sazejchytre/staging sweep-lockouts
+53 * * * *  /srv/sazejchytre/staging/cron/run-job.sh /srv/sazejchytre/staging retry-document-delivery
+*/10 * * * *  /srv/sazejchytre/staging/monitor/check.sh /srv/sazejchytre/staging >/dev/null

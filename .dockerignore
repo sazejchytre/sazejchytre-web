@@ -1,0 +1,40 @@
+# Keep the build context small and free of anything secret or local.
+# A file not listed here is sent to the builder; `COPY . .` in the build stage
+# would put it into an intermediate layer.
+
+# secrets and local configuration — never in a build context
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+deploy/**/*.env
+deploy/**/app.env
+
+# dependencies and build output, rebuilt inside the image
+node_modules
+.next
+out
+build
+dist
+coverage
+*.tsbuildinfo
+next-env.d.ts
+
+# repository and tooling metadata
+.git
+.github
+.vscode
+.idea
+.vercel
+*.log
+media
+
+# not needed to build or run the application
+docs
+deploy
+README.md
+AGENTS.md
+CLAUDE.md
+Dockerfile
+.dockerignore

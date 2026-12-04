@@ -71,6 +71,19 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
 
   /**
+   * Self-contained server bundle for the Docker image (SC-009).
+   *
+   * `next build` traces every file the server needs and copies it, with the
+   * minimal `server.js`, into `.next/standalone`. The runtime image is built
+   * from that folder plus `.next/static`, so it carries no package manager,
+   * no development dependency and no source. See `Dockerfile` and
+   * `deploy/README.md`.
+   *
+   * It changes nothing for `next dev` or for `next start` in CI.
+   */
+  output: 'standalone',
+
+  /**
    * `global-not-found.tsx`, which needs this flag.
    *
    * This app has TWO root layouts — `(frontend)` and `(payload)` — so when a

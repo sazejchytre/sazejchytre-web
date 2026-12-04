@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# Test stub of the docker CLI for deploy/tests/run.sh. State lives in $FAKE.
+# It models only what deploy.sh, run-job.sh and backup.sh call.
+#
+#   $FAKE/tags/<tag>             digest (sha256:…) the registry serves for a tag
+#   $FAKE/registry/<hex>.env     environment label of a published digest
+#   $FAKE/registry/<hex>.url     public-server-url label
+#   $FAKE/local/<hex>            image present locally
+#   $FAKE/app.image|app.running  the compose `app` container
+#   $FAKE/bad/<hex>              image never becomes healthy
+#   knobs: engine, composev, pause_up, pause_run, roles_fail, backupref_ok, rootful, no_delegation,
+#          migrate_fail, migrate_status, oneoff/<name>
+#   admin_rc, stdin.admin       the administrator command's exit code and input
+#   barrier_<point> (up_before, up_after, run_before, logs, info, starting =
+#          past the gate but not reported as running yet, cand_stop): the client
+#          touches reached_<point> there and waits for release_<point>
+set -u
+F="${FAKE:?}"
+mkdir -p "$F/local" "$F/bad" "$F/oneoff"
+echo "docker $*" >>"$F/calls.log"
+compgen -e | sort -u | tr '\n' ' ' >>"$F/env-docker.log"; echo >>"$F/env-docker.log"
+
+barrier() {
+  [[ -e "$F/barrier_$1" ]] || return 0
+  rm -f "$F/barrier_$1"; touch "$F/reached_$1"
+  local i; for i in $(seq 1 600); do [[ -e "$F/release_$1" ]] && return 0; sleep 0.1; done
+}
+# gate_passes <environment dir> <token>: what the container's first process
+# decides. Runs the REAL start-gate.sh when the environment declares it.
+gate_passes() {
+  grep -q sc-start-gate "$1/compose.yml" 2>/dev/null || return 0
+  sed "s#/run/sc-gate#$1/state/gate#" "$1/start-gate.sh" | SC_START_TOKEN="$2" sh -s -- true 2>/dev/null
+}
+
+hex_of() { local r="$1"; r="${r##*sha256:}"; printf "%s" "${r%%[^0-9a-f]*}"; }
+is_bad() { [[ -e "$F/bad/$(hex_of "$1")" ]]; }
+
+compose_env_json() {
+  # A permissive parser, like Compose's: accepts export, KEY: value, quotes;
+  # last assignment wins. Values are emitted as Compose would resolve them.
+  local file line k v
+  declare -A env=()
+  for file in "$@"; do
+    [[ -f "$file" ]] || continue
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%$'\r'}"
+      [[ -z "$line" || "$line" == \#* ]] && continue
+      line="${line#export }"
+      if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[=:][[:space:]]*(.*)$ ]]; then
+        k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+        v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
+        env[$k]="$v"
+      fi
+    done <"$file"
+  done
+  printf '{"services":{"app":{"environment":{'
+  local first=1
+  for k in "${!env[@]}"; do
+    ((first)) || printf ','
+    first=0
+    printf '"%s": "%s"' "$k" "${env[$k]}"
+  done
+  printf '}}}}\n'
+}
+
+case "${1:-}" in
+  version) cat "$F/engine" 2>/dev/null || echo 29.0.0 ;;
+  info)
+    barrier info
+    # knobs: rootful (no name=rootless), no_delegation (no cgroup limits)
+    if [[ "$*" == *SecurityOptions* ]]; then
+      opts="name=seccomp,profile=builtin name=rootless name=cgroupns"
+      [[ -e "$F/rootful" ]] && opts="name=seccomp,profile=builtin name=cgroupns"
+      if [[ "$*" == *MemoryLimit* ]]; then
+        if [[ -e "$F/no_delegation" ]]; then echo "$opts |false|false|true|2"; else echo "$opts |true|true|true|2"; fi
+      else
+        echo "$opts "
+      fi
+    else
+      echo /tmp
+    fi ;;
+  pull)
+    shift; [[ "${1:-}" == --quiet ]] && shift
+    ref="$1"
+    if [[ "$ref" == *@sha256:* ]]; then
+      h="$(hex_of "$ref")"
+      [[ -e "$F/registry/$h.env" ]] || exit 1
+    else
+      tag="${ref##*:}"
+      [[ -s "$F/tags/$tag" ]] || exit 1
+      h="$(hex_of "$(cat "$F/tags/$tag")")"
+      echo "${ref%:*}@sha256:$h" >"$F/local/$h.repodigest"
+    fi
+    touch "$F/local/$h"
+    ;;
+  image)
+    shift
+    case "$1" in
+      inspect)
+        shift; fmt=""; [[ "${1:-}" == --format ]] && { fmt="$2"; shift 2; }
+        ref="$1"
+        if [[ "$ref" == *@sha256:* ]]; then h="$(hex_of "$ref")"; else
+          tag="${ref##*:}"; [[ -s "$F/tags/$tag" ]] || exit 1; h="$(hex_of "$(cat "$F/tags/$tag")")"; fi
+        [[ -e "$F/local/$h" ]] || exit 1
+        case "$fmt" in
+          *RepoDigests*) cat "$F/local/$h.repodigest" 2>/dev/null || echo "$ref" ;;
+          *environment*) cat "$F/registry/$h.env" 2>/dev/null ;;
+          *public-server-url*) cat "$F/registry/$h.url" 2>/dev/null ;;
+          *) echo '{}' ;;
+        esac ;;
+      rm) shift; echo "image rm $*" >>"$F/removed.log" ;;
+      ls) ;;
+    esac ;;
+  compose)
+    shift; args=(); prof=""; proj=""
+    while (($#)); do
+      case "$1" in
+        --project-directory) proj="$2"; shift 2 ;;
+        -f | --env-file) shift 2 ;;
+        --profile) prof="$2"; shift 2 ;;
+        *) args+=("$1"); shift ;;
+      esac
+    done
+    set -- "${args[@]}"
+    case "$1" in
+      version) cat "$F/composev" 2>/dev/null || echo v2.30.0 ;;
+      config) compose_env_json "$proj/app.env" "$proj/migrate.env" ;;
+      ps) [[ -s "$F/app.image" ]] && echo app-ctr ;;
+      up)
+        barrier up_before
+        echo "${APP_IMAGE:?}" >"$F/app.image"
+        if gate_passes "$proj" "${SC_START_TOKEN:-}"; then
+          if [[ -e "$F/barrier_starting" ]]; then
+            # The daemon has started the process and not reported it yet. A
+            # removal waits for the start and then kills, as the daemon does.
+            echo starting >"$F/app.running"; barrier starting
+            [[ -s "$F/app.image" ]] && echo true >"$F/app.running"
+          else
+            echo true >"$F/app.running"
+          fi
+        else
+          echo false >"$F/app.running"
+        fi
+        echo "up ${APP_IMAGE}" >>"$F/switch.log"
+        barrier up_after
+        [[ -e "$F/pause_up" ]] && sleep 30 ;;
+      stop) echo false >"$F/app.running"; echo "stop app" >>"$F/switch.log" ;;
+      run)
+        echo "migrate ${MIGRATOR_IMAGE:-} ${*:2}" >>"$F/migrate.log"
+        if [[ "$*" == *migrate:status* ]]; then
+          cat "$F/migrate_status" 2>/dev/null || printf 'WARN: No email adapter provided.\n| Ran | Name | Batch |\n| Yes | 20261105_111540_step_6_public_site | 1 |\n'
+        else
+          [[ -e "$F/migrate_fail" ]] && exit 1
+        fi ;;
+    esac ;;
+  inspect)
+    shift; fmt="$2"; id="$3"
+    [[ "$fmt" == *IPAddress* ]] && { echo 10.9.9.2; exit 0; }
+    if [[ "$id" == app-ctr ]]; then
+      [[ -s "$F/app.image" ]] || { echo missing; exit 1; }
+      img="$(cat "$F/app.image")"; run="$(cat "$F/app.running")"
+    else
+      [[ -s "$F/cand.image" ]] || { echo missing; exit 1; }
+      img="$(cat "$F/cand.image")"; run="$(cat "$F/cand.running" 2>/dev/null || echo true)"
+    fi
+    case "$fmt" in
+      *.Id*) echo "$id" ;;
+      *Config.Image*) echo "$img" ;;
+      *Health*) if [[ "$run" != true ]]; then echo unhealthy; elif is_bad "$img"; then echo starting; else echo healthy; fi ;;
+      *Running*) echo "$run" ;;
+      *RestartCount*) if is_bad "$img"; then echo 3; else echo 0; fi ;;
+    esac ;;
+  run)
+    shift
+    img=""; for a in "$@"; do [[ "$a" == *@sha256:* ]] && img="$a"; done
+    # Record the NAMES (never values) of every variable a container would get.
+    keys="" prev=""
+    for a in "$@"; do
+      if [[ "$prev" == --env-file && -f "$a" ]]; then keys+=" $(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$a" | tr '\n' ' ')"; fi
+      if [[ "$prev" == -e ]]; then keys+=" ${a%%=*}"; fi
+      prev="$a"
+    done
+    cmdname="other"
+    for a in "$@"; do case "$a" in role-check | backup-ref-check | backup | fetch) cmdname="$a" ;; src/scripts/admin-access.ts) cmdname=admin ;; esac; done
+    echo "$cmdname:$keys" >>"$F/run-envkeys.log"
+    if [[ " $* " == *" backup-ref-check "* ]] && grep -Eq ' (R2_BACKUP_ACCESS_KEY_ID|R2_BACKUP_SECRET_ACCESS_KEY|RCLONE_[A-Z_]*|SC_BACKUP_TEST_[A-Z_]*)( |$)' <<<"$keys "; then
+      echo "stub: writer, rclone or test settings passed to backup-ref-check"; exit 1
+    fi
+    [[ " $* " == *" -i "* ]] && cat >"$F/stdin.$cmdname"
+    [[ "$cmdname" == backup ]] && { echo "backup ok (stub)"; exit 0; }
+    if [[ " $* " == *" role-check "* ]]; then
+      echo "role-check (stub)"; [[ -e "$F/roles_fail" ]] && { echo "FAIL runtime owns objects"; exit 1; }; exit 0
+    fi
+    if [[ " $* " == *" backup-ref-check "* ]]; then
+      [[ -e "$F/backupref_ok" ]] && { echo "backup reference verified (stub)"; exit 0; }
+      echo "FAIL backup reference"; exit 1
+    fi
+    if [[ " $* " == *"-admin-relay "* ]]; then echo "relay $*" >>"$F/admin.log"; exit 0; fi
+    if [[ " $* " == *" src/scripts/admin-access.ts "* ]]; then
+      barrier admin
+      gate="" tok=""
+      for a in "$@"; do
+        case "$a" in
+          type=bind,source=*/state/gate,*) gate="${a#type=bind,source=}"; gate="${gate%%/state/gate,*}" ;;
+          SC_START_TOKEN=*) tok="${a#*=}" ;;
+        esac
+      done
+      gate_passes "$gate" "$tok" || exit 75
+      echo "admin $*" >>"$F/admin.log"
+      exit "$(cat "$F/admin_rc" 2>/dev/null || echo 0)"
+    fi
+    # preflight candidate
+    barrier run_before
+    gate="" tok="" prev=""
+    for a in "$@"; do
+      case "$a" in
+        type=bind,source=*/state/gate,*) gate="${a#type=bind,source=}"; gate="${gate%%/state/gate,*}" ;;
+        SC_START_TOKEN=*) tok="${a#*=}" ;;
+      esac
+    done
+    if [[ -z "$gate" ]] || gate_passes "$gate" "$tok"; then echo true >"$F/cand.running"; else echo false >"$F/cand.running"; fi
+    echo "${img:-${*: -1}}" >"$F/cand.image"
+    touch "$F/oneoff/candidate"
+    [[ -e "$F/pause_run" ]] && sleep 20
+    ;;
+  network) echo "network $*" >>"$F/admin.log" ;;
+  rm) shift; echo "rm $*" >>"$F/removed.log"; rm -f "$F/cand.image"
+    [[ " $* " == *" app-ctr "* && ! -e "$F/rm_fails" ]] && { rm -f "$F/app.image"; echo false >"$F/app.running"; }
+    for a in "$@"; do rm -f "$F/oneoff/$a"; done ;;
+  ps)
+    case "$*" in
+      *oneoff*) ls "$F/oneoff" 2>/dev/null ;;
+      *Ports*) ;;
+      *role=candidate*) [[ -s "$F/cand.image" && ( "$*" == *" -a "* || "$(cat "$F/cand.running" 2>/dev/null)" == true ) ]] && echo candidate ;;
+      *service=app*) [[ -s "$F/app.image" && ( "$*" == *" -a "* || "$(cat "$F/app.running")" == true ) ]] && echo app-ctr ;;
+    esac ;;
+  stop)
+    [[ " $* " == *"-candidate "* ]] && barrier cand_stop
+    [[ " $* " == *" app-ctr "* ]] && { echo false >"$F/app.running"; echo "stop app" >>"$F/switch.log"; } ;;
+  logs) [[ "$*" == *-admin-relay* ]] && echo "relay ready"; barrier logs ;;
+  *) echo "stub: unhandled $*" >&2 ;;
+esac
+exit 0
