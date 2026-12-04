@@ -22,7 +22,9 @@ import { openDisposableDatabase } from '@/lib/testing/disposable-database'
 import {
   connectAs,
   holdRecordTestLock,
+  loginOf,
   observe,
+  quoteRole,
   siblingUrl,
 } from '@/lib/tips/record-test-support'
 
@@ -34,6 +36,8 @@ let payload: Payload
 let sql: pg.Client
 let observer: pg.Client
 let owner: pg.Client
+let observerLogin: string
+let ownerLogin: string
 let lock: pg.Client
 const extra: pg.Client[] = []
 
@@ -66,8 +70,17 @@ before(async () => {
   lock = await holdRecordTestLock(env.DATABASE_URL)
   payload = await getPayload({ config })
   sql = await connectAs(env.DATABASE_URL)
-  observer = await connectAs(siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL))
-  owner = await connectAs(siblingUrl('DB_TEST_OWNER_URL', env.DATABASE_URL))
+  const observerUrl = siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL)
+  const ownerUrl = siblingUrl('DB_TEST_OWNER_URL', env.DATABASE_URL)
+  observerLogin = loginOf(observerUrl)
+  ownerLogin = loginOf(ownerUrl)
+  assert.equal(
+    new Set([loginOf(env.DATABASE_URL), observerLogin, ownerLogin]).size,
+    3,
+    'the runtime, the observer and the owner must be three different logins',
+  )
+  observer = await connectAs(observerUrl)
+  owner = await connectAs(ownerUrl)
 })
 
 after(async () => {
@@ -139,9 +152,9 @@ describe('T7: the runtime role has no way to the observer', () => {
   it('cannot run the observer, become it, or use its internals', async () => {
     await expectCode(sql.query('SELECT observe_records()'), '42501')
     await expectCode(sql.query(`SELECT sc023_honest_path(1, 'PUBLICATION')`), '42501')
-    await expectCode(sql.query('SET ROLE sc_fixture_observer'), '42501')
+    await expectCode(sql.query(`SET ROLE ${quoteRole(observerLogin)}`), '42501')
     assert.equal(
-      (await one(sql, `SELECT pg_has_role(current_user, 'sc_fixture_observer', 'MEMBER') AS m`)).m,
+      (await one(sql, `SELECT pg_has_role(current_user, $1::name, 'MEMBER') AS m`, [observerLogin])).m,
       false,
     )
     // The one observer-side function it may execute: a boolean.
@@ -247,7 +260,7 @@ describe('T9: evidence cannot be forged or changed', () => {
          ON CONFLICT DO NOTHING RETURNING observer_role`,
         [(await makeDraft(await makeEvent('1 day'))).tipId],
       )
-      assert.equal(forged.observer_role, 'sc023_migrator', 'overwritten with the session role')
+      assert.equal(forged.observer_role, ownerLogin, 'overwritten with the session role')
     } finally {
       await owner.query('ROLLBACK')
     }

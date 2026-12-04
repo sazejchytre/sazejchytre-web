@@ -52,6 +52,18 @@ export const siblingUrl = (variable: string, runtimeUrl: string): string => {
   return sibling.href
 }
 
+/**
+ * The database login a sibling URL connects as. A test that checks a role the
+ * database recorded compares it with this, never with a name of its own:
+ * the logins of a disposable database are chosen by whoever creates it.
+ */
+export const loginOf = (url: string): string =>
+  decodeURIComponent(new URL(url).username)
+
+/** A role name as a quoted SQL identifier. */
+export const quoteRole = (role: string): string =>
+  `"${role.replaceAll('"', '""')}"`
+
 export const connectAs = async (url: string): Promise<pg.Client> => {
   const client = new pg.Client({ connectionString: url })
   client.on('error', () => undefined)

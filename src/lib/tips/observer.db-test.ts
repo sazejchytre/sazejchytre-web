@@ -32,6 +32,7 @@ import {
 import {
   connectAs,
   holdRecordTestLock,
+  loginOf,
   observe,
   siblingUrl,
 } from '@/lib/tips/record-test-support'
@@ -84,6 +85,7 @@ const expectCode = async (
 let administratorId: number
 let administrator: never
 let observer: pg.Client
+let observerLogin: string
 let lock: pg.Client
 let serverVersion: number
 
@@ -92,9 +94,9 @@ before(async () => {
   lock = await holdRecordTestLock(env.DATABASE_URL)
   payload = await getPayload({ config })
   sql = await connect()
-  observer = await connectAs(
-    siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL),
-  )
+  const observerUrl = siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL)
+  observerLogin = loginOf(observerUrl)
+  observer = await connectAs(observerUrl)
   serverVersion = Number(
     (await one(sql, `SELECT current_setting('server_version_num') AS v`)).v,
   )
@@ -376,7 +378,7 @@ describe('the observer function and publication verdicts', () => {
     assert.equal(o.verdict, 'VALID')
     assert.equal(o.basis, 'OBSERVER')
     assert.equal(Number(o.observed_run_id), run)
-    assert.equal(o.observer_role, 'sc_fixture_observer')
+    assert.equal(o.observer_role, observerLogin)
     assert.equal(o.bound_before_deadline, true)
     assert.ok(
       o.not_before instanceof Date,
@@ -665,7 +667,7 @@ describe('a cancellation request is decided once, by the observer', () => {
         WHERE tip_id = $1 AND type = 'CANCELLED'`,
       [tipId],
     )
-    assert.equal(closure.actor, 'db:sc_fixture_observer')
+    assert.equal(closure.actor, `db:${observerLogin}`)
     assert.equal(closure.reason, 'PUBLISHED_IN_ERROR')
     assert.equal(closure.note, REQUEST_NOTE)
 
