@@ -29,11 +29,11 @@ service; the split is in "Order of work".
 | SC-007 | Redesign public track record | P2 | A | Claude Code | SC-005 |
 | SC-008 | Paid zone: analysis detail and subscriber area | P1 | B | Claude Code | SC-005, SC-004 |
 | SC-009 | VPS deployment configuration | P0 | A | Claude Code (build) + Codex (review) | SC-003 |
-| SC-010 | Payment and invoicing verification (Stripe test mode, Fakturoid sandbox) | P1 | B | Codex + owner | SC-014 |
+| SC-010 | Payment and invoicing verification (Stripe test mode, Fakturoid sandbox) | P1 | B | Codex + owner | SC-014, SC-025 |
 | SC-011 | Database integration tests in CI and Playwright end-to-end suite | P1 | A | Codex | SC-003 |
 | SC-012 | Production readiness review | P1 | A | Codex | SC-004, SC-009, SC-011 |
 | SC-013 | Launch approval and deployment | P1 | A | Owner (with PM) | SC-012, SC-015, SC-016 |
-| SC-014 | Checkout, cancellation and payment-method UI | P1 | B | Claude Code | SC-008 |
+| SC-014 | Checkout, cancellation and payment-method UI | P1 | B | Claude Code | SC-025 (backend contract), SC-008 |
 | SC-015 | Operator identity and legal data | P0 | A | Owner + Claude Code | - |
 | SC-016 | Production services provisioning | P0 | A | Owner (PM prepares runbook) | - |
 | SC-017 | Phase A surface gate: serve only what the launch scope includes | P0 | A | Claude Code | SC-003 |
@@ -45,7 +45,10 @@ service; the split is in "Order of work".
 | SC-022 | Fixture and test-data isolation (PR #32 merged; open until SC-024's exclusion criterion) | P1 | A | Codex | SC-003 |
 | SC-023 | Complete the published-record invariants | P1 | A | Claude Code (review: Codex, D-017) | SC-022 |
 | SC-024 | One public projection for analyses | P1 | A | Claude Code (review: Codex) | SC-022, SC-023 |
-| SC-025 | Billing and accounting integrity | P1 | B | Codex | SC-010 |
+| SC-025 | Billing and accounting integrity, plus the D-006 reservation and allocation schema and backend contract | P1 | B | Claude Code (review: Codex, D-026) | D-006 |
+| SC-027 | Recovery reconciliation of accounts and billing (D-025; stage 1 A1, stage 2 A2, stage 3 B) | P1 | A | Claude Code (review: Codex) | SC-023, SC-019, SC-026, SC-016 |
+| SC-028 | Dependency hotfix: cross-spawn 7.1.2 and ws 8.23.1 (PR #42, merged as `2d6ebaf`; done under D-026) | P0 | A | Claude Code | SC-003 |
+| SC-029 | Dependency maintenance: cross-spawn and ws protection, fast-uri, minimatch, Next.js bundled copies | P2 | A | Claude Code | SC-028, SC-005, SC-026 (lockfile) |
 
 ## Order of work
 
@@ -66,6 +69,7 @@ SC-005 design ─────────────────────┤
 SC-017 gate ─ SC-018 client address┤                     │
 SC-019 administrator ─ SC-026 MFA ─┤                     │
 SC-022 fixtures ─ SC-023 invariants ─ SC-024 projection ─┘
+SC-023 invariants ─ SC-027 recovery reconciliation, stage 1 ─┘ (D-025: a restore must be completable)
 ```
 
 SC-017 comes before SC-018 because both add a setting to the same module.
@@ -77,13 +81,14 @@ makes it the first thing to land after the design branch is running.
 ```
 SC-018 ─ SC-021 authentication (3 PRs) ─ accounts
 SC-018 ─ SC-020 forms
+SC-021 ─ SC-027 stage 2 (customer accounts in recovery) ─ accounts
 SC-005 (approved in D-005) ─ SC-006 homepage ─ SC-007 history redesign
 ```
 
 **B, paid service**
 
 ```
-Stripe written approval ─ D-006 plans ─ SC-008 paid zone ─ SC-014 checkout ─ SC-010 provider verification ─ SC-025 billing integrity ─ SC-011 leak tests ─ SC-012 (B) ─ owner enables payments
+Stripe approval (owner-reported, original pending) ─ D-006 decided ─ SC-008 paid zone ∥ SC-025 backend contract ─ SC-014 checkout UI ─ SC-010 provider verification ─ SC-027 stage 3 (Stripe and Fakturoid in recovery) ─ SC-011 leak tests ─ SC-012 (B) ─ owner enables payments
 ```
 
 ## What can run in parallel

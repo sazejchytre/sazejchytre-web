@@ -1,24 +1,38 @@
 /**
- * Card, badge and section heading.
+ * Card, badge, section heading and headline figure, in V3 values (D-005).
  *
- * Small, boring components whose only job is to stop the same six utility
- * strings being retyped on twelve pages — which is how a design system drifts
- * one `rounded-xl` at a time.
+ * Small components whose only job is to stop the same utility strings being
+ * retyped on twelve pages, which is how a design system drifts.
+ *
+ * ──────────────────────────────────────────────────────────────────────────
+ * A CARD (handoff 6.5 to 6.9)
+ *
+ * A 1px `--border` hairline, radius 16 (`card`) or 20 (`panel`, the hero
+ * dashboard and the free-tip card), 12 for the mobile KPI tiles (`tile`).
+ * Three surfaces: `--surface` (`raised`, the default), `--raised`
+ * (`accent`, the metric cards) and `--bg` (`page`).
+ *
+ * Shadows are the artifact's and nothing else (DESIGN.md rule 43): `shadow`
+ * is `var(--shadow)`, a resting shadow in the light theme and `none` in the
+ * dark one; `glow` is `var(--glow)`, the hero dashboard's accent glow in the
+ * dark theme and `none` in the light one.
  */
 import type { ComponentProps, ReactNode } from 'react'
 
 import { cn } from './cn'
+import { figureEm } from './figure-fit'
 
 /* -------------------------------------------------------------------------- */
 /* Card                                                                       */
 /* -------------------------------------------------------------------------- */
 
 export type CardProps = Omit<ComponentProps<'div'>, 'className'> & {
-  /**
-   * `raised` is the default. `accent` is the pale green, used for the
-   * recommended tier and for callouts — not for decoration.
-   */
+  /** `raised`: `--surface`. `accent`: `--raised`. `page`: `--bg`. */
   tone?: 'raised' | 'accent' | 'page'
+  /** 16px by default; 20px for the two feature panels; 12px for tiles. */
+  radius?: 'card' | 'panel' | 'tile'
+  /** `none` by default. See the header. */
+  elevation?: 'none' | 'shadow' | 'glow'
   /** Removes the padding, for a card whose child owns its own edges (a table). */
   flush?: boolean
   className?: string
@@ -26,13 +40,27 @@ export type CardProps = Omit<ComponentProps<'div'>, 'className'> & {
 }
 
 const TONES = {
-  raised: 'bg-surface-raised border-border-subtle',
-  accent: 'bg-surface-accent border-border-subtle',
-  page: 'bg-surface-page border-border-subtle',
+  raised: 'bg-surface',
+  accent: 'bg-raised',
+  page: 'bg-bg',
+} as const
+
+const RADII = {
+  card: 'rounded-card',
+  panel: 'rounded-panel',
+  tile: 'rounded-tile',
+} as const
+
+const ELEVATIONS = {
+  none: '',
+  shadow: 'shadow-card',
+  glow: 'shadow-glow',
 } as const
 
 export const Card = ({
   tone = 'raised',
+  radius = 'card',
+  elevation = 'none',
   flush = false,
   className,
   children,
@@ -40,11 +68,13 @@ export const Card = ({
 }: CardProps) => (
   <div
     className={cn(
-      // 16px radius, per the geometry. `overflow-hidden` so a flush child
-      // (a table, an image) cannot square off the corners.
-      'rounded-card border overflow-hidden',
+      // `overflow-hidden` so a flush child (a table) cannot square the corners.
+      'overflow-hidden border border-border',
       TONES[tone],
-      !flush && 'p-6',
+      RADII[radius],
+      ELEVATIONS[elevation],
+      // 24px on a phone, 32px from 640px: the artifact's card padding.
+      !flush && 'p-6 sm:p-8',
       className,
     )}
     {...rest}
@@ -57,37 +87,24 @@ export const Card = ({
 /* Badge                                                                      */
 /* -------------------------------------------------------------------------- */
 
-export type BadgeTone = 'neutral' | 'brand' | 'accent' | 'win' | 'loss' | 'void'
-
 /**
- * Badge tones.
- *
- * ──────────────────────────────────────────────────────────────────────────
- * WHERE "NEVER WHITE" APPLIES AND WHERE IT DOES NOT
- *
- * On `brand` and `accent` the foreground is always dark ink: white measures
- * 2.07:1 and 1.38:1 on them. That rule is scoped to those two fills.
- *
- * On a RESULT fill white is fine — 5.33:1 on win, 7.30:1 on loss, 5.63:1 on
- * void — and that treatment exists, in `ResultIndicator`'s `filled` variant.
- * It is NOT duplicated here: this component had three `*-filled` result tones
- * that nothing ever used, which is worse than no API at all, because the
- * second implementation is the one that drifts. A filled result chip comes
- * from `ResultIndicator`, which also carries the glyph and the Czech word.
- *
- * The result tones below are therefore outlined only. That is also the right
- * default for the place most of them live: a dense table of filled chips is a
- * wall of colour.
+ * `outline` is the artifact's chip (1px `--input`, radius 6, Geist 600
+ * 14/14, 30px high including the border). The result tones are the tinted
+ * badge colours; for a full result badge with its icon use
+ * `ResultIndicator`.
  */
-const BADGE_TONES: Readonly<Record<BadgeTone, string>> = {
-  neutral: 'bg-surface-raised text-ink-muted border-border-subtle',
-  brand: 'bg-brand text-ink-on-brand border-transparent',
-  accent: 'bg-accent text-ink-on-accent border-transparent',
+export type BadgeTone =
+  'neutral' | 'outline' | 'brand' | 'accent' | 'win' | 'loss' | 'void'
 
-  // Outlined: the result colour as text, on the page surface.
-  win: 'bg-surface-page text-result-win border-result-win',
-  loss: 'bg-surface-page text-result-loss border-result-loss',
-  void: 'bg-surface-page text-result-void border-result-void',
+const BADGE_TONES: Readonly<Record<BadgeTone, string>> = {
+  neutral: 'border-border bg-bg text-muted',
+  outline: 'border-input text-ink',
+  brand: 'border-accent bg-accent text-onaccent',
+  // Pending: the ochre on its tint, as in the result badge.
+  accent: 'border-transparent bg-pendbg text-pend',
+  win: 'border-transparent bg-winbg text-win',
+  loss: 'border-transparent bg-lossbg text-loss',
+  void: 'border-transparent bg-voidbg text-void',
 }
 
 export type BadgeProps = {
@@ -103,7 +120,8 @@ export const Badge = ({
 }: BadgeProps) => (
   <span
     className={cn(
-      'inline-flex items-center gap-1 rounded-badge border px-2 py-0.5 text-label',
+      'inline-flex h-7.5 items-center gap-1.5 rounded-badge border px-3',
+      'text-sm leading-none font-semibold whitespace-nowrap',
       BADGE_TONES[tone],
       className,
     )}
@@ -117,10 +135,10 @@ export const Badge = ({
 /* -------------------------------------------------------------------------- */
 
 export type SectionProps = {
-  /** The heading. Rendered as h2 by default — pages own their single h1. */
+  /** The heading. Rendered as h2 by default; pages own their single h1. */
   title: string
   as?: 'h1' | 'h2' | 'h3'
-  /** One sentence under the heading. No eyebrow labels above it. */
+  /** One sentence under the heading. */
   lead?: ReactNode
   /** Rendered at the end of the heading row, for a "see all" link. */
   action?: ReactNode
@@ -129,13 +147,12 @@ export type SectionProps = {
   children: ReactNode
 }
 
-/**
- * A titled block of page.
- *
- * The vertical rhythm lives here rather than in each page, which is what
- * stops the 96px-of-air-between-everything problem: a section's spacing is
- * one decision made once, not a judgement call per page.
- */
+const HEADING_STYLES = {
+  h1: 'text-display-xl font-display',
+  h2: 'text-display-lg font-display',
+  h3: 'text-heading',
+} as const
+
 export const Section = ({
   title,
   as: Heading = 'h2',
@@ -148,16 +165,11 @@ export const Section = ({
   <section id={id} className={cn('flex flex-col gap-6', className)}>
     <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
       <div className="flex flex-col gap-2">
-        <Heading
-          className={cn(
-            Heading === 'h1' ? 'text-display-lg' : 'text-heading',
-            'text-ink',
-          )}
-        >
+        <Heading className={cn(HEADING_STYLES[Heading], 'text-ink')}>
           {title}
         </Heading>
         {lead ? (
-          <p className="max-w-prose text-body text-ink-muted">{lead}</p>
+          <p className="max-w-prose text-body text-muted">{lead}</p>
         ) : null}
       </div>
       {action ? <div className="shrink-0">{action}</div> : null}
@@ -177,40 +189,21 @@ export type FigureProps = {
   value: string
   /** A result tone, when the figure carries one (profit, ROI). */
   tone?: 'default' | 'win' | 'loss' | 'void'
-  /** Smaller print under the value — a sample size, a unit. */
+  /** Smaller print under the value: a sample size, a unit. */
   foot?: ReactNode
   className?: string
 }
 
 const FIGURE_TONES = {
   default: 'text-ink',
-  win: 'text-result-win',
-  loss: 'text-result-loss',
-  void: 'text-result-void',
+  win: 'text-win',
+  loss: 'text-loss',
+  void: 'text-void',
 } as const
 
 /**
- * One headline number.
- *
- * The value uses `text-data-xl`, which carries tabular figures — so a row of
- * these lines up rather than wobbling by a digit width.
- *
- * ──────────────────────────────────────────────────────────────────────────
- * THE FOOTNOTE LIVES INSIDE THE `<dd>`
- *
- * It used to be a `<p>` beside the `<dt>`/`<dd>` pair, and that is invalid:
- * a `<dl>` may contain only `<dt>`, `<dd>`, `<div>`, `<script>` and
- * `<template>`, and a `<div>` wrapper may hold only dt/dd groups. A stray
- * `<p>` in there breaks the association between the term and its
- * description, which is the one thing a description list is for.
- *
- * Caught by Lighthouse's `definition-list` audit on both pages that use
- * these figures. Worth noting that the markup looked perfectly reasonable
- * and type-checked fine — the rule is about the DOM, not the components.
- *
- * Inside the `<dd>` the note is still announced as part of the value, which
- * is where it belongs: "Vsazeno — 15 jednotek, bez zrušených tipů" is one
- * fact, not two.
+ * One column below 30rem, where half the width is too little for a signed
+ * amount. The list sets the size; see `figure-fit.ts`.
  */
 export const Figure = ({
   label,
@@ -219,13 +212,19 @@ export const Figure = ({
   foot,
   className,
 }: FigureProps) => (
-  <div className={cn('flex flex-col gap-1', className)}>
-    <dt className="text-label text-ink-muted">{label}</dt>
+  <div
+    data-figure-em={figureEm(value)}
+    className={cn(
+      '@container col-span-full flex flex-col gap-1 min-[30rem]:col-span-1',
+      className,
+    )}
+  >
+    <dt className="font-mono text-label text-muted">{label}</dt>
     <dd className="flex flex-col gap-1">
-      <span className={cn('text-data-xl', FIGURE_TONES[tone])}>{value}</span>
-      {foot ? (
-        <span className="text-body-sm text-ink-muted">{foot}</span>
-      ) : null}
+      <span className={cn('font-display text-figure', FIGURE_TONES[tone])}>
+        {value}
+      </span>
+      {foot ? <span className="text-body-sm text-muted">{foot}</span> : null}
     </dd>
   </div>
 )
