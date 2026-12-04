@@ -371,10 +371,21 @@ proxy_read_timeout 60s;
 client_max_body_size 6m;          # Payload upload ceiling is 5 MB
 ```
 
-If Cloudflare proxies the domain, `$remote_addr` is a Cloudflare address:
-restrict the origin to Cloudflare's ranges and take the client address from
-`CF-Connecting-IP` instead. How the application consumes the headers is
-SC-018 and must be verified on staging before production.
+The approved model is this overwriting proxy (owner decision R18), and the
+application reads it with `CLIENT_ORIGIN_SOURCE=overwriting-proxy` (SC-018). Do
+not put Cloudflare's proxy in front of the domain: `$remote_addr` would then be a
+Cloudflare address for every visitor. That needs a new owner decision.
+
+**Before production, verify on staging (R18):**
+
+1. The application port answers only on the loopback interface: a connection
+   to port 12002 from outside the server is refused.
+2. A request with invented `X-Real-IP` and `X-Forwarded-For` headers reaches
+   the application with the visitor's real address in both.
+3. Repeated sign-in attempts with a different invented address each time are
+   still counted as one visitor and get limited.
+4. With the two headers removed or made to disagree, a sign-in is refused, not
+   counted under a shared address.
 
 ### Staging must stay private
 
@@ -486,6 +497,7 @@ than `FAKE`. Files must be mode 600 and owned by the deploy user.
 | `R2_BUCKET`, `R2_DOCUMENTS_BUCKET`                    | staging buckets                         | production buckets                    |
 | `PAYLOAD_SECRET`, `BETTER_AUTH_SECRET`, `CRON_SECRET` | own values                              | own values, never shared with staging |
 | `LAUNCH_MODE` (after SC-017)                          | phase under test                        | `PRIVATE` until the launch checklist  |
+| `CLIENT_ORIGIN_SOURCE` (after SC-018)                 | `overwriting-proxy`                     | `overwriting-proxy` (R18)             |
 
 Generate secrets with `openssl rand -base64 48 | tr -d '\n'`. `CRON_SECRET`
 must match `[A-Za-z0-9._~+/=-]+`. `app.env` must never contain a migration
