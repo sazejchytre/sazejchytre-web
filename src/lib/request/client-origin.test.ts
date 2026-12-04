@@ -42,10 +42,13 @@ describe('the configured source', () => {
 
   it('accepts the exact names only, and never repeats a wrong value', () => {
     for (const production of [true, false]) {
-      for (const source of ['overwriting-proxy', 'cloudflare'] as const) {
-        assert.equal(parseClientOriginSource(source, production), source)
-      }
+      assert.equal(
+        parseClientOriginSource('overwriting-proxy', production),
+        'overwriting-proxy',
+      )
       for (const wrong of [
+        // Not an approved source (R18).
+        'cloudflare',
         'Cloudflare',
         'cloudflare ',
         'x-forwarded-for',
@@ -277,50 +280,21 @@ describe('behind an overwriting proxy', () => {
   })
 })
 
-describe('behind Cloudflare', () => {
-  it('reads its own headers and nothing else', () => {
+describe('Cloudflare headers', () => {
+  it('are never a source: without the proxy headers the origin is unknown', () => {
     assert.deepEqual(
-      resolve(
-        {
-          'cf-connecting-ip': '203.0.113.7',
-          'cf-ipcountry': 'cz',
-          'x-real-ip': '198.51.100.9',
-          'x-forwarded-for': '198.51.100.9',
-        },
-        'cloudflare',
-      ),
-      {
-        kind: 'address',
-        address: { family: 4, value: '203.0.113.7' },
-        country: 'CZ',
-      },
+      resolve({ 'cf-connecting-ip': '203.0.113.7', 'cf-ipcountry': 'CZ' }),
+      { kind: 'unknown', reason: 'missing', country: null },
     )
   })
 
-  it('has no country for unknown, Tor, or anything that is not a code', () => {
-    for (const country of ['XX', 't1', '', 'CZE', 'C', '1A', 'CZ,DE']) {
-      const origin = resolve(
-        { 'cf-connecting-ip': '203.0.113.7', 'cf-ipcountry': country },
-        'cloudflare',
-      )
-      assert.equal(origin.country, null, country)
-    }
-  })
-
-  it('gives no country without an address', () => {
-    const origin = resolve(
-      {
-        'cf-ipcountry': 'CZ',
-        'x-real-ip': '203.0.113.7',
-        'x-forwarded-for': '203.0.113.7',
-      },
-      'cloudflare',
-    )
-    assert.deepEqual(origin, {
-      kind: 'unknown',
-      reason: 'missing',
-      country: null,
+  it('give no country behind the proxy', () => {
+    const origin = resolve({
+      'x-real-ip': '203.0.113.7',
+      'x-forwarded-for': '203.0.113.7',
+      'cf-ipcountry': 'CZ',
     })
+    assert.equal(origin.country, null)
   })
 })
 

@@ -10,7 +10,7 @@
  * request. The application cannot see that, so an operator states it once, in
  * `ClientOriginSource`, and nothing in a request can change it.
  *
- * THE SOURCES
+ * THE SOURCES (production: `overwriting-proxy` only, owner decision R18)
  *
  *   `overwriting-proxy`  The proxy sets BOTH `X-Real-IP` and
  *                        `X-Forwarded-For` to the address of its own client,
@@ -21,9 +21,6 @@
  *                        sets neither leaves Next's socket address: each of
  *                        them fails a check here instead of being believed.
  *                        The country is unknown: such a proxy states none.
- *
- *   `cloudflare`         `CF-Connecting-IP` and `CF-IPCountry`. Only when the
- *                        origin accepts connections from Cloudflare alone.
  *
  *   `development`        No proxy. Every request is the same local visitor,
  *                        and headers are ignored. Refused in production.
@@ -41,7 +38,6 @@ import { BlockList, isIPv4, isIPv6 } from 'node:net'
 
 export const CLIENT_ORIGIN_SOURCES = [
   'overwriting-proxy',
-  'cloudflare',
   'development',
 ] as const
 
@@ -60,7 +56,7 @@ export const parseClientOriginSource = (
   if (value === undefined || value === '') {
     if (production) {
       throw new Error(
-        'CLIENT_ORIGIN_SOURCE is required in production (overwriting-proxy or cloudflare).',
+        'CLIENT_ORIGIN_SOURCE is required in production (overwriting-proxy).',
       )
     }
 
@@ -251,13 +247,6 @@ const single = (value: string | null): ClientAddress | UnknownOriginReason => {
   return isPublicAddress(address) ? address : 'not-public'
 }
 
-/** Cloudflare sends `XX` for unknown and `T1` for Tor. Neither is a place. */
-const countryCode = (value: string | null): string | null => {
-  const code = value?.trim().toUpperCase() ?? ''
-
-  return /^[A-Z]{2}$/.test(code) && code !== 'XX' && code !== 'T1' ? code : null
-}
-
 /**
  * Resolve the origin of one request under the configured source.
  *
@@ -283,18 +272,6 @@ export const resolveClientOrigin = (
       if (real.value !== forwarded.value) return unknown('conflict')
 
       return { kind: 'address', address: real, country: null }
-    }
-
-    case 'cloudflare': {
-      const address = single(headers.get('cf-connecting-ip'))
-
-      if (typeof address === 'string') return unknown(address)
-
-      return {
-        kind: 'address',
-        address,
-        country: countryCode(headers.get('cf-ipcountry')),
-      }
     }
   }
 }
