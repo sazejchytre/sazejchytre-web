@@ -87,9 +87,6 @@ created="$(docker create --label "com.docker.compose.project=$PROJECT" --label c
 app_alive && ok "race control: the clients' applications run while the gate is open" || ko "race control: nothing ran"
 closed_at="$(date +%s%N)"; rm "$E/state/gate/open"
 stop_app_now; echo "note: stop_app_now returned $? (1 = could not confirm while clients keep creating containers; the gate still refuses them)"
-set_token tok3; docker start "$created" >/dev/null 2>&1 && ko "a container that existed at the stop can still be started" || ok "a container that existed at the stop is gone, even with the old token back"
-rm "$E/state/gate/open"
-ls "$E"/logs/stopped-*.log >/dev/null 2>&1 && ok "the stopped application's log is kept" || ko "no log kept"
 app_alive && ko "race: an application process runs after the stop, clients still active" || ok "race: no application process after the stop, clients still active"
 sleep 3; touch "$E/end"; wait; sleep 2
 after="$(cat "$E"/client-[12] | awk -v t="$closed_at" '$1 > t' | wc -l)"
@@ -100,6 +97,9 @@ done
 ((after >= 5 && refused >= 5)) && ok "race control: $after starts after the gate closed, $refused containers refused by the gate" || ko "race control: only $after starts, $refused refused"
 app_alive && ko "race: an application process runs after the clients ended" || ok "race: no application process after the clients ended"
 stop_app_now && ok "race: afterwards the stop confirms that nothing runs" || ko "race: stop not confirmed" "$(docker ps -a --filter "label=com.docker.compose.project=$PROJECT" | head -n 8)"
+
+set_token tok3; docker start "$created" >/dev/null 2>&1 && ko "a container that existed at the stop can still be started" || ok "a container that existed at the stop is gone, even with the old token back"
+ls "$E"/logs/stopped-*.log >/dev/null 2>&1 && ok "the stopped application's log is kept" || ko "no log kept"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))
