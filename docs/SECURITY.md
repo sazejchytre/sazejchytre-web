@@ -35,7 +35,8 @@ What matters most, in order:
 - **Uploads:** validated by bytes; SVG rejected.
 - **Documents:** invoices in a separate private R2 bucket, isolation asserted
   in code.
-- **Headers:** HSTS, nosniff, frame DENY, referrer policy, permissions policy.
+- **Headers:** HSTS, nosniff, frame DENY, referrer policy, permissions policy,
+  Content-Security-Policy (below).
 - **Env:** validated at boot; secrets have no defaults.
 
 ## Known gaps (must be closed before the phase noted)
@@ -44,7 +45,7 @@ What matters most, in order:
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | --------------- |
 | Client identity handling must be hardened for the VPS reverse-proxy setup (details tracked privately)                                                                                                     | Phase A | SC-004          |
 | Operational safeguards for fixture scripts (details tracked privately)                                                                                                                                    | Phase A | SC-004          |
-| No Content-Security-Policy. Needed before the Stripe Payment Element ships                                                                                                                                | Phase B | SC-012          |
+| CSP without nonces: an injected inline script is not stopped (see below)                                                                                                                                  | Phase B | SC-012          |
 | Paid-content leak paths not yet tested end to end (HTML, RSC payload, `generateMetadata`, OG, sitemap, `llms.txt`, caches) because FULL is not rendered yet. Must be tested in the same PR that adds FULL | Phase B | SC-008 + SC-011 |
 | Admin surface hardening review                                                                                                                                                                            | Phase B | SC-012          |
 
@@ -63,6 +64,27 @@ This repository is public. Until a vulnerability is fixed and deployed:
   published.
 - Removing text does not remove it from git history, issue edit history,
   PR diffs or CI logs. Treat anything once pushed as public.
+
+## Content-Security-Policy
+
+Enforced on every path, set in `src/lib/security/csp.ts`.
+
+| Path     | Allows                                                             |
+| -------- | ------------------------------------------------------------------ |
+| the site | own files, inline scripts, style attributes                        |
+| `/admin` | also `<style>` elements, file previews, pictures from media domain |
+| `/api`   | nothing                                                            |
+
+Data can be sent only to our own origin. No page can be framed.
+
+**What is left open:** `script-src` has `'unsafe-inline'`, because Next.js
+streams pages as inline scripts. So this policy does not stop a script that
+was injected into our HTML. It limits what such a script can load, and
+`connect-src` and `form-action` limit where it can send data. It can still
+leave by navigating the browser away. Nonces are SC-012's later work.
+
+**Change it together with:** opening a form (Turnstile needs
+`challenges.cloudflare.com`), Stripe, or another media domain.
 
 ## Rules for agents
 
