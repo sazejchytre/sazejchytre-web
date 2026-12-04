@@ -20,7 +20,7 @@ DETECTED=0 MISSED=0
 run_case() { # run_case <name> <dir> <test> <assertion>
   local out
   out="$(SRC="$2" bash "$REPO/deploy/tests/hardening.sh" "$3" 2>&1)"
-  if grep -Fq "FAIL  $4 " <<<"$out" && ! grep -q 'FAIL  harness\|test harness:' <<<"$out"; then
+  if { grep -Fq "FAIL  $4 " <<<"$out" || grep -Fxq "FAIL  $4" <<<"$out"; } && ! grep -q 'FAIL  harness\|test harness:' <<<"$out"; then
     DETECTED=$((DETECTED + 1)); printf 'DETECTS  %-44s %s\n' "$1" "$4"
   else
     MISSED=$((MISSED + 1)); printf 'MISSES   %-44s %s\n' "$1" "$4"; grep -E 'PASS|FAIL|harness' <<<"$out" | head -n 12 | sed 's/^/           /'
@@ -57,7 +57,7 @@ mut "gate always open" start-gate.sh 's/^if \[ -z.*?^fi$//ms' l4_sigkill_orphan 
 mut "same token for ever" deploy.sh 's/^random_id\(\) \{.*\}$/random_id() { echo constant; }/m' l4_orphan_after_resume l4_orphan_after_resume/2
 mut "resume ignores a newer stop" deploy.sh 's/(gate_unfreeze\(\) \{\n).*?\n/$1/' l4_stop_before_unfreeze l4_stop_before_unfreeze/1
 mut "only running containers are stopped" deploy.sh 's/  all="\$\(app_containers -a\)" \|\| return 1/  all="\$(app_containers)" || return 1/' l4_start_in_flight l4_start_in_flight/2
-mut "an unremoved container is ignored" deploy.sh 's/    d inspect --format .\{\{\.Id\}\}. "\$id" >\/dev\/null 2>&1 && return 1\n//; s/    running="\$\(app_containers\)" \|\| return 1\n    if \[\[ -z "\$running" \]\]/    running=""\n    if [[ -z "\$running" ]]/' l4_not_removed l4_not_removed/1
+mut "an unremoved container is ignored" deploy.sh 's/    d inspect --format .\{\{\.Id\}\}. "\$id" >\/dev\/null 2>&1 && return 1\n/    true\n/; s/    running="\$\(app_containers\)" \|\| return 1\n    if \[\[ -z "\$running" \]\]/    running=""\n    if [[ -z "\$running" ]]/' l4_not_removed l4_not_removed/1
 mut "application started before the freeze is lifted" deploy.sh 's/  preflight "\$current" \|\| \{/  APP_IMAGE="\$current" compose up -d --no-deps app; preflight "\$current" || {/' l4_resume_killed l4_resume_killed/0
 mut "sign-off not bound to the freeze" deploy.sh 's/  \[\[ "\$\(env_value freeze_id "\$signed"\)" == "\$fid" \]\] \|\| die.*?\n//' l4_resume_in_service l4_resume_in_service/3
 mut "verifier answer ignored" deploy.sh 's/  \[\[ "\$\(tail -n 1 <<<"\$answer"\)" == "\$expected" \]\] \|\|\n.*?\n//' l4_signoff "l4_signoff/verifier silent"
@@ -106,8 +106,8 @@ mut "deploy may go back" deploy.sh 's/ && ! contains_commit "\$last_migration" "
 echo "== administrator command"
 mut "application secrets passed" deploy.sh 's/    cat "\$ADMIN_PLACEHOLDERS"\n/    cat "\$APP_ENV"\n/' admin_isolation admin_isolation/2
 mut "network with a route out" deploy.sh 's/network create --internal /network create /' admin_isolation admin_isolation/4
-mut "another host through the URL" deploy.sh 's/  \[\[ ! "\$url" =~ \[\?\\\\&\].*?\n//' admin_refusals "admin_refusals/db.invalid/app?host=evil.invalid"
-mut "runs during a freeze" deploy.sh 's/  assert_not_frozen "administrator access during.*?\n//; s/(gate_begin\(\) \{\n)/$1  START_TOKEN=x; return 0\n/' admin_refusals admin_refusals/frozen
+mut "another host through the URL" deploy.sh 's/  \[\[ ! "\$url" =~ \[\?\\&\].*?\n//' admin_refusals "admin_refusals/db.invalid/app?host=evil.invalid"
+mut "runs during a freeze" deploy.sh 's/  assert_not_frozen "administrator access during.*?\n//; s/  assert_not_frozen "recovery started before the administrator.*?\n//; s/(gate_begin\(\) \{\n)/$1  START_TOKEN=x; return 0\n/' admin_refusals admin_refusals/frozen
 echo "== earlier self-review, continued"
 old f32c62d l1 l1/1
 old f32c62d l1 l1/2
