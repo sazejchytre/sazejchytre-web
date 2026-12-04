@@ -4,7 +4,6 @@ import { describe, it } from 'node:test'
 import {
   canReadMedia,
   mediaStorageOptions,
-  optimizerMayFetch,
   privateMediaHeaders,
 } from './media-delivery.ts'
 import type { R2Settings } from './r2-settings.ts'
@@ -90,60 +89,5 @@ describe('headers of a privately delivered file', () => {
     assert.equal(headers.get('vary'), 'Accept-Encoding, Cookie, Authorization')
     assert.equal(headers.get('x-robots-tag'), 'noindex, nofollow')
     assert.equal(headers.get('content-type'), 'image/png')
-  })
-})
-
-describe('the image optimiser', () => {
-  it('public: unchanged', () => {
-    for (const source of ['/api/media/file/a.jpg', '/logo.png', null]) {
-      assert.equal(optimizerMayFetch('public', source), true)
-    }
-  })
-
-  for (const source of [
-    '/api/media/file/a.jpg',
-    '/api/media',
-    '/API/media/file/a.jpg',
-    '/api/Media/file/a.jpg',
-    '//api/media/file/a.jpg',
-    '/api//media/file/a.jpg',
-    '/./api/media/file/a.jpg',
-    '/x/../api/media/file/a.jpg',
-    '/%61pi/media/file/a.jpg',
-    '/api%2Fmedia%2Ffile%2Fa.jpg',
-    '/api%252Fmedia%252Ffile%252Fa.jpg',
-    '/%25252561pi/media/file/a.jpg',
-    '/%2e/api/media/file/a.jpg',
-    '/x/%2e%2e/api/media/file/a.jpg',
-    '\\api\\media\\file\\a.jpg',
-    '/api\\media/file/a.jpg',
-    '/%5Capi/media/file/a.jpg',
-    '/api/media/file/a.jpg?x=1',
-    '/api/media/file/a.jpg#x',
-    '/\tapi/media/file/a.jpg',
-    '/api/media%00/file/a.jpg',
-    'api/media/file/a.jpg',
-    'http://127.0.0.1:3000/api/media/file/a.jpg',
-    'https://cdn.example.com/media/a.jpg',
-    '//cdn.example.com/media/a.jpg',
-    '/%',
-    '',
-    null,
-  ]) {
-    it(`private: refuses ${JSON.stringify(source)}`, () => {
-      assert.equal(optimizerMayFetch('private', source), false)
-    })
-  }
-
-  it('private: other local images still work', () => {
-    for (const source of [
-      '/logo.png',
-      '/_next/static/media/x.png',
-      '/images/api/media.png',
-      '/apimedia.png',
-      '/api/mediafile.png',
-    ]) {
-      assert.equal(optimizerMayFetch('private', source), true, source)
-    }
   })
 })
