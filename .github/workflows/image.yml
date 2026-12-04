@@ -35,6 +35,10 @@ on:
         type: choice
         options: [staging, production]
         required: true
+      confirm_sha:
+        description: Production only. The full commit SHA being released, typed by the owner
+        type: string
+        required: false
 
 permissions: {}
 
@@ -123,6 +127,11 @@ jobs:
       - name: Tools image integration (roles, signed backup, restore verification)
         run: bash deploy/tests/tools-integration.sh sazejchytre-backup:check sazejchytre-web:check-migrator
 
+      # From the merge of SC-019 on, the tree has the administrator command.
+      - name: Administrator command on real containers
+        if: hashFiles('src/scripts/admin-access.ts') != ''
+        run: bash deploy/tests/admin-integration.sh sazejchytre-web:check-migrator
+
       - name: Start gate on real containers
         run: bash deploy/tests/gate-integration.sh sazejchytre-web:check sazejchytre-web:check-migrator
 
@@ -147,6 +156,7 @@ jobs:
       NEXT_PUBLIC_SERVER_URL: ${{ vars.NEXT_PUBLIC_SERVER_URL }}
       NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY }}
       GH_TOKEN: ${{ github.token }}
+      CONFIRM_SHA: ${{ inputs.confirm_sha }}
 
     steps:
       - name: Validate inputs
@@ -158,6 +168,12 @@ jobs:
           [[ "$GITHUB_REF" == refs/heads/rebuild/v2 ]] || { echo "::error::releases are published only from rebuild/v2 (ran on $GITHUB_REF)"; exit 1; }
           [[ "$NEXT_PUBLIC_SERVER_URL" =~ ^https://[a-z0-9.-]+$ ]] || { echo "::error::NEXT_PUBLIC_SERVER_URL missing or malformed for $TARGET_ENV"; exit 1; }
           [[ "$NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY" == pk_* ]] || { echo "::error::NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY must be a pk_ key"; exit 1; }
+          # The owner names the exact commit, so a release never covers more
+          # than was looked at (R4: the tip may move between the decision and
+          # the dispatch).
+          if [[ "$TARGET_ENV" == production && "$CONFIRM_SHA" != "$TARGET_SHA" ]]; then
+            echo "::error::production needs confirm_sha equal to the commit being released ($TARGET_SHA)"; exit 1
+          fi
           if [[ "$TARGET_ENV" == staging && "$NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY" != pk_test_* ]]; then
             echo "::error::staging must use a pk_test_ key"; exit 1
           fi
@@ -177,9 +193,13 @@ jobs:
           done <<<"$policies"
           if [[ "$TARGET_ENV" == production ]]; then
             reviewers="$(jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers | length] | add // 0' <<<"$env_json")"
-            selfreview="$(jq '[.protection_rules[] | select(.type == "required_reviewers") | .prevent_self_review] | all' <<<"$env_json")"
-            ((reviewers >= 1)) || { echo "::error::production has no required reviewer"; exit 1; }
-            [[ "$selfreview" == true ]] || { echo "::error::production allows self-review"; exit 1; }
+            # The owner's manual authorisation of this run. The project has one
+            # maintainer (D-026), so the person who dispatches is also the one
+            # who approves; GitHub's "prevent self-review" would lock the
+            # environment for good and is not required. This is an
+            # AUTHORISATION by the owner, not an independent review: that is
+            # the recorded verdict of D-026, which no workflow can check.
+            ((reviewers >= 1)) || { echo "::error::production has no required reviewer (the owner's manual authorisation)"; exit 1; }
           fi
           echo "environment $TARGET_ENV: no admin bypass, branch policy in force"
 

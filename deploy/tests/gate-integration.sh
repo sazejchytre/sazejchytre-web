@@ -78,10 +78,18 @@ for c in 1 2; do ( while [[ ! -e "$E/end" ]]; do run_one; date +%s%N >>"$E/clien
 for _ in $(seq 1 100); do (($(cat "$E"/client-[12] 2>/dev/null | wc -l) >= 6)) && break; sleep 0.1; done
 d() { docker "$@"; }
 log() { :; }
-eval "$(sed -n '/^stop_app_now() {$/,/^}$/p' "$REPO/deploy/deploy.sh")"
+DIR="$E"
+for f in app_containers save_container_log stop_app_now; do eval "$(sed -n "/^$f() {\$/,/^}\$/p" "$REPO/deploy/deploy.sh")"; done
+# A container that exists and has not been started, created with a valid token.
+created="$(docker create --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.service=app -e SC_START_TOKEN=tok3 \
+  --mount "type=bind,source=$E/state/gate,target=/run/sc-gate,readonly" --mount "type=bind,source=$E/start-gate.sh,target=/run/sc-start-gate.sh,readonly" \
+  --memory 96m --init --entrypoint /bin/sh "$APP_IMAGE" /run/sc-start-gate.sh node -e 'setInterval(() => {}, 1000)')"
 app_alive && ok "race control: the clients' applications run while the gate is open" || ko "race control: nothing ran"
 closed_at="$(date +%s%N)"; rm "$E/state/gate/open"
 stop_app_now; echo "note: stop_app_now returned $? (1 = could not confirm while clients keep creating containers; the gate still refuses them)"
+set_token tok3; docker start "$created" >/dev/null 2>&1 && ko "a container that existed at the stop can still be started" || ok "a container that existed at the stop is gone, even with the old token back"
+rm "$E/state/gate/open"
+ls "$E"/logs/stopped-*.log >/dev/null 2>&1 && ok "the stopped application's log is kept" || ko "no log kept"
 app_alive && ko "race: an application process runs after the stop, clients still active" || ok "race: no application process after the stop, clients still active"
 sleep 3; touch "$E/end"; wait; sleep 2
 after="$(cat "$E"/client-[12] | awk -v t="$closed_at" '$1 > t' | wc -l)"

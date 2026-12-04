@@ -42,6 +42,7 @@ against a shared database or deploys. **Not production-ready:** see
 | `deploy/environments/*.conf`            | Non-secret settings per environment (project name, port, limits, trusted refs).        |
 | `deploy/deploy.sh`                      | Verify, deploy, migrate, roll back, reconcile, stop for recovery, resume.              |
 | `deploy/start-gate.sh`                  | First process of every container: refuses to start during a recovery freeze.           |
+| `deploy/admin-placeholders.env`         | Settings that work nowhere, for the administrator command only.                        |
 | `deploy/cron/run-job.sh`                | Runs one application job (replaces Vercel Cron).                                       |
 | `deploy/cron/crontab.example`           | The schedule, both environments, including the monitor.                                |
 | `deploy/backup/`                        | Tools image, nightly `backup.sh`, `restore-verify.sh`, `backup.env.example`.           |
@@ -127,12 +128,12 @@ all refs; staging limited to `rebuild/v2`; reviewers and variables pending):
 1. **`staging` environment:** deployment branches = `rebuild/v2` only;
    variables `NEXT_PUBLIC_SERVER_URL=https://staging.sazejchytre.cz` and
    `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_…`.
-2. **`production` environment:** required reviewer = the owner, **prevent
-   self-review on**, deployment branches = `rebuild/v2` (later `main`),
+2. **`production` environment:** required reviewer = the owner, deployment
+   branches = `rebuild/v2` (later `main`), administrator bypass off,
    variables `NEXT_PUBLIC_SERVER_URL=https://sazejchytre.cz` and the
    publishable key of the launch phase. The release job refuses to run if
-   admin bypass is allowed, a reviewer is missing, self-review is allowed or
-   another ref is permitted.
+   admin bypass is allowed, a reviewer is missing or another ref is permitted.
+   See [Production authorisation](#production-authorisation).
 3. **Packages:** `sazejchytre-web` and `sazejchytre-backup` appear on the
    first release. Public is fine (no secret inside); private needs a
    `read:packages` token on the server.
@@ -143,7 +144,48 @@ all refs; staging limited to `rebuild/v2`; reviewers and variables pending):
    this file; a token from the environment or from `gh auth login` is not
    used. It cannot publish, approve or deploy anything.
 
+## Production authorisation
+
+A production release needs the owner's hand twice on GitHub and once on the
+server. Nothing here unlocks an environment or changes a ruleset.
+
+1. **Dispatch.** The owner starts the Image workflow on `rebuild/v2` for
+   `production` and types the full commit SHA into `confirm_sha`. If the
+   branch has moved since, the SHAs differ and the job refuses.
+2. **Approve.** The run waits for the `production` environment's required
+   reviewer, the owner. GitHub records the approval with the run;
+   `deploy.sh` reads it and refuses a release without it.
+3. **Deploy.** On the server: `./deploy.sh deploy <tag> … --confirm <tag>`.
+
+**What this shows:** the owner decided to release exactly this commit, and its
+CI run passed. **What it does not show:** that anyone else looked at it. The
+project has one maintainer, so the person who dispatches also approves, and
+GitHub's "prevent self-review" is not used: it would lock the environment for
+good. The independent verdict is D-026's, recorded for the exact head commit
+before the merge. No workflow checks it, and an authorisation never replaces it.
+
 ## One-time setup: server
+
+**First, can the current server do it at all?** Everything below depends on
+rootless Docker with cgroup v2 limits. These commands only read. Run them
+before anything is installed, and stop if one answer differs:
+
+```bash
+stat -fc %T /sys/fs/cgroup                        # cgroup2fs
+cat /sys/fs/cgroup/cgroup.controllers             # contains: cpu memory pids
+cat /proc/sys/user/max_user_namespaces            # greater than 0
+cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null   # 1, or no such file
+cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null   # 0, or no such file
+systemd-detect-virt                               # kvm (not lxc or openvz)
+systemctl --version | head -n 1                   # 244 or newer
+command -v newuidmap newgidmap || apt-cache policy uidmap | head -n 3    # installed, or installable
+docker version --format '{{.Server.Version}}' 2>/dev/null                # 28.0 or newer, or installable
+df -Pm /srv 2>/dev/null || df -Pm /               # at least 10 GB free
+free -m                                           # recorded for the capacity decision
+```
+
+If the host says no to rootless Docker, the decision goes back to the owner
+(separate infrastructure). There is no rootful fallback.
 
 Owner, as root, after reading this section **and** [Host isolation](#host-isolation).
 Nothing here has been run on the server. Requirements, all checked by
@@ -189,6 +231,7 @@ install -m 600 deploy/compose.yml            $d/compose.yml
 install -m 600 deploy/environments/$env.conf $d/deploy.conf    # DEPLOY_USER=sc-$env
 install -m 700 deploy/deploy.sh              $d/deploy.sh
 install -m 755 deploy/start-gate.sh          $d/start-gate.sh  # read inside the containers
+install -m 600 deploy/admin-placeholders.env $d/admin-placeholders.env
 install -m 600 /dev/null                     $d/gh-token       # then paste the read-only token
 install -d -m 700 $d/cron $d/backup $d/monitor
 install -m 700 deploy/cron/run-job.sh        $d/cron/run-job.sh
@@ -528,6 +571,10 @@ keeps serving against the migrated schema during preflight and switch and
 remains the rollback target. A migration that breaks the previous release
 needs a planned maintenance window outside this script.
 
+**A deploy only moves forward.** Once a migration has run (or was attempted),
+`deploy` accepts only commits that contain the commit it came from, as GitHub's
+history says. Going back is always `rollback`.
+
 **Rollback** changes the application image only, to a release this
 environment **accepted** before (rejected or unfinished ones never count),
 after re-verifying its provenance:
@@ -538,9 +585,22 @@ after re-verifying its provenance:
 ./deploy.sh rollback --to <repo@sha256:…> --confirm <tag>   # an older accepted release
 ```
 
-If any release after the target ran migrations, rollback refuses unless
-`--schema-compatible` states that the older code works on the current schema;
-otherwise use the D-025 recovery procedure. There is no down migration.
+What happened to the schema since the target was last accepted decides, from
+`state/history`:
+
+| Since then                                                                       | Rollback                                       |
+| -------------------------------------------------------------------------------- | ---------------------------------------------- |
+| no migration                                                                     | allowed                                        |
+| migrations, each started while **the target itself** was running                 | allowed with `--schema-compatible`             |
+| a migration started from any other release, or the history does not say from which | **refused**; no option changes that            |
+| a completed recovery (`resume`)                                                  | **refused**, except to the resumed release     |
+
+A migration is declared `--backward-compatible` with the release running at
+that moment and with no other. So one step back is covered, two are not. A
+stop, a resume, a rejected release or a returned reconcile never resets this,
+and a failed migration counts, because part of it may have been applied. Where
+rollback is refused: fix forward, or use the D-025 recovery procedure. There is
+no down migration.
 
 The switch is stop-then-start: a short outage (≈ 0.6 s measured) and, if a
 client holds a keep-alive connection busy, the old container may take up to
@@ -604,32 +664,42 @@ The order of `stop --recovery`:
    with a new `freeze_id`. If this fails, the application is stopped anyway and
    the command fails loudly;
 2. check the host isolation;
-3. stop every running application and candidate container, **without waiting
-   for the environment lock**, and repeat until two checks a second apart find
-   none;
+3. remove **every container that exists at this moment** and runs application
+   code (application, candidate, administrator command), in whatever state
+   Docker reports it, **without waiting for the environment lock**. Running
+   ones first get up to 30 s to finish requests. The last log lines of each are
+   kept in `logs/stopped-*.log`;
 4. wait for the environment lock (900 s, or `--wait <seconds>`). With the
    lock: remove candidate and one-off containers, stop once more, record it.
    **If the lock is not released:** the command fails and says so, but the
    application is stopped and cannot come back. Run it again until it succeeds.
 
-A start before step 1 is a running container, which step 3 stops. A start after
-step 1 refuses by itself. `resume` writes a **new** token, so a container
-created before the freeze never starts again. It can open the gate and lift
-MAINTENANCE only for the `freeze_id` it began with: a second
-`stop --recovery` during a resume always wins. A failed or interrupted
-(Ctrl-C) resume closes the gate and stops the application.
+Why that is enough: a container created after step 1 refuses by itself. A start
+that passed the gate before step 1 belongs to a container that exists by step
+3, even if Docker has not reported it as running yet. Removing a container
+waits for its start to finish and then kills it, so a slow host cannot let one
+slip through. There is no waiting time to get right.
+
+`resume` lifts the freeze **before** it starts the application, never after:
+
+1. it checks the sign-off and the verifier's answer (below);
+2. it writes a trial token and checks the release as a candidate, which
+   publishes no port and serves nobody;
+3. it replaces the token and removes MAINTENANCE in one step, and only for the
+   `freeze_id` it began with: a second `stop --recovery` always wins;
+4. it starts the application. If it is not healthy in service, it is stopped
+   and frozen again under a new `freeze_id`, which needs a new sign-off.
+
+Killed at any point before step 3, even with SIGKILL, the application has not
+started and the freeze stands. A container created before the freeze, and the
+candidate of step 2, never start again.
 
 What this does **not** cover:
 
-- A start that passed the gate in the instant before it closed is caught by
-  step 3, which watches for about two seconds. A daemon that takes longer to
-  report a container as running could escape that watch. `stop --recovery` can
-  be repeated, and the monitor alerts when an application container runs while
-  MAINTENANCE is set.
 - If `stop --recovery` itself is killed after step 1, the application may still
   be running (it cannot be *re*started). Run it again.
-- `resume` killed with SIGKILL leaves MAINTENANCE set and the gate open for
-  the release it was starting. `status` shows it; `stop --recovery` closes it.
+- `resume` killed with SIGKILL during its step 2 leaves MAINTENANCE set and the
+  gate open for the candidate. `status` shows it; `stop --recovery` closes it.
 - A Docker client left over from before the freeze cannot start its release
   after a resume, but it can still replace the resumed container with one that
   refuses to start: an outage, not a wrong release. `reconcile` repairs it.
@@ -648,16 +718,79 @@ published records, re-apply missing items verbatim, reconcile accounts,
 subscriptions, payments and invoices (SC-027), publish the restore notice.
 
 **Resume is fail-closed.** `./deploy.sh resume --signoff <file> --confirm
-<current tag>` requires the SC-027 reconciliation verifier configured as
-`RECOVERY_RECONCILIATION_VERIFIER` in `deploy.conf` and a sign-off file with
-`restore_id=`, `owner=` and `reconciliation_report=`, which the verifier must
-accept; MAINTENANCE is removed only after the resumed release is healthy, and
-a failed resume stops the application again and keeps the freeze. **Until
-SC-027 provides that verifier, `resume` always refuses**; lifting the freeze
-is then a manual owner action outside this tool, recorded in the owner's
-recovery log: confirm that nothing runs, remove `state/gate` and then
-MAINTENANCE, and start with `reconcile --return-to-current` (the next operation
-creates a new gate).
+<current tag>` needs all of this:
+
+1. **The sign-off**, plain `key=value` lines, each once: `restore_id`, `owner`,
+   `environment`, `release` (the recorded tag), `freeze_id` (shown by
+   `status`) and `reconciliation_report_sha256`. It answers for **one** freeze:
+   every `stop --recovery` makes a new `freeze_id`, so an older sign-off is
+   never accepted again. It is copied once; what is checked, verified and
+   recorded is the same copy.
+2. **The SC-027 reconciliation verifier**, an absolute path in
+   `RECOVERY_RECONCILIATION_VERIFIER`: a regular file owned by root or the
+   environment's user, writable by nobody else. It is called as
+
+   ```
+   <verifier> --environment <env> --release <tag> --freeze-id <id> --signoff <file>
+   ```
+
+   and must exit 0 **and** print, as its last line, exactly
+
+   ```
+   RECOVERY-VERIFIED environment=<env> release=<tag> freeze_id=<id> restore_id=<id> report_sha256=<sha256>
+   ```
+
+   A crash, silence, another freeze or anything after that line is a refusal.
+   Among what it verifies (SC-027): at least one usable administrator, because
+   the application does not start without one (SC-019) and the administrator
+   command is refused during a freeze.
+
+**Until SC-027 provides that verifier, `resume` always refuses, and there is no
+supported way around it.** A staging environment can be rebuilt from nothing; a
+production environment waits.
+
+## Administrator access
+
+One reviewed way to create the first administrator, check that one is usable,
+verify a password and recover access. It runs the application's private command
+(SC-019, `src/scripts/admin-access.ts`; its rules are in
+`docs/DEPLOYMENT.md`, "First administrator") from the **verified** release.
+
+```bash
+./deploy.sh admin <tag> status
+./deploy.sh admin <tag> init --email <address> --name <name>
+./deploy.sh admin <tag> verify --email <address>
+./deploy.sh admin <tag> recover --email <address>     # or --id <n>
+```
+
+Production needs `--confirm <tag>` for everything but `status`.
+
+- **Password:** typed into the command's hidden prompt, or on standard input
+  with `--password-stdin`. Never an argument: `deploy.sh` refuses one without
+  repeating it. It is in no file, no log and no shell history.
+- **Secrets:** the container gets `DATABASE_URL` (the runtime role) and
+  `PAYLOAD_SECRET`. Every other setting is a placeholder that works nowhere.
+- **Network:** the database and nothing else. The container sits on an internal
+  network with no route out and no name resolution. A relay there forwards one
+  host and one port, the database's, and holds no secret. TLS stays end to end.
+- **Freeze:** refused during a recovery. It starts through the start gate and
+  holds the environment lock; `stop --recovery` removes it like the application.
+
+Exit status: 0 done and confirmed; otherwise the message says whether nothing
+was changed or whether to run `status` first.
+
+**First install.** The application does not start without a usable
+administrator (exit 78), so the first deploy is rejected at the preflight. That
+is the intended order:
+
+1. `./deploy.sh deploy <tag> --migrate --backward-compatible …` applies the
+   migrations and then reports `release rejected before the switch`;
+2. `./deploy.sh admin <tag> init --email … --name …`;
+3. `./deploy.sh deploy <tag> --no-migrate …`.
+
+Verified with real containers and a real PostgreSQL
+(`deploy/tests/admin-integration.sh`), on ordinary Docker. Not verified:
+rootless Docker on the server and the connection to Neon.
 
 ## Scheduled jobs
 
@@ -942,6 +1075,8 @@ Logs: container logs json-file with rotation (10 MB × 3–5, compressed);
 ```bash
 bash deploy/tests/run.sh                               # deploy/jobs/backup regression tests (Docker or --inside on Linux)
 bash deploy/tests/tools-integration.sh <tools image> <migrator image>  # roles, signed backup, restore checks on a real PostgreSQL
+bash deploy/tests/gate-integration.sh <runner image> <migrator image>  # start gate and stop on real containers
+bash deploy/tests/admin-integration.sh <migrator image>                # administrator command, its network and secrets
 docker build --target runner -t sazejchytre-web:smoke \
   --build-arg NEXT_PUBLIC_SERVER_URL=http://localhost:3999 \
   --build-arg NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_smoke_only_not_a_real_key_0000000 .

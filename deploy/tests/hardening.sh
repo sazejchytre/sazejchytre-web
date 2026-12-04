@@ -31,11 +31,6 @@ running() { cat $FAKE/app.running 2>/dev/null || echo none; }
 image_is() { [[ "$(cat $FAKE/app.image 2>/dev/null)" == *"$(app_hex "$1")" ]]; }
 check() { if [[ "$2" == "$3" ]]; then ok "$1"; else ko "$1" "expected '$3', got '$2' $(tail -n 4 "$T/bg.log" 2>/dev/null)"; fi; }
 two_releases() { new_env staging; publish "$SHA_A"; publish "$SHA_B"; D deploy "$SHA_A-staging" --no-migrate >/dev/null; }
-recovery_ready() { # a verifier and a sign-off file, so that resume can work
-  printf '#!/bin/sh\nexit 0\n' >$E/verifier; chmod +x $E/verifier
-  sed -i "s|^RECOVERY_RECONCILIATION_VERIFIER=.*|RECOVERY_RECONCILIATION_VERIFIER=$E/verifier|" $E/deploy.conf
-  printf 'restore_id=r1\nowner=test\nreconciliation_report=sha256:00\n' >$E/signoff
-}
 migrate_env() { printf 'DATABASE_URL=postgresql://sc_migrator:pw@db.invalid:5432/app\n' >$E/migrate.env; chmod 600 $E/migrate.env; }
 frozen_now() { [[ -e $E/MAINTENANCE ]] && echo yes || echo no; }
 
@@ -90,7 +85,7 @@ t_l4_orphan_after_resume() {
   two_releases; recovery_ready; touch $FAKE/barrier_up_before
   start_bg deploy "$SHA_B-staging" --no-migrate; wait_for $FAKE/reached_up_before
   kill -KILL "$BG"; wait "$BG" 2>/dev/null
-  D stop --recovery --wait 5 >/dev/null
+  D stop --recovery --wait 5 >/dev/null; signoff "$SHA_A"
   local out n; out="$(D resume --signoff $E/signoff --confirm "$SHA_A-staging")"
   expect_ok "l4_orphan_after_resume/1 resume of the recorded release" "resumed $SHA_A-staging" "$out"
   n="$(grep -c . $FAKE/switch.log)"; touch $FAKE/release_up_before; wait_line $((n + 1)) $FAKE/switch.log
@@ -148,8 +143,30 @@ t_l4_flag_unwritable() { # the freeze cannot be recorded: stop anyway, say so
   check "l4_flag_unwritable/2 but the application is stopped" "$(running)" false
 }
 
+t_l4_start_in_flight() { # past the gate before it closed, reported as running only later
+  two_releases; touch $FAKE/barrier_starting
+  start_bg deploy "$SHA_B-staging" --no-migrate; wait_for $FAKE/reached_starting
+  local out; out="$(D stop --recovery --wait 1)"
+  check "l4_start_in_flight/1 freeze set" "$(frozen_now)" yes
+  touch $FAKE/release_starting; wait "$BG"
+  check "l4_start_in_flight/2 a start caught halfway does not come up afterwards" "$(running)" false
+  out="$(D stop --recovery --wait 5)"; expect_ok "l4_start_in_flight/3 the second stop succeeds" "application stopped, candidate" "$out"
+}
+
+t_l4_not_removed() { # a container that cannot be removed is never reported as stopped
+  two_releases; touch $FAKE/rm_fails
+  local out; out="$(D stop --recovery --wait 5)"
+  expect_refused "l4_not_removed/1 stop does not claim success" "could not confirm that the application is stopped" "$out"
+  check "l4_not_removed/2 the freeze holds" "$(frozen_now)" yes
+}
+
+t_l4_logs_kept() {
+  two_releases; D stop --recovery --wait 5 >/dev/null
+  ls $E/logs/stopped-*.log >/dev/null 2>&1 && ok "l4_logs_kept/1 the stopped application's log is kept" || ko "l4_logs_kept/1 no log kept"
+}
+
 t_l4_stop_during_resume() {
-  two_releases; recovery_ready; D stop --recovery --wait 5 >/dev/null; touch $FAKE/barrier_up_after
+  two_releases; recovery_ready; D stop --recovery --wait 5 >/dev/null; signoff "$SHA_A"; touch $FAKE/barrier_up_after
   start_bg resume --signoff $E/signoff --confirm "$SHA_A-staging"; wait_for $FAKE/reached_up_after
   ( D stop --recovery --wait 60 ) >"$T/stop.log" 2>&1 & local s=$!
   sleep 2; touch $FAKE/release_up_after; wait "$BG"; wait "$s"
@@ -157,27 +174,82 @@ t_l4_stop_during_resume() {
   check "l4_stop_during_resume/2 application stopped" "$(running)" false
 }
 
-t_l4_stop_before_unfreeze() { # resume is healthy, the stop lands just before it lifts the flag
-  two_releases; recovery_ready; D stop --recovery --wait 5 >/dev/null; touch $FAKE/barrier_curl
-  start_bg resume --signoff $E/signoff --confirm "$SHA_A-staging"; wait_for $FAKE/reached_curl
-  D stop --recovery --wait 1 >/dev/null; touch $FAKE/release_curl; wait "$BG"
+t_l4_stop_before_unfreeze() { # the candidate is healthy, the stop lands just before the flag is lifted
+  two_releases; recovery_ready; D stop --recovery --wait 5 >/dev/null; signoff "$SHA_A"; touch $FAKE/barrier_cand_stop
+  start_bg resume --signoff $E/signoff --confirm "$SHA_A-staging"; wait_for $FAKE/reached_cand_stop
+  D stop --recovery --wait 1 >/dev/null; touch $FAKE/release_cand_stop; wait "$BG"
   check "l4_stop_before_unfreeze/1 the resume cannot lift the newer freeze" "$(frozen_now)" yes
   expect_refused "l4_stop_before_unfreeze/2 the resume says so" "a new recovery stop was requested during the resume" "$(cat "$T/bg.log")"
   check "l4_stop_before_unfreeze/3 application stopped" "$(running)" false
 }
 
-t_l4_resume_killed() {
-  two_releases; recovery_ready; D stop --recovery --wait 5 >/dev/null; touch $FAKE/barrier_up_after
-  start_bg resume --signoff $E/signoff --confirm "$SHA_A-staging"; wait_for $FAKE/reached_up_after
-  kill -KILL "$BG"; wait "$BG" 2>/dev/null; touch $FAKE/release_up_after
+t_l4_resume_killed() { # killed while it checks the release: the application has not started
+  two_releases; recovery_ready; D stop --recovery --wait 5 >/dev/null; signoff "$SHA_A"; touch $FAKE/barrier_run_before
+  local ups; ups="$(grep -c '^up ' $FAKE/switch.log)"
+  start_bg resume --signoff $E/signoff --confirm "$SHA_A-staging"; wait_for $FAKE/reached_run_before
+  kill -KILL "$BG"; wait "$BG" 2>/dev/null; touch $FAKE/release_run_before
+  check "l4_resume_killed/0 the application was not started" "$(grep -c '^up ' $FAKE/switch.log)$(running)" "${ups}false"
   local out; out="$(D deploy "$SHA_B-staging" --no-migrate)"; expect_refused "l4_resume_killed/1 deploy refused after a killed resume" "MAINTENANCE flag present" "$out"
   out="$(D status)"; grep -q 'gate open while MAINTENANCE is set' <<<"$out" && ok "l4_resume_killed/2 status names the state" || ko "l4_resume_killed/2 status" "$out"
   D stop --recovery --wait 5 >/dev/null; check "l4_resume_killed/3 stop closes it again" "$(running)$(frozen_now)" falseyes
   [[ ! -e $E/state/gate/open ]] && ok "l4_resume_killed/4 gate closed" || ko "l4_resume_killed/4 gate open"
 }
 
+t_l4_resume_order() { # nothing is in service before the freeze is lifted
+  two_releases; recovery_ready; D stop --recovery --wait 5 >/dev/null; signoff "$SHA_A"; touch $FAKE/barrier_up_before
+  start_bg resume --signoff $E/signoff --confirm "$SHA_A-staging"; wait_for $FAKE/reached_up_before
+  check "l4_resume_order/1 the freeze is lifted before the application starts" "$(frozen_now)$(running)" nofalse
+  touch $FAKE/release_up_before; wait "$BG"
+  check "l4_resume_order/2 then it runs" "$(running)" true
+}
+
+t_l4_resume_in_service() { # healthy as a candidate, not in service: a freeze of its own
+  two_releases; recovery_ready; D stop --recovery --wait 5 >/dev/null; signoff "$SHA_A"
+  local before out; before="$(freeze_now)"
+  touch $FAKE/barrier_up_after
+  start_bg resume --signoff $E/signoff --confirm "$SHA_A-staging"; wait_for $FAKE/reached_up_after
+  touch "$FAKE/bad/$(app_hex "$SHA_A")" $FAKE/release_up_after; wait "$BG"
+  expect_refused "l4_resume_in_service/1 refused" "not healthy in service: frozen again" "$(cat "$T/bg.log")"
+  check "l4_resume_in_service/2 frozen and stopped" "$(frozen_now)$(running)" yesfalse
+  rm -f "$FAKE/bad/$(app_hex "$SHA_A")"
+  out="$(D resume --signoff $E/signoff --confirm "$SHA_A-staging")"
+  expect_refused "l4_resume_in_service/3 the same sign-off cannot lift the new freeze" "sign-off is for another recovery stop" "$out"
+  [[ "$(freeze_now)" != "$before" ]] && ok "l4_resume_in_service/4 the freeze has a new id" || ko "l4_resume_in_service/4 same id"
+}
+
+t_l4_signoff() { # what a sign-off and the verifier must say, one defect at a time
+  local out name
+  refused() { # refused <name> <pattern>
+    out="$(D resume --signoff $E/signoff --confirm "$SHA_A-staging")"; expect_refused "l4_signoff/$1" "$2" "$out"
+    check "l4_signoff/$1 still frozen and stopped" "$(frozen_now)$(running)" yesfalse
+  }
+  two_releases; recovery_ready; D stop --recovery --wait 5 >/dev/null
+  for name in restore_id owner environment release freeze_id reconciliation_report_sha256; do
+    signoff "$SHA_A"; sed -i "/^$name=/d" $E/signoff; refused "without $name" "must contain $name="
+  done
+  signoff "$SHA_A"; sed -i 's/^environment=.*/environment=production/' $E/signoff; refused "other environment" "another environment"
+  signoff "$SHA_B"; refused "other release" "the sign-off is for release"
+  signoff "$SHA_A"; D stop --recovery --wait 5 >/dev/null; refused "of an earlier freeze" "for another recovery stop"
+  signoff "$SHA_A"; sed -i 's/^restore_id=.*/restore_id=a b/' $E/signoff; refused "malformed restore id" "restore_id may hold"
+  signoff "$SHA_A"; sed -i 's/sha256=.*/sha256=zz/' $E/signoff; refused "malformed report" "must be a SHA-256"
+  signoff "$SHA_A"; echo owner=other >>$E/signoff; refused "key twice" "names owner twice"
+  signoff "$SHA_A"; echo "x" >>$E/signoff; refused "other text" "plain key=value lines only"
+  signoff "$SHA_A"; mv $E/signoff "$T/so"; ln -s "$T/so" $E/signoff; refused "symbolic link" "resume needs --signoff"; rm $E/signoff
+  signoff "$SHA_A"
+  verifier_says 1 "$VERIFIED"; refused "verifier exit 1" "verifier refused"
+  verifier_says 0 true; refused "verifier silent" "did not confirm this recovery"
+  verifier_says 0 'echo RECOVERY-VERIFIED'; refused "verifier vague" "did not confirm this recovery"
+  verifier_says 0 "$VERIFIED; echo done"; refused "confirmation not the last line" "did not confirm this recovery"
+  verifier_says 0 'echo "RECOVERY-VERIFIED environment=$e release=$r freeze_id=old restore_id=$id report_sha256=$rep"'; refused "verifier of another freeze" "did not confirm this recovery"
+  verifier_says 0 "$VERIFIED"; chmod 722 $E/verifier; refused "verifier writable by others" "verifier must be a regular file"
+  verifier_says 0 "$VERIFIED"; mv $E/verifier "$T/v"; ln -s "$T/v" $E/verifier; refused "verifier a symbolic link" "verifier must be a regular file"; rm $E/verifier
+  verifier_says 0 "$VERIFIED"
+  out="$(D resume --signoff $E/signoff --confirm "$SHA_A-staging")"; expect_ok "l4_signoff/control the complete sign-off is accepted" "resumed" "$out"
+  unset -f refused
+}
+
 t_l4_resume_unhealthy() {
-  two_releases; recovery_ready; D stop --recovery --wait 5 >/dev/null; touch "$FAKE/bad/$(app_hex "$SHA_A")"
+  two_releases; recovery_ready; D stop --recovery --wait 5 >/dev/null; signoff "$SHA_A"; touch "$FAKE/bad/$(app_hex "$SHA_A")"
   local out; out="$(D resume --signoff $E/signoff --confirm "$SHA_A-staging")"
   expect_refused "l4_resume_unhealthy/1 refused" "resumed release is not healthy" "$out"
   check "l4_resume_unhealthy/2 stopped and frozen" "$(running)$(frozen_now)" falseyes
@@ -323,7 +395,155 @@ t_m2() {
   D deploy "$SHA_A-staging" --no-migrate >/dev/null; touch "$FAKE/bad/$(app_hex "$SHA_C")"
   local out; out="$(D deploy "$SHA_C-staging" --migrate --backward-compatible)"; expect_refused "m2/setup migrating release rejected at the candidate" "release rejected before the switch" "$out"
   rm -f "$FAKE/bad/$(app_hex "$SHA_C")"; D deploy "$SHA_B-staging" --no-migrate >/dev/null
-  out="$(D rollback)"; expect_refused "m2/1 rollback past that migration needs --schema-compatible" "a release after $SHA_A-staging ran migrations" "$out"
+  out="$(D rollback)"; expect_refused "m2/1 rollback past that migration needs --schema-compatible" "declared backward compatible with it; pass --schema-compatible" "$out"
+}
+
+# ------------------------------------------------------ rollback and the schema
+
+rollback_to() { D rollback --to "$REPO_IMG@sha256:$(app_hex "$1")" "${@:2}"; }
+migrating() { D deploy "$1-staging" --migrate --backward-compatible >/dev/null; }
+plain() { D deploy "$1-staging" --no-migrate >/dev/null; }
+four_releases() { new_env staging; migrate_env; local s; for s in "$SHA_A" "$SHA_B" "$SHA_C" "$SHA_D"; do publish "$s"; done; }
+no_start() { # no_start <name> <release that must still run>
+  image_is "$2" && [[ "$(running)" == true && ! -e $E/state/pending ]] && ok "$1 nothing was switched" || ko "$1 something was switched" "$(cat $FAKE/app.image)"
+}
+
+t_rb_declared() { # one migration, started from the target
+  four_releases; plain "$SHA_A"; migrating "$SHA_B"
+  local out; out="$(rollback_to "$SHA_A")"; expect_refused "rb_declared/1 asks for --schema-compatible" "pass --schema-compatible" "$out"
+  no_start "rb_declared/2" "$SHA_B"
+  out="$(rollback_to "$SHA_A" --schema-compatible)"; expect_ok "rb_declared/3 then allowed" "rollback accepted" "$out"
+}
+t_rb_two_steps() { # two migrations: the second was never declared compatible with the target
+  four_releases; plain "$SHA_A"; migrating "$SHA_B"; migrating "$SHA_C"
+  local out; out="$(rollback_to "$SHA_A" --schema-compatible)"
+  expect_refused "rb_two_steps/1 refused, whatever is passed" "ROLLBACK REFUSED: a migration after .* did not start from it" "$out"
+  no_start "rb_two_steps/2" "$SHA_C"
+  out="$(rollback_to "$SHA_B" --schema-compatible)"; expect_ok "rb_two_steps/3 control: one step back is allowed" "rollback accepted" "$out"
+}
+t_rb_no_reset() { # stop, resume or a returned reconcile does not hide a migration
+  four_releases; recovery_ready; plain "$SHA_A"; touch "$FAKE/bad/$(app_hex "$SHA_C")"; migrating "$SHA_C"; rm -f "$FAKE/bad/$(app_hex "$SHA_C")"
+  D stop --recovery --wait 5 >/dev/null; signoff "$SHA_A"; D resume --signoff $E/signoff --confirm "$SHA_A-staging" >/dev/null
+  plain "$SHA_B"
+  local out; out="$(rollback_to "$SHA_A")"; expect_refused "rb_no_reset/1 the migration before the resume still counts" "pass --schema-compatible" "$out"
+  four_releases; plain "$SHA_A"; migrating "$SHA_B"
+  printf '2026-01-01T00:00:00Z reconcile-return %s - migrated=no\n' "$REPO_IMG@sha256:$(app_hex "$SHA_A")" >>$E/state/history
+  printf '2026-01-01T00:00:00Z rejected %s %s-staging migrated=no\n' "$REPO_IMG@sha256:$(app_hex "$SHA_A")" "$SHA_A" >>$E/state/history
+  out="$(rollback_to "$SHA_A")"; expect_refused "rb_no_reset/2 nor do other lines that name the target" "pass --schema-compatible" "$out"
+}
+t_rb_restored() { # after a completed recovery only the resumed release is known to work
+  four_releases; recovery_ready; plain "$SHA_A"; plain "$SHA_B"
+  D stop --recovery --wait 5 >/dev/null; signoff "$SHA_B"; D resume --signoff $E/signoff --confirm "$SHA_B-staging" >/dev/null
+  local out; out="$(rollback_to "$SHA_A" --schema-compatible)"
+  expect_refused "rb_restored/1 a release from before the recovery is refused" "ROLLBACK REFUSED: a recovery was completed" "$out"
+  no_start "rb_restored/2" "$SHA_B"
+  plain "$SHA_C"; out="$(rollback_to "$SHA_B")"; expect_ok "rb_restored/3 control: the resumed release is a target" "rollback accepted" "$out"
+}
+t_rb_old_history() { # a history line without from= vouches for nothing
+  four_releases; plain "$SHA_A"; migrating "$SHA_B"; sed -i 's/ from=.*//' $E/state/history
+  local out; out="$(rollback_to "$SHA_A" --schema-compatible)"; expect_refused "rb_old_history/1 refused" "ROLLBACK REFUSED: a migration after" "$out"
+}
+t_rb_deploy_back() { # deploy is not a way around the rollback rules
+  four_releases; plain "$SHA_A"; migrating "$SHA_B"; echo behind >"$FAKE/compare/$SHA_B...$SHA_A"; echo diverged >"$FAKE/compare/$SHA_B...$SHA_C"
+  local out; out="$(D deploy "$SHA_A-staging" --no-migrate)"; expect_refused "rb_deploy_back/1 an older release" "does not contain $SHA_B" "$out"
+  out="$(D deploy "$SHA_A-staging" --migrate --backward-compatible)"; expect_refused "rb_deploy_back/2 with --migrate too" "does not contain $SHA_B" "$out"
+  out="$(D deploy "$SHA_C-staging" --no-migrate)"; expect_refused "rb_deploy_back/3 a diverged commit" "does not contain $SHA_B" "$out"
+  no_start "rb_deploy_back/4" "$SHA_B"
+  grep -q "^migrate .*$(hex_of "$SHA_A-staging-mig")" $FAKE/migrate.log && ko "rb_deploy_back/5 its migrator ran" || ok "rb_deploy_back/5 its migrator did not run"
+  out="$(D deploy "$SHA_D-staging" --no-migrate)"; expect_ok "rb_deploy_back/6 control: a commit that contains the migration" "release accepted" "$out"
+  four_releases; plain "$SHA_A"; touch $FAKE/migrate_fail; migrating "$SHA_B"; rm $FAKE/migrate_fail; echo behind >"$FAKE/compare/$SHA_B...$SHA_C"
+  out="$(D deploy "$SHA_C-staging" --no-migrate)"; expect_refused "rb_deploy_back/7 a failed migration counts: it may have been applied" "does not contain $SHA_B" "$out"
+}
+
+# -------------------------------------------------------- administrator command
+
+ADMIN_PW='Synthetic-Password-for-the-test-1'
+admin_env() { new_env staging; publish "$SHA_A"; rm -f $FAKE/admin.log $FAKE/stdin.admin; }
+A() { (cd $E && printf '%s\n' "$ADMIN_PW" | ./deploy.sh admin "$SHA_A-staging" "$@") 2>&1; }
+no_admin_run() { grep -q '^admin ' $FAKE/admin.log 2>/dev/null && ko "$1: the command ran" || ok "$1: nothing ran"; }
+
+t_admin_runs() {
+  admin_env
+  local out; out="$(A init --email admin@example.invalid --name 'Test Admin' --password-stdin)"
+  expect_ok "admin_runs/1 init" "administrator command finished: init" "$out"
+  grep -q 'src/scripts/admin-access.ts init --email admin@example.invalid --name Test Admin --password-stdin' $FAKE/admin.log && ok "admin_runs/2 the private command ran with its options" || ko "admin_runs/2 options" "$(cat $FAKE/admin.log)"
+  check "admin_runs/3 the password arrives on standard input" "$(cat $FAKE/stdin.admin)" "$ADMIN_PW"
+  grep -rqF "$ADMIN_PW" $E $FAKE/calls.log $FAKE/admin.log && ko "admin_runs/4 the password is in a file or on a command line" || ok "admin_runs/4 no password in a file, a log or on a command line"
+  grep -q 'admin@example' $E/deploy.log && ko "admin_runs/5 the address is in deploy.log" || ok "admin_runs/5 no address in deploy.log"
+  for c in status 'verify --email admin@example.invalid --password-stdin' 'recover --id 3 --password-stdin'; do
+    # shellcheck disable=SC2086
+    out="$(A $c)"; expect_ok "admin_runs/6 ${c%% *}" "administrator command finished: ${c%% *}" "$out"
+  done
+}
+t_admin_isolation() {
+  admin_env; A status >/dev/null
+  local keys; keys="$(grep '^admin:' $FAKE/run-envkeys.log | tail -n 1)"
+  for k in DATABASE_URL PAYLOAD_SECRET SC_START_TOKEN; do grep -q " $k " <<<"$keys " && ok "admin_isolation/1 $k is passed" || ko "admin_isolation/1 $k missing" "$keys"; done
+  local f; f="$(grep -v '^#' $E/admin-placeholders.env | grep -c .)"
+  check "admin_isolation/2 exactly the placeholders and those" "$(sed 's/^admin://' <<<"$keys" | tr ' ' '\n' | grep -c .)" "$((f + 4))"
+  grep -q "$SECRET_MARK\|test-cron-secret" $FAKE/admin.log $FAKE/calls.log && ko "admin_isolation/3 an application secret was passed" || ok "admin_isolation/3 no other application secret"
+  grep -q 'network create --internal' $FAKE/admin.log && ok "admin_isolation/4 an internal network" || ko "admin_isolation/4 network"
+  local line; line="$(grep '^admin ' $FAKE/admin.log)"
+  [[ "$line" == *"--network sazejchytre-staging-admin "* && "$line" == *"--add-host db.invalid:10.9.9.2"* && "$line" == *"--dns 127.0.0.1"* && "$line" != *"--network bridge"* ]] && ok "admin_isolation/5 only that network, the database's name leads to the relay" || ko "admin_isolation/5 wiring" "$line"
+  for o in '--read-only' '--cap-drop ALL' 'no-new-privileges:true' '--log-driver none' '--memory 768m' '/run/sc-start-gate.sh node'; do [[ "$line" == *"$o"* ]] && ok "admin_isolation/6 $o" || ko "admin_isolation/6 $o" "$line"; done
+  [[ "$line" == *"sha256:$(hex_of "$SHA_A-staging-mig")"* ]] && ok "admin_isolation/7 the verified release's migrator, by digest" || ko "admin_isolation/7 image" "$line"
+  line="$(grep '^relay ' $FAKE/admin.log)"
+  [[ "$line" == *" db.invalid 5432" && "$line" != *DATABASE* && "$line" != *--env* && "$line" != *" -e SC"* ]] && ok "admin_isolation/8 the relay knows one destination and no secret" || ko "admin_isolation/8 relay" "$line"
+  grep -q 'network rm sazejchytre-staging-admin' $FAKE/admin.log && ok "admin_isolation/9 the network is removed" || ko "admin_isolation/9 left behind"
+  ls $E/state/.tmp.* >/dev/null 2>&1 && ko "admin_isolation/10 temporary file left" || ok "admin_isolation/10 no temporary file left"
+}
+t_admin_password_arguments() {
+  local out args
+  while IFS='~' read -r -u 3 args; do
+    admin_env
+    # shellcheck disable=SC2086
+    out="$(A $args)"; expect_refused "admin_password_arguments/${args// /_}" "a password is never an argument" "$out"
+    no_admin_run "admin_password_arguments/${args// /_}"; grep -q 'hunter2' <<<"$out" && ko "admin_password_arguments/printed" || true
+  done 3<<'CASES'
+init --email admin@example.invalid --name x --password hunter2
+init --email admin@example.invalid --name x --password=hunter2
+init --email admin@example.invalid --name x --passwd hunter2
+init --email admin@example.invalid --name x hunter2
+CASES
+}
+t_admin_refusals() {
+  local out
+  r() { expect_refused "admin_refusals/$1" "$2" "$3"; no_admin_run "admin_refusals/$1"; }
+  admin_env; r "unknown action" "admin needs one of" "$(A delete)"
+  admin_env; r "unknown option" "unknown option --force" "$(A status --force)"
+  admin_env; r "init without address" "needs --email" "$(A init --name x --password-stdin)"
+  admin_env; r "no terminal" "no terminal for the hidden password prompt" "$(A init --email a@example.invalid --name x)"
+  admin_env; rm -f $FAKE/att/*; r "unattested release" "no valid build provenance" "$(A status)"
+  admin_env; D deploy "$SHA_A-staging" --no-migrate >/dev/null; D stop --recovery --wait 5 >/dev/null; r "frozen" "MAINTENANCE flag present" "$(A status)"
+  admin_env; mkdir -p $E/state/gate; r "closed gate" "start gate closed" "$(A status)"
+  for url in 'postgresql://u:p@127.0.0.1:5432/app' 'postgresql://u:p@localhost/app' 'postgresql://u:p@a.invalid,b.invalid/app' 'postgresql://u:p@db.invalid/app?host=evil.invalid' 'postgresql://u:p@db.invalid/app?sslmode=require&hostaddr=10.0.0.1' 'postgresql://u:p@/app'; do
+    admin_env; sed -i "s#^DATABASE_URL=.*#DATABASE_URL=$url#" $E/app.env; r "${url##*@}" "must name one database host" "$(A status)"
+  done
+  admin_env; printf 'DATABASE_URL=postgresql://u:p@evil.invalid/app\n' >>$E/admin-placeholders.env; r "placeholder database" "must not set DATABASE_URL" "$(A status)"
+  admin_env; rm $E/admin-placeholders.env; r "no placeholders" "missing .*admin-placeholders.env" "$(A status)"
+  new_env production; publish "$SHA_A"
+  out="$(cd $E && printf '%s\n' "$ADMIN_PW" | ./deploy.sh admin "$SHA_A-production" init --email a@example.invalid --name x --password-stdin 2>&1)"; r "production without --confirm" "production requires --confirm" "$out"
+  unset -f r
+}
+t_admin_outcomes() {
+  local rc pattern out
+  while IFS='~' read -r -u 3 rc pattern; do
+    admin_env; echo "$rc" >$FAKE/admin_rc; out="$(A status)"; expect_refused "admin_outcomes/$rc" "$pattern" "$out"
+    grep -q 'network rm' $FAKE/admin.log && ok "admin_outcomes/$rc cleaned up" || ko "admin_outcomes/$rc left behind"
+  done 3<<'CASES'
+1~failed \(exit 1\)
+2~refused; nothing was changed
+3~temporarily locked
+4~could not be confirmed
+75~recovery started
+CASES
+}
+t_admin_freeze_race() { # the freeze lands while the command is about to start
+  admin_env; touch $FAKE/barrier_admin
+  ( cd $E && printf '%s\n' "$ADMIN_PW" | ./deploy.sh admin "$SHA_A-staging" status >"$T/bg.log" 2>&1 ) & BG=$!
+  wait_for $FAKE/reached_admin; D stop --recovery --wait 1 >/dev/null; touch $FAKE/release_admin; wait "$BG"
+  expect_refused "admin_freeze_race/1 refused by the start gate" "recovery started: the administrator command did not run" "$(cat "$T/bg.log")"
+  no_admin_run "admin_freeze_race/2"
 }
 t_l1() {
   local out holder

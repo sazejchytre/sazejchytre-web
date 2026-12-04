@@ -44,7 +44,7 @@ new_env staging; publish "$SHA_A"; echo "sha256:$(hex_of other)" >"$FAKE/tags/$S
 out="$(D deploy "$SHA_A-staging" --no-migrate)"; expect_refused "F1/F7 mutated tag pointing at an unattested digest refused" "no valid build provenance" "$out"
 
 new_env production; publish "$SHA_A"; echo false >$FAKE/approvals/2000; printf 'DATABASE_URL=x\n' >/dev/null
-out="$(D deploy "$SHA_A-production" --no-migrate --confirm "$SHA_A-production")"; expect_refused "F1 production release without recorded approval refused" "no recorded approval" "$out"
+out="$(D deploy "$SHA_A-production" --no-migrate --confirm "$SHA_A-production")"; expect_refused "F1 production release without recorded approval refused" "no recorded owner authorisation" "$out"
 echo true >$FAKE/approvals/2000
 out="$(D deploy "$SHA_A-production" --no-migrate --confirm "$SHA_A-production")"; expect_ok "F1 production release with approval accepted" "release accepted" "$out"
 
@@ -119,8 +119,7 @@ out="$(D deploy "$SHA_B-staging" --no-migrate)"; expect_refused "F4 deploy refus
 out="$(D rollback)"; expect_refused "F4 rollback refused while frozen" "MAINTENANCE" "$out"
 out="$(D resume --confirm "$SHA_A-staging")"; expect_refused "F4 (S5) resume without SC-027 verifier fails closed" "SC-027" "$out"
 [[ -e $E/MAINTENANCE ]] && ok "F4 freeze kept after refused resume" || ko "F4 freeze lost"
-printf '#!/bin/sh\nexit 0\n' >$E/verifier; chmod +x $E/verifier; sed -i "s|^RECOVERY_RECONCILIATION_VERIFIER=.*|RECOVERY_RECONCILIATION_VERIFIER=$E/verifier|" $E/deploy.conf
-printf 'restore_id=r1\nowner=test\nreconciliation_report=sha256:00\n' >$E/signoff
+recovery_ready; signoff "$SHA_A"
 touch "$FAKE/bad/$(app_hex "$SHA_A")"
 out="$(D resume --signoff $E/signoff --confirm "$SHA_A-staging")"; expect_refused "F4 (S5) resume of an unhealthy release refused" "not healthy" "$out"
 [[ -e $E/MAINTENANCE && "$(cat $FAKE/app.running)" == false ]] && ok "F4 failed resume leaves the system frozen and stopped" || ko "F4 failed resume state"
@@ -165,7 +164,7 @@ out="$(D deploy "$SHA_B-staging" --no-migrate)"; expect_refused "F5 running dige
 new_env staging; publish "$SHA_A"; publish "$SHA_B"
 printf 'DATABASE_URL=postgresql://sc_migrator:pw@db.invalid:5432/app\n' >$E/migrate.env; chmod 600 $E/migrate.env
 D deploy "$SHA_A-staging" --no-migrate >/dev/null; D deploy "$SHA_B-staging" --migrate --backward-compatible >/dev/null
-out="$(D rollback)"; expect_refused "F5 rollback over a migrating release needs --schema-compatible" "schema-compatible" "$out"
+out="$(D rollback)"; expect_refused "F5 rollback over a migrating release needs --schema-compatible" "pass --schema-compatible" "$out"
 out="$(D rollback --schema-compatible)"; expect_ok "F5 rollback with explicit schema compatibility" "rollback accepted" "$out"
 
 echo "== F6 environment file grammar and effective configuration"

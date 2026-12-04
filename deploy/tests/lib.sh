@@ -47,10 +47,11 @@ patch_scripts() {
 }
 
 new_env() { # new_env <staging|production>
-  rm -rf "$E" "$FAKE"; mkdir -p "$E" "$FAKE"/att "$FAKE"/runs "$FAKE"/approvals "$FAKE"/tags "$FAKE"/registry
+  rm -rf "$E" "$FAKE"; mkdir -p "$E" "$FAKE"/att "$FAKE"/runs "$FAKE"/approvals "$FAKE"/tags "$FAKE"/registry "$FAKE"/compare
   export ENVN="$1"
   cp "$SRC/deploy.sh" "$SRC/compose.yml" $E/
   [[ -f "$SRC/start-gate.sh" ]] && cp "$SRC/start-gate.sh" $E/
+  [[ -f "$SRC/admin-placeholders.env" ]] && cp "$SRC/admin-placeholders.env" $E/
   mkdir -p $E/cron $E/backup
   cp "$SRC/cron/run-job.sh" $E/cron/; cp "$SRC/backup/backup.sh" $E/backup/
   chmod 700 $E/deploy.sh $E/cron/run-job.sh $E/backup/backup.sh
@@ -70,6 +71,7 @@ NEXT_PUBLIC_SERVER_URL=https://$1.example.invalid
 STRIPE_SECRET_KEY=$SECRET_MARK
 DATABASE_URL=postgresql://sc_runtime:pw@db.invalid:5432/app?sslmode=require
 CRON_SECRET=test-cron-secret-0123456789abcdef0123456789
+PAYLOAD_SECRET=test-payload-secret-0123456789abcdef0123456789
 EOF
   chmod 600 $E/app.env
 }
@@ -113,3 +115,28 @@ no_secret() { grep -q "$SECRET_MARK\|sk_live_TESTFAKE" <<<"$2" && ko "$1: secret
 
 SHA_A="$(sha_of A)"; SHA_B="$(sha_of B)"; SHA_C="$(sha_of C)"; SHA_D="$(sha_of D)"
 
+# A completed recovery: the reconciliation verifier and the owner's sign-off.
+REPORT="$(hex_of report)"
+verifier_says() { # verifier_says <exit code> <printf format of the last line>; $1..$4 as it was called
+  cat >$E/verifier <<EOF
+#!/bin/sh
+while [ \$# -gt 0 ]; do case "\$1" in
+  --environment) e="\$2" ;; --release) r="\$2" ;; --freeze-id) f="\$2" ;; --signoff) s="\$2" ;;
+esac; shift; [ \$# -eq 0 ] || shift; done
+echo "comparing"
+id="\$(sed -n 's/^restore_id=//p' "\$s")"; rep="\$(sed -n 's/^reconciliation_report_sha256=//p' "\$s")"
+$2
+exit $1
+EOF
+  chmod 700 $E/verifier
+}
+VERIFIED='echo "RECOVERY-VERIFIED environment=$e release=$r freeze_id=$f restore_id=$id report_sha256=$rep"'
+recovery_ready() { # a verifier, so that resume can work
+  verifier_says 0 "$VERIFIED"
+  sed -i "s|^RECOVERY_RECONCILIATION_VERIFIER=.*|RECOVERY_RECONCILIATION_VERIFIER=$E/verifier|" $E/deploy.conf
+}
+freeze_now() { sed -n 's/^freeze_id=//p' $E/MAINTENANCE 2>/dev/null; }
+signoff() { # signoff <release sha>: for the freeze in force; what the verifier accepts
+  printf 'restore_id=r1\nowner=test\nenvironment=%s\nrelease=%s-%s\nfreeze_id=%s\nreconciliation_report_sha256=%s\nreconciliation_report=r1\n' \
+    "$ENVN" "$1" "$ENVN" "$(freeze_now)" "$REPORT" >$E/signoff
+}

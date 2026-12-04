@@ -14,6 +14,11 @@
 #   ./deploy.sh status
 #   ./deploy.sh stop --recovery [--wait <seconds>]
 #   ./deploy.sh resume --signoff <file> --confirm <tag>
+#   ./deploy.sh admin <tag> status
+#   ./deploy.sh admin <tag> init --email <address> --name <name> [--password-stdin] [--confirm <tag>]
+#   ./deploy.sh admin <tag> verify --email <address> [--password-stdin] [--confirm <tag>]
+#   ./deploy.sh admin <tag> recover (--email <address> | --id <n> [--email <address>] [--name <name>])
+#               [--password-stdin] [--confirm <tag>]
 #
 # <tag> is `<40-hex commit sha>-<environment>`. A tag is only a pointer: the
 # release is the set of digests in a SIGNED RELEASE RECORD (GitHub artifact
@@ -40,6 +45,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF="$DIR/deploy.conf"
 APP_ENV="$DIR/app.env"
 MIGRATE_ENV="$DIR/migrate.env"
+ADMIN_PLACEHOLDERS="$DIR/admin-placeholders.env"
 COMPOSE_FILE="$DIR/compose.yml"
 STATE_DIR="$DIR/state"
 LOG_FILE="$DIR/deploy.log"
@@ -64,6 +70,7 @@ TMP_FILES=()
 TMP_DIRS=()
 START_TOKEN=""
 RESUMING=""
+ADMIN_RUNNING=""
 
 # ---------------------------------------------------------------------------
 # trusted execution environment
@@ -124,6 +131,10 @@ cleanup_tmp() {
     with_gate_lock gate_reclose || true
     stop_app_now >/dev/null 2>&1 || true
   fi
+  if [[ -n "$ADMIN_RUNNING" ]]; then
+    ADMIN_RUNNING=""
+    admin_network_down
+  fi
   for f in "${TMP_FILES[@]:-}"; do [[ -n "$f" ]] && rm -f "$f"; done
   for f in "${TMP_DIRS[@]:-}"; do [[ -n "$f" ]] && rm -rf "$f"; done
   return 0
@@ -132,7 +143,7 @@ trap cleanup_tmp EXIT
 trap 'log "interrupted (signal); state/pending, if present, records the unfinished transition"; exit 130' INT TERM HUP
 
 usage() {
-  sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -457,12 +468,15 @@ to_mb() {
 #             (3) stop every running container of the application, repeatedly,
 #             until none is left. Steps 1-2 hold gate.lock, which protects file
 #             operations only and is never held across a docker call.
-#   resume  = (1) write a NEW token, only if the freeze_id is the one the
-#             sign-off was checked under (2) start (3) remove MAINTENANCE, only
-#             if the freeze_id is STILL that one.
+#   resume  = (1) write a TRIAL token, only if the freeze_id is the one the
+#             sign-off was checked under (2) check the release as a candidate,
+#             which publishes no port (3) replace the token and remove
+#             MAINTENANCE, only if the freeze_id is STILL that one (4) start the
+#             application. It never runs before (3), whatever is interrupted.
 #
-# Every start after (1) finds no token, or a different one, and refuses by
-# itself. Every start before (1) is a running container that (3) stops.
+# Every start after (1) of a freeze finds no token, or a different one, and
+# refuses by itself. Every start before it belongs to a container that exists
+# by then, and (3) removes every one of those, running or not.
 
 with_gate_lock() {
   (
@@ -507,9 +521,13 @@ gate_open() {
 }
 
 # gate_unfreeze <freeze_id> <token>: lift MAINTENANCE unless another
-# stop --recovery arrived in the meantime.
+# stop --recovery arrived in the meantime. The trial token is replaced, so the
+# candidate it admitted never starts again.
 gate_unfreeze() {
   [[ -n "$1" && "$(freeze_id)" == "$1" && -n "$2" && "$(gate_token)" == "$2" ]] || return 1
+  local tmp
+  tmp="$(mktemp "$GATE_DIR/.open.XXXXXX")" || return 1
+  random_id >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$GATE_DIR/open" || return 1
   rm -f "$MAINTENANCE_FLAG"
 }
 
@@ -533,28 +551,78 @@ assert_not_frozen() {
   die "MAINTENANCE flag present (recovery in progress): ${1:-refusing}"
 }
 
-# Stop every running container of the application (service app and the
-# preflight candidate) and keep looking until two checks in a row, a second
-# apart, find none: a start that passed the gate just before it closed may
-# still be on its way to "running". An unreadable daemon is never "none".
+# app_containers [-a]: ids of the containers that run application code (the
+# service, the preflight candidate, the administrator command); with -a in any
+# state. Fails when the daemon cannot be read: that is never "none".
+app_containers() {
+  local filter out
+  for filter in com.docker.compose.service=app cz.sazejchytre.role=candidate cz.sazejchytre.role=admin; do
+    out="$(d ps -q "$@" --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" --filter "label=$filter")" || return 1
+    [[ -z "$out" ]] || printf '%s\n' "$out"
+  done
+}
+
+# Keep what a removed container logged (best effort, bounded).
+save_container_log() {
+  mkdir -p "$DIR/logs"
+  timeout 10 docker logs --timestamps --tail 5000 "$1" >"$DIR/logs/stopped-$(date -u +%Y%m%dT%H%M%SZ)-${1:0:12}.log" 2>&1 9>&- || true
+  find "$DIR/logs" -maxdepth 1 -name 'stopped-*.log' -printf '%T@ %p\n' 2>/dev/null | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r -d '\n' rm -f || true
+}
+
+# Stop the application. Called with the gate closed, so:
+#
+#   - a container created from now on refuses by itself (start-gate.sh);
+#   - a start that passed the gate before it closed belongs to a container that
+#     already exists, whatever state Docker reports for it at this moment.
+#
+# Therefore EVERY container that exists now is removed, not only those that
+# look like running. Removing waits for a start in progress (the daemon holds
+# the container's lock through it) and then kills, so no start can be caught
+# halfway, however slow the host is.
 stop_app_now() {
-  local round ids cand quiet=0
+  local all running id round left quiet=0
+  all="$(app_containers -a)" || return 1
+  running="$(app_containers)" || return 1
+  # First what does not run yet: nothing may still be on its way up while the
+  # running application is given its 30 seconds to finish requests.
+  for id in $all; do
+    grep -qx -F "$id" <<<"$running" && continue
+    save_container_log "$id"
+    d rm -f "$id" >/dev/null 2>&1 || log "container ${id:0:12} not removed, trying again"
+  done
+  # shellcheck disable=SC2086 -- container ids, one per word
+  [[ -z "$running" ]] || d stop --time 30 $running >/dev/null 2>&1 || log "docker stop failed, removing"
+  for round in $(seq 1 10); do
+    left=""
+    for id in $all; do
+      d inspect --format '{{.Id}}' "$id" >/dev/null 2>&1 || continue
+      ((round > 1)) || save_container_log "$id"
+      d rm -f "$id" >/dev/null 2>&1 || true
+      left+=" $id"
+    done
+    # An unreadable daemon also makes every inspect fail: ask it once more.
+    if [[ -z "$left" ]]; then
+      d ps -q >/dev/null 2>&1 || return 1
+      break
+    fi
+    ((round == 1)) || sleep 1
+  done
+  for id in $all; do
+    d inspect --format '{{.Id}}' "$id" >/dev/null 2>&1 && return 1
+  done
+  # Clients that keep creating containers only create refusing ones; report
+  # success once none of them is seen running either.
   for round in $(seq 1 20); do
-    ids="$(d ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
-      --filter label=com.docker.compose.service=app)" || return 1
-    cand="$(d ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
-      --filter label=cz.sazejchytre.role=candidate)" || return 1
-    if [[ -z "$ids$cand" ]]; then
+    running="$(app_containers)" || return 1
+    if [[ -z "$running" ]]; then
       quiet=$((quiet + 1))
       ((quiet >= 2)) && return 0
       sleep 1
       continue
     fi
     quiet=0
-    # shellcheck disable=SC2086 -- container ids, one per word
-    [[ -z "$ids" ]] || d stop --time 30 $ids >/dev/null 2>&1 || log "stop attempt $round: docker stop failed"
     # shellcheck disable=SC2086
-    [[ -z "$cand" ]] || d rm -f $cand >/dev/null 2>&1 || log "stop attempt $round: candidate not removed"
+    d rm -f $running >/dev/null 2>&1 || log "stop attempt $round: not removed"
   done
   return 1
 }
@@ -576,6 +644,7 @@ remove_ephemeral_containers() {
 # state/current          digest of the accepted runner image
 # state/current-release  key=value record of the accepted release
 # state/history          "<time> <action> <runner digest> <tag> migrated=<yes|no>"
+#                        a migration also records "from=<release running then>"
 # state/pending          the transition in progress (written BEFORE switching)
 
 current_release() { [[ -s "$STATE_DIR/current" ]] && cat "$STATE_DIR/current"; }
@@ -724,14 +793,15 @@ verify_release() {
   [[ "$run_status" == completed && "$run_concl" == success ]] ||
     die "publishing run $rec_run is $run_status/$run_concl, not completed/success"
 
-  # Production: the owner's approval of the `production` environment for
-  # that very run (GitHub records it; the workflow cannot fabricate it).
+  # Production: the owner's manual authorisation of the `production`
+  # environment for that very run (GitHub records it; the workflow cannot
+  # fabricate it). It is not an independent review (deploy/README.md).
   if [[ "$DEPLOY_ENVIRONMENT" == production ]]; then
     [[ "$run_event" == workflow_dispatch ]] || die "production images come only from a manual dispatch"
     local approved
     approved="$(g api "repos/$TRUSTED_REPO/actions/runs/$rec_run/approvals" \
       --jq '[.[] | select(.state == "approved") | .environments[].name] | map(ascii_downcase) | index("production") != null' 2>/dev/null || echo false)"
-    [[ "$approved" == true ]] || die "publishing run $rec_run has no recorded approval for the production environment"
+    [[ "$approved" == true ]] || die "publishing run $rec_run has no recorded owner authorisation for the production environment"
   fi
 
   pull_digest "$app"
@@ -745,7 +815,48 @@ verify_release() {
 
   printf 'tag=%s\nsha=%s\nenvironment=%s\napp=%s\nmigrator=%s\ntools=%s\nci_run=%s\npublish_run=%s\nverified=%s\n' \
     "$tag" "$sha" "$rec_env" "$app" "$migrator" "$tools" "$rec_ci" "$rec_run" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$out"
-  log "release verified: provenance, signed record, CI run $rec_ci, publishing run $rec_run${approved:+, production approval}"
+  log "release verified: provenance, signed record, CI run $rec_ci, publishing run $rec_run${approved:+, owner authorisation}"
+}
+
+# contains_commit <base sha> <sha>: is the base commit part of the other's
+# history? Asked of GitHub, for two commits of the protected branch.
+contains_commit() {
+  local status
+  [[ "$1" == "$2" ]] && return 0
+  gh_begin
+  status="$(g api "repos/$TRUSTED_REPO/compare/$1...$2" --jq .status 2>/dev/null)" || return 1
+  [[ "$status" == ahead || "$status" == identical ]]
+}
+
+# schema_verdict <runner digest>: may this ACCEPTED release run on the current
+# schema? Reads state/history and prints one word:
+#
+#   same      nothing migrated since the release was last accepted here
+#   declared  every migration since then started while exactly this release
+#             was running, so it was declared backward compatible with it
+#   unknown   a migration started from another release (or an older history
+#             line does not say), so nothing vouches for this combination
+#   restored  a recovery was completed since then: what was true of this
+#             release and the database before it says nothing about now
+#
+# Only an accepted deploy, rollback or reconcile of the release counts as
+# having run it on the schema. A stop, a resume, a rejected release or a
+# returned reconcile never resets what came before it.
+schema_verdict() {
+  awk -v t="$1" '
+    $2 ~ /^(deploy|rollback|reconcile)$/ && $3 == t { seen = 1; mig = bad = rec = 0; next }
+    !seen { next }
+    $2 == "resume" && $3 != t { rec = 1 }
+    $5 == "migrated=yes" && $2 == "migrate" { mig = 1; if ($6 != "from=" t) bad = 1; next }
+    # A migrating release whose own migrate line is missing (older history).
+    $5 == "migrated=yes" && $2 == "deploy" { if (!mig) { mig = 1; bad = 1 } }
+    END {
+      if (!seen) print "unknown"
+      else if (rec) print "restored"
+      else if (bad) print "unknown"
+      else if (mig) print "declared"
+      else print "same"
+    }' "$STATE_DIR/history" 2>/dev/null || echo unknown
 }
 
 release_value() { sed -n "s/^$1=//p" "$2" | head -n 1; }
@@ -861,7 +972,7 @@ healthy_now() {
 
 preflight() {
   local image="$1" name="${COMPOSE_PROJECT_NAME}-candidate" need avail
-  if [[ "$PREFLIGHT_CANDIDATE" != 1 ]]; then
+  if [[ "$PREFLIGHT_CANDIDATE" != 1 && -z "$RESUMING" ]]; then
     log "preflight disabled (PREFLIGHT_CANDIDATE=0): old container stops before the new one starts"
     return 0
   fi
@@ -1029,6 +1140,13 @@ cmd_deploy() {
   migrator="$(release_value migrator "$rel")"
   tools="$(release_value tools "$rel")"
   previous="$(current_release || true)"
+  # A deploy only moves forward. Code that lacks a migration the database
+  # already has is a rollback, and only the rollback command may decide it.
+  local last_migration
+  last_migration="$(awk '$2 == "migrate" && $5 == "migrated=yes" {tag = $4} END {sub(/-(staging|production)$/, "", tag); print tag}' "$STATE_DIR/history" 2>/dev/null || true)"
+  if [[ -n "$last_migration" ]] && ! contains_commit "$last_migration" "${tag%%-*}"; then
+    die "release $tag does not contain $last_migration, whose migrations this database may have. To go back to an accepted release use './deploy.sh rollback'; otherwise deploy a commit that contains it."
+  fi
   log "deploy $tag -> $app (previous: ${previous:-none}, migrate: $migrate${backup_ref:+, backup: $backup_ref})"
 
   pull_digest "$tools"
@@ -1040,7 +1158,7 @@ cmd_deploy() {
     # Recorded BEFORE the migration runs: whatever happens next (a failed
     # batch, a rejected candidate, an interruption), the schema may have moved
     # and a later rollback past this point must ask for --schema-compatible.
-    printf '%s migrate %s %s migrated=yes\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$app" "$tag" >>"$STATE_DIR/history"
+    printf '%s migrate %s %s migrated=yes from=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$app" "$tag" "${previous:-none}" >>"$STATE_DIR/history"
     sync "$STATE_DIR/history" 2>/dev/null || true
     run_migrations "$migrator"
   fi
@@ -1137,11 +1255,22 @@ cmd_rollback() {
   tag="$(awk -v t="$target" '$2 ~ /^(deploy|rollback|reconcile|resume)$/ && $3 == t {tag=$4} END {print tag}' "$STATE_DIR/history")"
   require_confirmation "$tag" "$confirm"
 
-  # Any migrating release accepted after the target means the schema moved.
-  if awk -v t="$target" '$3 == t {seen=1; m=0; next} seen && $5 == "migrated=yes" {m=1} END {exit !m}' "$STATE_DIR/history"; then
-    [[ "$compatible" == yes ]] ||
-      die "a release after $tag ran migrations. Roll back only if $tag's code is known to work on the current schema, then pass --schema-compatible; otherwise use the D-025 recovery procedure."
-  fi
+  # A rollback past a migration is allowed only where the migration was
+  # declared backward compatible with exactly this release. Nobody has shown
+  # any other combination to work, and --schema-compatible cannot replace that.
+  case "$(schema_verdict "$target")" in
+    same) ;;
+    declared)
+      [[ "$compatible" == yes ]] ||
+        die "migrations ran since $tag was accepted. They were declared backward compatible with it; pass --schema-compatible to confirm that $tag's code works on the current schema, otherwise use the D-025 recovery procedure."
+      ;;
+    restored)
+      die "ROLLBACK REFUSED: a recovery was completed after $tag was accepted; nothing shows that it works on the restored database. Deploy forward, or use the D-025 recovery procedure."
+      ;;
+    *)
+      die "ROLLBACK REFUSED: a migration after $tag did not start from it, so it was never declared compatible with $tag. Deploy forward, or use the D-025 recovery procedure."
+      ;;
+  esac
 
   local rel
   secret_tmp rel
@@ -1205,7 +1334,7 @@ cmd_status() {
   echo "recorded: $(current_release || echo none)"
   echo "running:  $(running_image || true)"
   [[ -e "$STATE_DIR/pending" ]] && echo "PENDING:  $(pending_value action) to $(pending_value tag) since $(pending_value started)"
-  [[ -e "$MAINTENANCE_FLAG" ]] && echo "MAINTENANCE: $(head -n 1 "$MAINTENANCE_FLAG")"
+  [[ -e "$MAINTENANCE_FLAG" ]] && echo "MAINTENANCE: $(head -n 1 "$MAINTENANCE_FLAG") (freeze_id $(freeze_id))"
   if [[ -n "$(gate_token)" ]]; then
     echo "start gate: open"
     [[ -e "$MAINTENANCE_FLAG" ]] && echo "WARNING: gate open while MAINTENANCE is set (a resume is running or was killed); run './deploy.sh stop --recovery' to close it"
@@ -1278,35 +1407,254 @@ cmd_resume() {
   # exists, resume fails closed.
   [[ -n "$RECOVERY_RECONCILIATION_VERIFIER" && -x "$RECOVERY_RECONCILIATION_VERIFIER" ]] ||
     die "no reconciliation verifier configured (SC-027 not available). The freeze stays. Follow the owner's manual recovery procedure in deploy/README.md."
-  [[ -n "$signoff" && -f "$signoff" ]] || die "resume needs --signoff <owner sign-off file>"
-  grep -Eq '^restore_id=.+$' "$signoff" && grep -Eq '^owner=.+$' "$signoff" && grep -Eq '^reconciliation_report=.+$' "$signoff" ||
-    die "sign-off file must contain restore_id=, owner= and reconciliation_report="
+  [[ "$RECOVERY_RECONCILIATION_VERIFIER" == /* && -f "$RECOVERY_RECONCILIATION_VERIFIER" && ! -L "$RECOVERY_RECONCILIATION_VERIFIER" ]] &&
+    trusted_verifier "$RECOVERY_RECONCILIATION_VERIFIER" ||
+    die "the reconciliation verifier must be a regular file with an absolute path, owned by root or this user and not writable by others"
+  [[ -n "$signoff" && -f "$signoff" && ! -L "$signoff" ]] || die "resume needs --signoff <owner sign-off file>"
+  # One copy, read once: what is checked, verified and recorded is the same.
+  local signed
+  secret_tmp signed
+  cat "$signoff" >"$signed"
+  validate_signoff "$signed"
+  local key
+  for key in restore_id owner environment release freeze_id reconciliation_report_sha256; do
+    [[ -n "$(env_value "$key" "$signed")" ]] || die "the sign-off must contain $key="
+  done
+  local restore_id report
+  restore_id="$(env_value restore_id "$signed")"
+  report="$(env_value reconciliation_report_sha256 "$signed")"
+  [[ "$restore_id" =~ ^[A-Za-z0-9._:-]{1,120}$ ]] || die "restore_id may hold letters, digits and . _ : - only"
+  [[ "$report" =~ ^[0-9a-f]{64}$ ]] || die "reconciliation_report_sha256 must be a SHA-256 in hex"
+  [[ "$(env_value environment "$signed")" == "$DEPLOY_ENVIRONMENT" ]] || die "the sign-off is for another environment"
+  # A sign-off answers for ONE freeze. An older one can never be used again.
+  [[ "$(env_value freeze_id "$signed")" == "$fid" ]] || die "the sign-off is for another recovery stop (freeze_id); the freeze stays"
   local current tag
   current="$(current_release || true)"
   [[ -n "$current" ]] || die "no current release recorded"
   tag="$(awk -v t="$current" '$2 ~ /^(deploy|rollback|reconcile|resume)$/ && $3 == t {tag=$4} END {print tag}' "$STATE_DIR/history")"
   [[ "$confirm" == "$tag" ]] || die "resume requires --confirm $tag"
-  "$RECOVERY_RECONCILIATION_VERIFIER" "$signoff" 9>&- ||
+  [[ "$(env_value release "$signed")" == "$tag" ]] || die "the sign-off is for release $(env_value release "$signed"), the recorded release is $tag"
+  # The verifier (SC-027) answers with exit 0 AND one exact last line that
+  # repeats what it verified. Anything else, a crash or silence included, is a
+  # refusal.
+  local answer expected
+  expected="RECOVERY-VERIFIED environment=$DEPLOY_ENVIRONMENT release=$tag freeze_id=$fid restore_id=$restore_id report_sha256=$report"
+  answer="$("$RECOVERY_RECONCILIATION_VERIFIER" --environment "$DEPLOY_ENVIRONMENT" --release "$tag" --freeze-id "$fid" --signoff "$signed" </dev/null 9>&-)" ||
     die "reconciliation verifier refused the sign-off; the freeze stays"
+  [[ "$(tail -n 1 <<<"$answer")" == "$expected" ]] ||
+    die "the reconciliation verifier did not confirm this recovery; the freeze stays"
   check_app_env
   check_engine
+  check_port
   # Nothing left over may still be running when the gate opens.
   stop_app_now || die "could not confirm that the application is stopped; the freeze stays"
   RESUMING=yes
   with_gate_lock gate_open "$fid" || die "a new recovery stop was requested; the freeze stays"
   START_TOKEN="$(gate_token)"
   [[ -n "$START_TOKEN" ]] || die "a new recovery stop was requested; the freeze stays"
-  APP_IMAGE="$current" compose up -d --no-deps app
-  if healthy_now; then
-    cat "$signoff" >>"$STATE_DIR/recovery-log"
-    with_gate_lock gate_unfreeze "$fid" "$START_TOKEN" ||
-      die "a new recovery stop was requested during the resume: application stopped again, the freeze stays"
-    RESUMING=""
-    printf '%s resume %s %s migrated=no signoff=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$current" "$tag" "$(sha256sum "$signoff" | cut -c1-16)" >>"$STATE_DIR/history"
+  # The release proves itself as a candidate, which publishes no port. Until
+  # the freeze is lifted below nothing serves anyone, even if this script is
+  # killed in between.
+  preflight "$current" || {
+    with_gate_lock test "$(freeze_id)" == "$fid" || die "a new recovery stop was requested during the resume; the freeze stays"
+    die "resumed release is not healthy: the freeze stays, nothing was started"
+  }
+  cat "$signed" >>"$STATE_DIR/recovery-log"
+  with_gate_lock gate_unfreeze "$fid" "$START_TOKEN" ||
+    die "a new recovery stop was requested during the resume: the freeze stays"
+  RESUMING=""
+  printf '%s resume %s %s migrated=no signoff=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$current" "$tag" "$(sha256sum "$signed" | cut -c1-16)" >>"$STATE_DIR/history"
+  sync "$STATE_DIR/history" 2>/dev/null || true
+  START_TOKEN="$(gate_token)"
+  if ! frozen && APP_IMAGE="$current" compose up -d --no-deps app && healthy_now && ! frozen; then
     log "resumed $tag after verified reconciliation and owner sign-off"
     return 0
   fi
-  die "resumed release is not healthy: application stopped again, MAINTENANCE stays set"
+  # Healthy as a candidate, but not in service: back to a freeze of its own,
+  # which needs a new sign-off.
+  with_gate_lock gate_close || log "ERROR: the new freeze could not be recorded"
+  stop_app_now || log "ERROR: could not confirm that the application is stopped; run 'stop --recovery'"
+  die "resumed release is not healthy in service: frozen again (a new freeze_id), the application is stopped"
+}
+
+# validate_signoff <file>: plain key=value lines, each key once.
+validate_signoff() {
+  local line key
+  local -A seen=()
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^([a-z][a-z0-9_]{0,60})=([A-Za-z0-9._:@/+-][A-Za-z0-9._:@/+ -]{0,200})$ ]] ||
+      die "the sign-off may hold plain key=value lines only"
+    key="${BASH_REMATCH[1]}"
+    [[ -z "${seen[$key]:-}" ]] || die "the sign-off names $key twice"
+    seen[$key]=1
+  done <"$1"
+}
+
+# trusted_verifier <file>: root's or this user's, and nobody else can write it.
+trusted_verifier() {
+  local uid mode
+  read -r uid mode < <(stat -c '%u %a' "$1" 2>/dev/null) || return 1
+  [[ "$uid" == 0 || "$uid" == "$(id -u)" || " $TRUSTED_UIDS " == *" $uid "* ]] && (((8#$mode & 8#022) == 0))
+}
+
+# ---------------------------------------------------------------------------
+# administrator access (SC-019)
+#
+# One reviewed way to create, check and recover an administrator: the private
+# command of the application (src/scripts/admin-access.ts), run from the
+# verified release's migrator image.
+#
+#   - The password comes from the command's own hidden prompt, or on standard
+#     input with --password-stdin. It is never an argument, a variable or a
+#     file, and the container keeps no log.
+#   - The container receives DATABASE_URL and PAYLOAD_SECRET and no other
+#     value from app.env. Everything else the configuration insists on is a
+#     placeholder that works nowhere (admin-placeholders.env).
+#   - It can reach the database and nothing else. It sits on an internal
+#     network without a route out; a relay on that network forwards exactly
+#     one host and port, the database's. TLS stays end to end.
+#   - It starts through the start gate and holds the environment lock, so it
+#     never runs during a recovery freeze.
+
+# database_endpoint: "<host> <port>" of DATABASE_URL in app.env, never logged.
+database_endpoint() {
+  local url
+  url="$(env_value DATABASE_URL "$APP_ENV")"
+  [[ "$url" =~ ^postgres(ql)?://[^/@[:space:]]+@([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)(:([0-9]{1,5}))?/[^/[:space:]]+$ ]] || return 1
+  local host="${BASH_REMATCH[2]}" port="${BASH_REMATCH[5]:-5432}"
+  # A name, not an address: the container finds the relay under this name.
+  [[ "$host" =~ [A-Za-z] && "$host" != localhost ]] || return 1
+  # libpq and pg let a URL parameter name another server. Not here.
+  [[ ! "$url" =~ [?\&](host|hostaddr|port)= ]] || return 1
+  printf '%s %s' "$host" "$port"
+}
+
+admin_names() {
+  ADMIN_NET="${COMPOSE_PROJECT_NAME}-admin"
+  ADMIN_RELAY="${COMPOSE_PROJECT_NAME}-admin-relay"
+  ADMIN_CONTAINER="${COMPOSE_PROJECT_NAME}-admin"
+}
+
+admin_network_down() {
+  admin_names
+  d rm -f "$ADMIN_CONTAINER" "$ADMIN_RELAY" >/dev/null 2>&1 || true
+  d network rm "$ADMIN_NET" >/dev/null 2>&1 || true
+}
+
+# The relay: no secret, no configuration, one destination.
+ADMIN_RELAY_JS='const n=require("net"),[h,p]=process.argv.slice(1);n.createServer(c=>{const u=n.connect({host:h,port:+p});c.pipe(u).pipe(c);const x=()=>{c.destroy();u.destroy()};c.on("error",x);u.on("error",x);c.on("close",x);u.on("close",x)}).listen(+p,"0.0.0.0",()=>console.log("relay ready"))'
+
+# admin_network_up <image> <host> <port>: prints the relay's address on the
+# internal network.
+admin_network_up() {
+  local image="$1" host="$2" port="$3" i ip
+  local labels=(--label "com.docker.compose.project=${COMPOSE_PROJECT_NAME}" --label com.docker.compose.oneoff=True --label cz.sazejchytre.role=admin)
+  d network create --internal "${labels[@]}" "$ADMIN_NET" >/dev/null || return 1
+  d run -d --name "$ADMIN_RELAY" "${labels[@]}" --network bridge --entrypoint node \
+    --memory 96m --memory-swap 96m --cpus 0.25 --pids-limit 32 --read-only \
+    --cap-drop ALL --security-opt no-new-privileges:true --log-driver json-file --log-opt max-size=1m --log-opt max-file=1 \
+    "$image" -e "$ADMIN_RELAY_JS" "$host" "$port" >/dev/null || return 1
+  d network connect "$ADMIN_NET" "$ADMIN_RELAY" || return 1
+  for i in $(seq 1 30); do
+    d logs "$ADMIN_RELAY" 2>&1 | grep -q '^relay ready' && break
+    sleep 0.5
+  done
+  ip="$(d inspect --format "{{(index .NetworkSettings.Networks \"$ADMIN_NET\").IPAddress}}" "$ADMIN_RELAY")" || return 1
+  [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  printf '%s' "$ip"
+}
+
+cmd_admin() {
+  local tag="" action="" confirm="" stdin="" email="" id="" args=()
+  while (($#)); do
+    case "$1" in
+      --email)
+        [[ "${2:-}" =~ ^[^[:space:][:cntrl:]]{3,254}$ && "$2" == *@* ]] || die "--email needs an address"
+        email="$2"; args+=(--email "$2"); shift ;;
+      --name)
+        [[ -n "${2:-}" && "${#2}" -le 100 && ! "$2" =~ [[:cntrl:]] && "$2" != -* ]] || die "--name needs a name of at most 100 characters"
+        args+=(--name "$2"); shift ;;
+      --id)
+        [[ "${2:-}" =~ ^[0-9]{1,9}$ ]] || die "--id needs a number"
+        id="$2"; args+=(--id "$2"); shift ;;
+      --password-stdin) stdin=yes ;;
+      --confirm) confirm="${2:-}"; shift ;;
+      --password* | --pass*) die "a password is never an argument: use the hidden prompt or --password-stdin" ;;
+      -*) die "unknown option ${1%%=*}" ;;
+      *)
+        if [[ -z "$tag" ]]; then tag="$1"
+        elif [[ -z "$action" ]]; then action="$1"
+        else die "unexpected argument (a password is never an argument)"
+        fi ;;
+    esac
+    shift
+  done
+  [[ -n "$tag" ]] || die "admin needs a release tag"
+  validate_tag "$tag"
+  case "$action" in
+    status) [[ ${#args[@]} == 0 && -z "$stdin" ]] || die "admin status takes no options" ;;
+    init | verify) [[ -n "$email" && -z "$id" ]] || die "admin $action needs --email" ;;
+    recover) [[ -n "$email" || -n "$id" ]] || die "admin recover needs --email or --id" ;;
+    *) die "admin needs one of: status, init, verify, recover" ;;
+  esac
+  [[ "$action" == status ]] || require_confirmation "$tag" "$confirm"
+  local io=(-i)
+  if [[ "$action" != status && -z "$stdin" ]]; then
+    [[ -t 0 && -t 1 ]] || die "no terminal for the hidden password prompt: run it in a terminal or use --password-stdin"
+    io=(-it)
+  fi
+
+  lock_exclusive 5
+  assert_not_frozen "administrator access during a recovery is part of the recovery procedure (SC-027)"
+  check_app_env
+  gate_begin
+  check_engine
+  [[ -f "$ADMIN_PLACEHOLDERS" ]] || die "missing $ADMIN_PLACEHOLDERS"
+  validate_env_file "$ADMIN_PLACEHOLDERS"
+  grep -Eq '^(DATABASE_URL|PAYLOAD_SECRET)=' "$ADMIN_PLACEHOLDERS" && die "$ADMIN_PLACEHOLDERS must not set DATABASE_URL or PAYLOAD_SECRET"
+  local endpoint host port rel migrator envfile ip rc=0
+  endpoint="$(database_endpoint)" || die "DATABASE_URL in app.env must name one database host (no address, no list, no host parameter)"
+  read -r host port <<<"$endpoint"
+  [[ -n "$(env_value PAYLOAD_SECRET "$APP_ENV")" ]] || die "app.env has no PAYLOAD_SECRET"
+  secret_tmp rel
+  verify_release "$tag" "$rel"
+  migrator="$(release_value migrator "$rel")"
+  pull_digest "$migrator"
+  secret_tmp envfile
+  {
+    cat "$ADMIN_PLACEHOLDERS"
+    printf '\nNODE_ENV=production\nDATABASE_URL=%s\nPAYLOAD_SECRET=%s\n' "$(env_value DATABASE_URL "$APP_ENV")" "$(env_value PAYLOAD_SECRET "$APP_ENV")"
+  } >"$envfile"
+
+  admin_network_down
+  ADMIN_RUNNING=yes
+  ip="$(admin_network_up "$migrator" "$host" "$port")" || die "the private network to the database could not be set up; nothing was run"
+  assert_not_frozen "recovery started before the administrator command"
+  # Only the action is logged: the address is the administrator's.
+  log "administrator command: $action (release $tag)"
+  d run --rm "${io[@]}" --name "$ADMIN_CONTAINER" \
+    --label "com.docker.compose.project=${COMPOSE_PROJECT_NAME}" --label com.docker.compose.oneoff=True --label cz.sazejchytre.role=admin \
+    --network "$ADMIN_NET" --dns 127.0.0.1 --add-host "$host:$ip" \
+    --env-file "$envfile" -e SC_START_TOKEN="$START_TOKEN" \
+    --mount "type=bind,source=$GATE_DIR,target=/run/sc-gate,readonly" \
+    --mount "type=bind,source=$DIR/start-gate.sh,target=/run/sc-start-gate.sh,readonly" \
+    --entrypoint /bin/sh \
+    --memory 768m --memory-swap 768m --cpus 1.0 --pids-limit 128 --init \
+    --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+    --cap-drop ALL --security-opt no-new-privileges:true --log-driver none \
+    "$migrator" /run/sc-start-gate.sh \
+    node --no-deprecation --import tsx src/scripts/admin-access.ts "$action" "${args[@]}" ${stdin:+--password-stdin} || rc=$?
+  ADMIN_RUNNING=""
+  admin_network_down
+  rm -f "$envfile"
+  case "$rc" in
+    0) log "administrator command finished: $action" ;;
+    2) die "administrator command refused; nothing was changed" ;;
+    3) die "refused: the account is temporarily locked; nothing was changed" ;;
+    4) die "the outcome could not be confirmed: run './deploy.sh admin $tag status' before anything else" ;;
+    75) die "recovery started: the administrator command did not run" ;;
+    *) die "administrator command failed (exit $rc)" ;;
+  esac
 }
 
 main() {
@@ -1324,6 +1672,7 @@ main() {
     status) cmd_status ;;
     stop) cmd_stop "$@" ;;
     resume) cmd_resume "$@" ;;
+    admin) cmd_admin "$@" ;;
     -h | --help | help) usage ;;
     *) die "unknown command $command" ;;
   esac

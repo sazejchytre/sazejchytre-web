@@ -56,6 +56,12 @@ mut "gate always open" start-gate.sh 's/^if \[ -z.*?^fi$//ms' l4_lock_timeout l4
 mut "gate always open" start-gate.sh 's/^if \[ -z.*?^fi$//ms' l4_sigkill_orphan l4_sigkill_orphan/2
 mut "same token for ever" deploy.sh 's/^random_id\(\) \{.*\}$/random_id() { echo constant; }/m' l4_orphan_after_resume l4_orphan_after_resume/2
 mut "resume ignores a newer stop" deploy.sh 's/(gate_unfreeze\(\) \{\n).*?\n/$1/' l4_stop_before_unfreeze l4_stop_before_unfreeze/1
+mut "only running containers are stopped" deploy.sh 's/  all="\$\(app_containers -a\)" \|\| return 1/  all="\$(app_containers)" || return 1/' l4_start_in_flight l4_start_in_flight/2
+mut "an unremoved container is ignored" deploy.sh 's/    d inspect --format .\{\{\.Id\}\}. "\$id" >\/dev\/null 2>&1 && return 1\n//; s/    running="\$\(app_containers\)" \|\| return 1\n    if \[\[ -z "\$running" \]\]/    running=""\n    if [[ -z "\$running" ]]/' l4_not_removed l4_not_removed/1
+mut "application started before the freeze is lifted" deploy.sh 's/  preflight "\$current" \|\| \{/  APP_IMAGE="\$current" compose up -d --no-deps app; preflight "\$current" || {/' l4_resume_killed l4_resume_killed/0
+mut "sign-off not bound to the freeze" deploy.sh 's/  \[\[ "\$\(env_value freeze_id "\$signed"\)" == "\$fid" \]\] \|\| die.*?\n//' l4_resume_in_service l4_resume_in_service/3
+mut "verifier answer ignored" deploy.sh 's/  \[\[ "\$\(tail -n 1 <<<"\$answer"\)" == "\$expected" \]\] \|\|\n.*?\n//' l4_signoff "l4_signoff/verifier silent"
+mut "verifier ownership ignored" deploy.sh 's/(trusted_verifier\(\) \{\n)/$1  return 0\n/' l4_signoff "l4_signoff/verifier writable by others"
 mut "stop does not stop" deploy.sh 's/(stop_app_now\(\) \{\n)/$1  return 0\n/' l4_lock_timeout l4_lock_timeout/2
 mut "stop waits before stopping" deploy.sh 's/  stop_app_now \|\| stopped=failed\n\n  # 3/\n  # 3/' l4_lock_timeout l4_lock_timeout/2
 mut "failed resume leaves the gate open" deploy.sh 's/with_gate_lock gate_reclose \|\| true/true/' l4_resume_unhealthy l4_resume_unhealthy/3
@@ -86,7 +92,23 @@ old 0db22fd cred_backup cred_backup/1
 echo "== earlier self-review: the implementation before it"
 old f32c62d m1 m1/1
 old f32c62d m1 m1/3
-old f32c62d m2 m2/1
+echo "== rollback and the schema"
+old 7cd6871 rb_two_steps rb_two_steps/1
+old 7cd6871 rb_no_reset rb_no_reset/1
+old 7cd6871 rb_no_reset rb_no_reset/2
+old 7cd6871 rb_restored rb_restored/1
+old 7cd6871 rb_deploy_back rb_deploy_back/1
+old 7cd6871 l4_start_in_flight l4_start_in_flight/2
+mut "migration source not recorded" deploy.sh 's/ from=%s\\n/\\n/' rb_declared rb_declared/3
+mut "migration source ignored" deploy.sh 's/if \(\$6 != "from=" t\) bad = 1; //' rb_two_steps rb_two_steps/1
+mut "recovery ignored" deploy.sh 's/    \$2 == "resume" && \$3 != t \{ rec = 1 \}\n//' rb_restored rb_restored/1
+mut "deploy may go back" deploy.sh 's/ && ! contains_commit "\$last_migration" "\$\{tag%%-\*\}"; then/ \&\& false; then/' rb_deploy_back rb_deploy_back/1
+echo "== administrator command"
+mut "application secrets passed" deploy.sh 's/    cat "\$ADMIN_PLACEHOLDERS"\n/    cat "\$APP_ENV"\n/' admin_isolation admin_isolation/2
+mut "network with a route out" deploy.sh 's/network create --internal /network create /' admin_isolation admin_isolation/4
+mut "another host through the URL" deploy.sh 's/  \[\[ ! "\$url" =~ \[\?\\\\&\].*?\n//' admin_refusals "admin_refusals/db.invalid/app?host=evil.invalid"
+mut "runs during a freeze" deploy.sh 's/  assert_not_frozen "administrator access during.*?\n//; s/(gate_begin\(\) \{\n)/$1  START_TOKEN=x; return 0\n/' admin_refusals admin_refusals/frozen
+echo "== earlier self-review, continued"
 old f32c62d l1 l1/1
 old f32c62d l1 l1/2
 old f32c62d l2 l2/KEEP_RELEASES

@@ -124,6 +124,12 @@ ENV NODE_ENV=production \
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json tsconfig.json ./
 COPY --chown=node:node src ./src
+# The administrator command (deploy.sh admin) is TypeScript with the
+# application's import aliases, so it runs through tsx. tsx is a production
+# dependency of Payload; this names that exact, locked copy. The build fails
+# if Payload stops bringing one.
+RUN ln -s "$(node -p "require('path').dirname(require.resolve('tsx/package.json', { paths: [require('fs').realpathSync('node_modules/payload')] }))")" node_modules/tsx \
+ && node --import tsx -e 0
 USER node
 # `payload migrate` (schema, triggers) then the better-auth migration, in the
 # order docs/DEPLOYMENT.md prescribes. Override the command for `migrate:status`.

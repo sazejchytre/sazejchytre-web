@@ -9,6 +9,7 @@
 #     all match (that is what the real verification enforces).
 #   api repos/<o>/<r>/actions/runs/<id>            -> $FAKE/runs/<id> (tsv)
 #   api repos/<o>/<r>/actions/runs/<id>/approvals  -> $FAKE/approvals/<id>
+#   api repos/<o>/<r>/compare/<base>...<sha>       -> $FAKE/compare/<base>...<sha>
 set -u
 F="${FAKE:?}"
 echo "gh $*" >>"$F/calls.log"
@@ -42,6 +43,11 @@ case "${1:-} ${2:-}" in
     ;;
   "api "*)
     path="$2"
+    if [[ "$path" == */compare/* ]]; then
+      # $FAKE/compare/<base>...<sha>: what GitHub says; default: moves forward
+      cat "$F/compare/${path##*/compare/}" 2>/dev/null || echo ahead
+      exit 0
+    fi
     id="$(sed -n 's#.*/actions/runs/\([0-9]*\).*#\1#p' <<<"$path")"
     if [[ "$path" == */approvals ]]; then
       cat "$F/approvals/$id" 2>/dev/null || echo false
