@@ -4,7 +4,7 @@
 
 | Command                 | Files                 | Needs                                                                              | In CI today                           |
 | ----------------------- | --------------------- | ---------------------------------------------------------------------------------- | ------------------------------------- |
-| `pnpm test`             | `src/**/*.test.ts`    | nothing (Node native type stripping)                                               | yes                                   |
+| `pnpm test`             | `src/**/*.test.ts`    | Node type stripping and a Chromium-based browser (see below)                       | yes                                   |
 | `pnpm test:db`          | `src/**/*.db-test.ts` | marked local PostgreSQL database with migrations and billing seed                  | **no** (SC-011)                       |
 | `pnpm test:stripe`      | `*.stripe-test.ts`    | Stripe **test** keys                                                               | no, manual                            |
 | `pnpm test:fakturoid`   | `*.fakturoid-test.ts` | `FAKTUROID_LIVE_TEST=1` plus whatever Fakturoid credentials are in the environment | no, manual. **See the warning below** |
@@ -16,6 +16,39 @@ create real, permanently numbered accounting documents. Nothing in the code
 verifies that the target is a sandbox. The separation is procedural: run it
 only with credentials of an account created for testing, and keep
 `ACCOUNTING_PROVIDER=FAKE` (the default) or an HTTP stub for ordinary QA.
+
+## Browser needed by `pnpm test`
+
+The layout tests of the preview route render it in a headless browser and
+measure the rendered text: `reflow.test.ts` (reflow from 320px) and
+`text-spacing.test.ts` (WCAG 1.4.12). `src/lib/design/browser-harness.ts`
+drives the browser. It must be **Google Chrome, Chromium or Microsoft Edge**
+(other engines are not supported). No package is added and nothing is
+downloaded.
+
+Discovery:
+
+1. `CHROME_BIN`, then `CHROME_PATH`: the full path to the executable. A set
+   variable is used as it is; if the file does not exist the tests fail rather
+   than fall back to another browser.
+2. Otherwise, on Windows, under `%PROGRAMFILES%`, then
+   `%PROGRAMFILES(X86)%`, then `%LOCALAPPDATA%`:
+   `Google\Chrome\Application\chrome.exe`, then
+   `Microsoft\Edge\Application\msedge.exe`.
+3. On Linux: `/usr/bin/google-chrome`, `/usr/bin/google-chrome-stable`,
+   `/usr/bin/chromium`, `/usr/bin/chromium-browser`.
+4. On macOS: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`.
+
+Without a browser the tests **fail**; they never skip. The GitHub
+`ubuntu-latest` runner already has Chrome. For example:
+
+```bash
+CHROME_BIN="/usr/bin/chromium" pnpm test
+```
+
+On Linux the browser is started with `--no-sandbox`, because CI containers
+restrict the namespaces its sandbox needs; the only document it loads is the
+one the test builds in memory.
 
 ## Running DB tests locally
 

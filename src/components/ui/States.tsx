@@ -59,7 +59,7 @@ export const EmptyState = ({
   >
     {illustration}
     {title ? <h3 className="text-heading text-ink">{title}</h3> : null}
-    <p className="max-w-prose text-body text-ink-muted">{children}</p>
+    <p className="max-w-prose text-body text-muted">{children}</p>
     {action}
   </Card>
 )
@@ -69,7 +69,11 @@ export const EmptyState = ({
 /* -------------------------------------------------------------------------- */
 
 /**
- * One grey block.
+ * One grey block, in the hairline colour.
+ *
+ * The hairline colour, which stays visible on every surface in both themes.
+ * Radius 10 (the input radius) or 16 (the card radius); the `pill` value
+ * survives so callers keep compiling, and maps to 10.
  *
  * No pulse animation by default: `prefers-reduced-motion` is honoured
  * globally, but a page of pulsing rectangles is visual noise even for
@@ -86,10 +90,8 @@ export const Skeleton = ({
   <div
     aria-hidden="true"
     className={cn(
-      'bg-surface-accent',
-      rounded === 'card' && 'rounded-card',
-      rounded === 'pill' && 'rounded-pill',
-      rounded === 'input' && 'rounded-input',
+      'bg-border',
+      rounded === 'card' ? 'rounded-card' : 'rounded-input',
       className,
     )}
   />
@@ -127,7 +129,12 @@ export const ErrorState = ({
 }: ErrorStateProps) => (
   <Card
     tone="raised"
-    className={cn('flex flex-col items-start gap-4', className)}
+    // A loss-red leading rule marks the panel as a failure without colouring
+    // any text: the heading and the sentence carry the meaning.
+    className={cn(
+      'flex flex-col items-start gap-4 border-s-2 border-s-loss',
+      className,
+    )}
   >
     {/*
       `role="alert"` rather than a plain heading: this appears after a failed
@@ -135,7 +142,7 @@ export const ErrorState = ({
     */}
     <div role="alert" className="flex flex-col gap-2">
       <h2 className="text-heading text-ink">{title}</h2>
-      <p className="max-w-prose text-body text-ink-muted">{children}</p>
+      <p className="max-w-prose text-body text-muted">{children}</p>
     </div>
     {action}
   </Card>
