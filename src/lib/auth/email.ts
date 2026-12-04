@@ -249,10 +249,24 @@ export const sendEmail = async (args: SendArgs): Promise<void> => {
  * a reset or a verification request for an unknown address with success, so a
  * thrown error would answer "does this address have an account?". Any other
  * failure still propagates.
+ *
+ * The message is built only after the switch said yes. Building it needs more
+ * than the address (in production, the operator's details), and nothing it
+ * needs may change the answer while e-mail is off.
  */
-export const sendAccountEmail = async (args: SendArgs): Promise<void> => {
+export const sendAccountEmail = async ({
+  render,
+  ...args
+}: Omit<SendArgs, 'email'> & {
+  render: () => RenderedEmail
+}): Promise<void> => {
+  if (!isEmailSendingAvailable()) {
+    authLog.warn('email.disabled', { kind: args.kind })
+    return
+  }
+
   try {
-    await sendEmail(args)
+    await sendEmail({ ...args, email: render() })
   } catch (error) {
     if (!(error instanceof EmailSendingDisabledError)) throw error
   }

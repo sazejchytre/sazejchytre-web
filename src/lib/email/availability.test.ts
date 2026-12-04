@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
+import { sendAccountEmail } from '../auth/email.ts'
 import { sweepWhere } from '../invoicing/sweep.ts'
 import { subscribeToEcomail } from '../forms/ecomail.ts'
 import { isExternalEmailEnabled } from './availability.ts'
@@ -99,5 +100,22 @@ describe('the delivery sweep', () => {
         { pdfStorageKey: { equals: '' } },
       ],
     })
+  })
+})
+
+describe('an account e-mail', () => {
+  it('is not even built while e-mail is off', async () => {
+    let built = 0
+
+    await sendAccountEmail({
+      to: 'someone@example.test',
+      kind: 'verify_email',
+      render: () => {
+        built += 1
+        throw new Error('building it needs the operator details')
+      },
+    })
+
+    assert.equal(built, 0)
   })
 })
