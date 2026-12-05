@@ -59,12 +59,36 @@ const PREVIEW_SCRIPT = `
     )
   `
 
-/** Runs a script that writes static HTML, and returns that HTML. */
-export const renderMarkup = (script: string): string => {
+/** What a child process needs from this machine to start at all. */
+const SYSTEM_VARIABLES =
+  /^(?:path|systemroot|temp|tmp|tmpdir|home|userprofile)$/i
+
+/**
+ * Runs a script that writes static HTML, and returns that HTML.
+ *
+ * A component that reads the server environment needs one. Pass it as `env`:
+ * the script then sees exactly those variables and nothing else from the shell
+ * the tests run in, so the result is the same on every machine.
+ */
+export const renderMarkup = (
+  script: string,
+  env?: Readonly<Record<string, string>>,
+): string => {
+  const system = Object.entries(process.env).filter(([name]) =>
+    SYSTEM_VARIABLES.test(name),
+  )
+
   return execFileSync(
     process.execPath,
     ['--import', 'tsx', '--input-type=module', '--eval', script],
-    { cwd: ROOT, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+    {
+      cwd: ROOT,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      ...(env && {
+        env: { ...Object.fromEntries(system), ...env } as NodeJS.ProcessEnv,
+      }),
+    },
   )
 }
 
