@@ -4,6 +4,7 @@ import { getTranslations } from 'next-intl/server'
 import { getPayload } from 'payload'
 
 import { LockedPanel } from '@/components/tips/LockedPanel'
+import { shownResult } from '@/components/tips/tip-result'
 import { TipSelections } from '@/components/tips/TipSelections'
 import { Button } from '@/components/ui/Button'
 import { Badge, Card, Figure, Section } from '@/components/ui/Card'
@@ -15,11 +16,7 @@ import {
   formatStakeUnits,
 } from '@/lib/format/czech'
 import { pageMetadata } from '@/lib/seo/metadata'
-import {
-  combinedOddsThousandths,
-  profitHundredths,
-  tipResult,
-} from '@/lib/tips/settlement'
+import { combinedOddsThousandths } from '@/lib/tips/settlement'
 import { loadTipBySlug } from '@/lib/tips/loader'
 import { tipDisclosure } from '@/lib/tips/visibility'
 import config from '@/payload.config'
@@ -105,8 +102,7 @@ export default async function TipPage({ params }: PageProps) {
   // No entitlements: this is the unauthenticated page. See the header.
   const disclosure = tipDisclosure(tip, [], now)
 
-  const result = tipResult(tip.selections)
-  const profit = profitHundredths(tip.selections, tip.stakeUnits)
+  const { result, profit } = shownResult(tip)
   const combinedOdds = combinedOddsThousandths(tip.selections)
 
   return (
@@ -114,7 +110,8 @@ export default async function TipPage({ params }: PageProps) {
       <header className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <Badge tone="neutral">{tip.sportName || tip.sportCode}</Badge>
-          {disclosure.visibility === 'DELAYED' ? (
+          {/* "Čeká" only while there is no result to show. */}
+          {disclosure.visibility === 'DELAYED' && !disclosure.showResult ? (
             <Badge tone="accent">{common('result.pending')}</Badge>
           ) : null}
         </div>
@@ -154,8 +151,18 @@ export default async function TipPage({ params }: PageProps) {
             <dl className="grid grid-cols-2 gap-6 lg:grid-cols-4">
               <Figure
                 label={history('table.columns.profit')}
-                value={`${formatProfitUnits(profit)} ${common('metrics.unitsShort')}`}
-                tone={profit > 0 ? 'win' : profit < 0 ? 'loss' : 'default'}
+                value={
+                  profit === null
+                    ? '—'
+                    : `${formatProfitUnits(profit)} ${common('metrics.unitsShort')}`
+                }
+                tone={
+                  profit === null || profit === 0
+                    ? 'default'
+                    : profit > 0
+                      ? 'win'
+                      : 'loss'
+                }
               />
               {disclosure.showOdds ? (
                 <Figure
@@ -202,7 +209,9 @@ export default async function TipPage({ params }: PageProps) {
                   oddsHeading: t('oddsColumn'),
                   minimumOddsHeading: t('minOddsColumn'),
                   resultHeading: t('resultHeading'),
-                  showResult: disclosure.showResult,
+                  // A returned tip is returned as a whole. Its selections may
+                  // still say "pending", which would contradict it.
+                  showResult: disclosure.showResult && tip.status !== 'VOIDED',
                 }}
               />
             </div>
