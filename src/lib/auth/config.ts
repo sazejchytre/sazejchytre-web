@@ -42,7 +42,7 @@ import {
   passwordResetTemplate,
   verifyEmailTemplate,
 } from './email-templates.ts'
-import { sendEmail, sendSecurityNotice } from './email.ts'
+import { sendAccountEmail, sendSecurityNotice } from './email.ts'
 import { authLog } from './logging.ts'
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from './password-policy.ts'
 import {
@@ -179,10 +179,10 @@ export const auth = betterAuth({
 
     sendResetPassword: async ({ user, url }) => {
       // Propagates on failure: the caller turns that into a retryable action.
-      await sendEmail({
+      await sendAccountEmail({
         to: user.email,
         kind: 'password_reset',
-        email: passwordResetTemplate({ url, isProduction }),
+        render: () => passwordResetTemplate({ url, isProduction }),
       })
     },
 
@@ -209,10 +209,10 @@ export const auth = betterAuth({
 
   emailVerification: {
     sendVerificationEmail: async ({ user, url }) => {
-      await sendEmail({
+      await sendAccountEmail({
         to: user.email,
         kind: 'verify_email',
-        email: verifyEmailTemplate({ url, isProduction }),
+        render: () => verifyEmailTemplate({ url, isProduction }),
       })
     },
     /** They verify, then sign in deliberately. One less link that logs you in. */
@@ -269,14 +269,15 @@ export const auth = betterAuth({
         newEmail: string
         url: string
       }) => {
-        await sendEmail({
+        await sendAccountEmail({
           to: user.email,
           kind: 'email_change_request',
-          email: emailChangedTemplate({
-            newEmail,
-            changedAt: new Date(),
-            isProduction,
-          }),
+          render: () =>
+            emailChangedTemplate({
+              newEmail,
+              changedAt: new Date(),
+              isProduction,
+            }),
         })
         authLog.info('email_change.requested', { email: user.email, url })
       },
