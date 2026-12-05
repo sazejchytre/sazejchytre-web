@@ -7,8 +7,9 @@ import { Card } from '@/components/ui/Card'
 import { EmptyState } from '@/components/ui/States'
 import type { LegalPageSlug } from '@/collections/content/LegalPages'
 import { DEFAULT_LOCALE } from '@/i18n/config'
-import { loadLegalPage, loadSiteSettings } from '@/lib/content/loaders'
+import { loadLegalPage } from '@/lib/content/loaders'
 import { formatDateLong } from '@/lib/format/czech'
+import { operatorForDisplay } from '@/lib/legal/operator-display'
 import { pageMetadata } from '@/lib/seo/metadata'
 
 /**
@@ -77,8 +78,6 @@ export const LegalPageView = async ({ slug }: { slug: LegalPageSlug }) => {
   const document = await loadLegalPage(DEFAULT_LOCALE, slug)
 
   if (!document) {
-    const settings = await loadSiteSettings(DEFAULT_LOCALE)
-
     return (
       <div className="page-shell page-gutter py-16">
         <EmptyState
@@ -89,7 +88,7 @@ export const LegalPageView = async ({ slug }: { slug: LegalPageSlug }) => {
             </Button>
           }
         >
-          {t('missing.body')} {settings.contactEmail}
+          {t('missing.body')} {operatorForDisplay().operator.email}
         </EmptyState>
       </div>
     )

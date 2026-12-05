@@ -3,8 +3,7 @@ import { getTranslations } from 'next-intl/server'
 
 import { ContactForm } from '@/components/forms/ContactForm'
 import { Card, Section } from '@/components/ui/Card'
-import { DEFAULT_LOCALE } from '@/i18n/config'
-import { loadSiteSettings } from '@/lib/content/loaders'
+import { isPublicFormEnabled } from '@/lib/forms/availability'
 import { turnstileSiteKey } from '@/lib/forms/site-key'
 import { operatorForDisplay } from '@/lib/legal/operator-display'
 import { pageMetadata } from '@/lib/seo/metadata'
@@ -13,7 +12,11 @@ import { pageMetadata } from '@/lib/seo/metadata'
  * Contact.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * THE EMAIL ADDRESS IS ON THE PAGE, IN PLAIN TEXT, NEXT TO THE FORM
+ * THE EMAIL ADDRESS IS ON THE PAGE, IN PLAIN TEXT, FORM OR NO FORM
+ *
+ * While the form is switched off (`availability.ts`) the address takes its
+ * place. It is the operator's address from `operator.ts`, not an editable
+ * setting.
  *
  * Not as a fallback mentioned in an error message — visible from the start.
  * The form depends on a third-party script (Turnstile) and on our own server
@@ -49,8 +52,19 @@ export default async function ContactPage() {
   const t = await getTranslations('contact')
   const common = await getTranslations('common')
 
-  const settings = await loadSiteSettings(DEFAULT_LOCALE)
   const operator = operatorForDisplay()
+  const formOpen = isPublicFormEnabled('contact')
+
+  const emailLink = (
+    <a
+      href={`mailto:${operator.operator.email}`}
+      // A standalone link in a card, not a link inside a sentence,
+      // so the 44px floor applies to it. Measured at 24px.
+      className="inline-flex min-h-11 items-center text-body font-semibold text-brand-text underline underline-offset-4"
+    >
+      {operator.operator.email}
+    </a>
+  )
 
   return (
     <div className="page-shell page-gutter grid gap-10 py-10 lg:grid-cols-[2fr_1fr] lg:items-start">
@@ -60,25 +74,26 @@ export default async function ContactPage() {
           <p className="max-w-prose text-body text-ink-muted">{t('lead')}</p>
         </header>
 
-        <Card>
-          <ContactForm siteKey={turnstileSiteKey()} />
-        </Card>
+        {formOpen ? (
+          <Card>
+            <ContactForm siteKey={turnstileSiteKey()} />
+          </Card>
+        ) : (
+          <Section title={t('form.email')} as="h2">
+            <Card>{emailLink}</Card>
+          </Section>
+        )}
       </div>
 
       <aside className="flex flex-col gap-6">
-        <Section title={t('directEmailHeading')} as="h2">
-          <Card className="flex flex-col gap-2">
-            <a
-              href={`mailto:${settings.contactEmail}`}
-              // A standalone link in a card, not a link inside a sentence,
-              // so the 44px floor applies to it. Measured at 24px.
-              className="inline-flex min-h-11 items-center text-body font-semibold text-brand-text underline underline-offset-4"
-            >
-              {settings.contactEmail}
-            </a>
-            <p className="text-body-sm text-ink-muted">{t('lead')}</p>
-          </Card>
-        </Section>
+        {formOpen ? (
+          <Section title={t('directEmailHeading')} as="h2">
+            <Card className="flex flex-col gap-2">
+              {emailLink}
+              <p className="text-body-sm text-ink-muted">{t('lead')}</p>
+            </Card>
+          </Section>
+        ) : null}
 
         <Section title={common('footer.operatorHeading')} as="h2">
           <Card>
