@@ -1,18 +1,19 @@
 import type { Metadata } from 'next'
-import { NextIntlClientProvider } from 'next-intl'
-import { getLocale, getMessages, getTranslations } from 'next-intl/server'
+import { getLocale, getTranslations } from 'next-intl/server'
 import type { ReactNode } from 'react'
 
-import { Footer } from '@/components/layout/Footer'
-import { Header } from '@/components/layout/Header'
-import { pickClientMessages } from '@/i18n/client-messages'
-import type { Messages } from '@/i18n/messages/cs'
+import { NavigationProgress } from '@/components/layout/NavigationProgress'
+import { PublicFooter } from '@/components/layout/PublicFooter'
+import { PublicHeader } from '@/components/layout/PublicHeader'
 import { loadSiteSettings } from '@/lib/content/loaders'
 import { fontVariables } from '@/lib/design/fonts'
+import { DEFAULT_THEME, THEME_SCRIPT } from '@/lib/design/theme'
 import { HTML_LANG, resolveLocale } from '@/i18n/config'
 import { SITE_NAME, indexingAllowed, metadataBaseUrl } from '@/lib/seo/metadata'
 
 import './globals.css'
+// The approved V3 classes (D-005), used by the header, footer and homepage.
+import '../(preview)/nahled/homepage/homepage.css'
 
 /**
  * The public shell.
@@ -92,8 +93,6 @@ export async function generateMetadata(): Promise<Metadata> {
     robots: indexingAllowed()
       ? { index: true, follow: true }
       : { index: false, follow: false, noarchive: true },
-    // Follows the system; `globals.css` re-themes by swapping token values
-    // rather than through Tailwind's `dark:` variant.
     other: {},
   }
 }
@@ -113,37 +112,22 @@ export default async function FrontendLayout({
    */
   const locale = resolveLocale(await getLocale())
 
-  /**
-   * Only the namespaces a CLIENT component reads.
-   *
-   * `NextIntlClientProvider` serialises whatever it is given into the HTML of
-   * every page. Given the whole catalogue it shipped all of it everywhere —
-   * a Lighthouse run found a contact-form error string in the markup of
-   * `/historie`, which has no form on it. Server components resolve their
-   * text through `getTranslations` and need none of this.
-   *
-   * `client-messages.test.ts` scans every `'use client'` file and fails if one
-   * asks for a namespace this does not include, because in production a
-   * missing namespace renders the key instead of the text, silently.
-   */
-  const messages = pickClientMessages(
-    // One narrow cast, at the boundary. `getMessages()` is typed
-    // `Record<string, any>` because next-intl cannot know our catalogue;
-    // `pickClientMessages` wants the real shape so that a renamed namespace
-    // is a type error rather than an empty object in the browser.
-    //
-    // The alternative is next-intl's global `IntlMessages` augmentation,
-    // which would type this properly AND start checking every `t()` key.
-    // That is worth doing, and it is not a one-line change: keys built from
-    // template literals (`features.${key}`) and `t.raw()` calls would all
-    // need revisiting. Its own piece of work.
-    (await getMessages()) as Messages,
-  )
   const settings = await loadSiteSettings(locale)
   const t = await getTranslations('common')
 
   return (
-    <html lang={HTML_LANG[locale]} className={fontVariables}>
+    // The server renders the dark default and the head script replaces it with
+    // a stored choice before first paint (D-005, `theme.ts`). The suppressed
+    // warning covers that one attribute.
+    <html
+      lang={HTML_LANG[locale]}
+      data-theme={DEFAULT_THEME}
+      className={fontVariables}
+      suppressHydrationWarning
+    >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body className="flex min-h-screen flex-col bg-surface-page text-ink">
         {/*
           The skip link. First focusable element on the page, invisible until
@@ -161,21 +145,29 @@ export default async function FrontendLayout({
           {t('skipToContent')}
         </a>
 
-        <NextIntlClientProvider locale={locale} messages={messages}>
-          <Header />
+        <NavigationProgress label={t('loading')} />
 
-          {/*
+        <PublicHeader ageLong={t('ageMarkerLong')} />
+
+        {/*
             `id` matches the skip link. `tabIndex={-1}` so that following the
             link actually moves focus here — without it some browsers scroll
             the page but leave focus where it was, and the next Tab goes back
             into the navigation.
           */}
-          <main id="obsah" tabIndex={-1} className="flex-1">
-            {children}
-          </main>
+        <main id="obsah" tabIndex={-1} className="flex-1">
+          {children}
+        </main>
 
-          <Footer settings={settings} />
-        </NextIntlClientProvider>
+        <PublicFooter
+          settings={settings}
+          labels={{
+            operator: t('footer.operatorHeading'),
+            ico: t('footer.ico'),
+            vatNote: t('footer.vatNote'),
+            warning: t('footer.operatorPlaceholderWarning'),
+          }}
+        />
       </body>
     </html>
   )
