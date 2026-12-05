@@ -43,6 +43,7 @@
  */
 import { getPayload } from 'payload'
 
+import { OPERATOR } from '@/lib/legal/operator'
 import config from '@/payload.config'
 
 type FaqSeed = {
@@ -156,7 +157,7 @@ const seedContent = async (): Promise<void> => {
   await payload.updateGlobal({
     slug: 'site-settings',
     data: {
-      contactEmail: 'podpora@sazejchytre.cz',
+      contactEmail: OPERATOR.email,
       helpline: {
         name: 'Národní linka pro odvykání',
         phone: '800 350 000',
