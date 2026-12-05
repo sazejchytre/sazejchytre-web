@@ -3,6 +3,11 @@ import { getTranslations } from 'next-intl/server'
 import { getPayload } from 'payload'
 
 import { CumulativeChart } from '@/components/history/CumulativeChart'
+import { HISTORY_COPY, periodLabel } from '@/components/history/history-copy'
+import {
+  isSmallSample,
+  publicationPeriod,
+} from '@/components/history/history-format'
 import { HistoryFilters } from '@/components/history/HistoryFilters'
 import { TipsTable } from '@/components/history/TipsTable'
 import { TrackRecordFigures } from '@/components/history/TrackRecordFigures'
@@ -28,6 +33,8 @@ import { trackRecordDataset } from '@/lib/tips/presentation'
 import { cumulativeSeries } from '@/lib/tips/series'
 import { publicTrackRecord } from '@/lib/tips/visibility'
 import config from '@/payload.config'
+
+import '@/components/history/history.css'
 
 /**
  * The track record. The most important page on the site.
@@ -102,6 +109,7 @@ export default async function HistoryPage({
   )
 
   const filtered = hasActiveFilter(query.filter)
+  const period = publicationPeriod(allRows)
 
   /**
    * The JSON-LD `Dataset`.
@@ -133,7 +141,9 @@ export default async function HistoryPage({
 
       <header className="flex flex-col gap-4">
         <h1 className="text-display-lg text-ink">{t('heading')}</h1>
-        <p className="max-w-prose text-body text-ink-muted">{t('lead')}</p>
+        <p className="max-w-prose text-body text-ink-muted">
+          {HISTORY_COPY.lead}
+        </p>
         <p className="text-body-sm text-ink-muted">
           <span className="text-data-sm text-ink">
             {t('sampleSize', { count: record.settled })}
@@ -141,53 +151,50 @@ export default async function HistoryPage({
           {' · '}
           {t('asOf', { date: formatDateTime(record.asOf) })}
         </p>
+        {isSmallSample(record.settled) ? (
+          <p className="max-w-prose text-body-sm text-ink-muted">
+            {HISTORY_COPY.smallSample(record.settled)}
+          </p>
+        ) : null}
       </header>
 
       {record.settled === 0 ? (
-        <EmptyState
-          title={t('table.heading')}
-          illustration={
-            <MascotPlaceholder
-              label={common('mascotPlaceholder')}
-              size="inline"
-            />
-          }
-          action={
-            <Button href="/cenik" variant="secondary">
-              {common('nav.pricing')}
-            </Button>
-          }
-        >
-          {/* Says WHY it is empty — no tips yet, rather than no tips matching
+        <Section title={HISTORY_COPY.emptyTitle}>
+          <EmptyState
+            illustration={
+              <MascotPlaceholder
+                label={common('mascotPlaceholder')}
+                size="inline"
+              />
+            }
+            action={
+              <Button href="/cenik" variant="secondary">
+                {common('nav.pricing')}
+              </Button>
+            }
+          >
+            {/* Says WHY it is empty — no tips yet, rather than no tips matching
               something. The filter's own empty state is separate, below. */}
-          {t('chart.emptyLabel')}
-        </EmptyState>
+            {HISTORY_COPY.emptyBody}
+          </EmptyState>
+        </Section>
       ) : (
         <>
           <Section
-            title={t('methodology.heading')}
-            lead={t('methodology.body')}
-          >
-            <Card tone="accent" className="flex flex-col gap-3">
-              {/* The void rule, in words, on the page — not only in code. */}
-              <p className="max-w-prose text-body text-ink">
-                {t('methodology.voidRule')}
-              </p>
-              <p className="max-w-prose text-body-sm text-ink-muted">
-                {t('methodology.voidLegNote')}
-              </p>
-              <p className="max-w-prose text-body-sm text-ink-muted">
-                {t('methodology.rounding')}
-              </p>
-              <div>
+            title={t('figuresHeading')}
+            as="h2"
+            lead={period ? periodLabel(period.first, period.last) : undefined}
+            action={
+              <div className="flex flex-wrap gap-3">
+                <Button href="#tipy" variant="ghost">
+                  {HISTORY_COPY.toRows}
+                </Button>
                 <Button href="/metodika" variant="ghost">
-                  {t('methodology.cta')}
+                  {HISTORY_COPY.howWeCount}
                 </Button>
               </div>
-            </Card>
-          </Section>
-
-          <Section title={t('figuresHeading')} as="h2">
+            }
+          >
             <TrackRecordFigures
               record={record}
               labels={{
@@ -238,12 +245,20 @@ export default async function HistoryPage({
                 to: t('filters.to'),
                 apply: t('filters.apply'),
                 reset: t('filters.reset'),
-                noResultFilterNote: t('filters.noResultFilterNote'),
+                result: HISTORY_COPY.resultFilter,
+                allResults: HISTORY_COPY.allResults,
+                results: {
+                  vyhra: common('result.won'),
+                  prohra: common('result.lost'),
+                  vraceno: common('result.void'),
+                },
+                resultFilterNote: HISTORY_COPY.resultFilterNote,
               }}
             />
           </Card>
 
           <Section
+            id="tipy"
             title={t('table.heading')}
             as="h2"
             lead={
@@ -267,11 +282,11 @@ export default async function HistoryPage({
               </EmptyState>
             ) : (
               /*
-               * The frame appears from `md` up only. Below that the rows ARE
-               * cards (see `.data-table` in globals.css), and a card inside a
+               * The frame appears from `lg` up only. Below that the rows ARE
+               * cards (see `history.css`), and a card inside a
                * card is a double border for no reason.
                */
-              <div className="md:rounded-card md:border md:border-border-subtle md:bg-surface-raised md:p-4">
+              <div className="lg:rounded-card lg:border lg:border-border-subtle lg:bg-surface-raised lg:p-4">
                 <TipsTable
                   rows={rows}
                   query={query}
@@ -296,6 +311,29 @@ export default async function HistoryPage({
                 />
               </div>
             )}
+          </Section>
+
+          <Section
+            title={t('methodology.heading')}
+            lead={t('methodology.body')}
+          >
+            <Card tone="accent" className="flex flex-col gap-3">
+              {/* The void rule, in words, on the page — not only in code. */}
+              <p className="max-w-prose text-body text-ink">
+                {t('methodology.voidRule')}
+              </p>
+              <p className="max-w-prose text-body-sm text-ink-muted">
+                {t('methodology.voidLegNote')}
+              </p>
+              <p className="max-w-prose text-body-sm text-ink-muted">
+                {t('methodology.rounding')}
+              </p>
+              <div>
+                <Button href="/metodika" variant="ghost">
+                  {t('methodology.cta')}
+                </Button>
+              </div>
+            </Card>
           </Section>
         </>
       )}
