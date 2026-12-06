@@ -65,6 +65,10 @@ export default buildConfig({
 
   admin: {
     user: Users.slug,
+    // Payload's own avatar graphic. Its 'gravatar' default sends a hash of
+    // the administrator's e-mail address to www.gravatar.com, an origin the
+    // admin Content-Security-Policy does not allow and must not need (R27).
+    avatar: 'default',
     // Panel lives at /admin.
     importMap: {
       baseDir: path.resolve(dirname, '..'),
