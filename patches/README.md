@@ -22,7 +22,9 @@ its error state.
 - **Install.** Each patch is keyed to an exact version. If `@payloadcms/ui` or
   `monaco-editor` moves to another version, `pnpm install` stops with an
   unused-patch error; if the patched file changed within the same version, the
-  patch does not apply and the install stops.
+  patch does not apply and the install stops. `pnpm-lock.yaml` records a hash
+  of each patch: a patch file edited without running `pnpm install` makes the
+  frozen install in CI stop (`ERR_PNPM_LOCKFILE_CONFIG_MISMATCH`).
 - **CI.** `src/components/admin/monaco/monaco-patches.test.ts` runs in
   `pnpm test` after the frozen install and checks the installed files, not the
   patch files: the pinned versions, no CDN address anywhere in
@@ -35,7 +37,9 @@ its error state.
 pnpm 11 skips the install when it thinks nothing changed (optimistic repeat
 install). Right after creating or editing a patch with `pnpm patch-commit`,
 `pnpm install` can report "Already up to date" and leave the old files in
-`node_modules`. Force a full check once:
+`node_modules`. Over an existing `node_modules` this also happens with
+`--frozen-lockfile`, which then does not compare the patch hashes either.
+Force a full check once:
 
 ```bash
 pnpm install --config.optimistic-repeat-install=false
