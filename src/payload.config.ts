@@ -69,6 +69,13 @@ export default buildConfig({
     importMap: {
       baseDir: path.resolve(dirname, '..'),
     },
+    components: {
+      // The code editor runs the Monaco bundled with this app, never a CDN
+      // copy (R26). See src/components/admin/monaco/LocalMonacoProvider.tsx.
+      providers: [
+        '/src/components/admin/monaco/LocalMonacoProvider#LocalMonacoProvider',
+      ],
+    },
     meta: {
       titleSuffix: '· Sázej chytře',
     },
