@@ -2,9 +2,13 @@
  * While e-mail is off, the real flows send nothing, and the answers do not say
  * whether an address has an account.
  *
- * The real sender runs here: the transport is NOT replaced. Every connection
- * that does not go to this computer is refused and written down, below
- * `fetch` and every SDK. The first test proves that this notices an attempt.
+ * The real sender runs here: nothing is replaced, and the production sender
+ * offers no way to replace anything. Every connection that does not go to this
+ * computer is refused and written down, below `fetch` and every SDK. The first
+ * test proves that this notices an attempt.
+ *
+ * Where a test needs the token better-auth handed a callback, it watches the
+ * callbacks (`lib/testing/auth-callbacks.ts`); they still run unchanged.
  */
 import assert from 'node:assert/strict'
 import net from 'node:net'
@@ -26,11 +30,13 @@ import { env } from '@/lib/env'
 import { subscribeToEcomail } from '@/lib/forms/ecomail'
 import { issueInvoiceForPayment } from '@/lib/invoicing/issue'
 import { sweepWhere } from '@/lib/invoicing/sweep'
+import { watchAuthCallbacks } from '@/lib/testing/auth-callbacks'
 import { openDisposableDatabase } from '@/lib/testing/disposable-database'
 
 const guard = await openDisposableDatabase(env.DATABASE_URL)
 const RUN = `dbtest-mail-${Date.now().toString(36)}`
 const PASSWORD = 'tajne-dlouhe-heslo-2026'
+const NEW_PASSWORD = 'jine-dlouhe-heslo-2026'
 const address = (suffix: string): string => `${RUN}-${suffix}@example.test`
 
 let payload: Payload
@@ -48,17 +54,49 @@ const db = () =>
     }
   ).drizzle
 
-const request = (route: string, body: unknown): Promise<Response> =>
+const request = (
+  route: string,
+  body: unknown,
+  cookie?: string,
+): Promise<Response> =>
   auth.handler(
     new Request(`${env.BETTER_AUTH_URL}/auth${route}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         origin: env.BETTER_AUTH_URL,
+        ...(cookie ? { cookie } : {}),
       },
       body: JSON.stringify(body),
     }),
   )
+
+/** Follow a verification link the way a browser would, by its token. */
+const openLink = (token: string, cookie?: string): Promise<Response> =>
+  auth.handler(
+    new Request(
+      `${env.BETTER_AUTH_URL}/auth/verify-email?token=${encodeURIComponent(token)}`,
+      cookie ? { headers: { cookie } } : {},
+    ),
+  )
+
+const cookieOf = (response: Response): string =>
+  response.headers
+    .getSetCookie()
+    .map((raw) => raw.split(';')[0])
+    .join('; ')
+
+/** The auth rows holding either address. */
+const accounts = async (
+  one: string,
+  other: string,
+): Promise<{ email: string; emailVerified: boolean }[]> => {
+  const { rows } = await db().execute(
+    sql`select "email", "emailVerified" from "auth"."user" where "email" = ${one} or "email" = ${other} order by "email"`,
+  )
+
+  return rows as { email: string; emailVerified: boolean }[]
+}
 
 /** What a caller can see of an answer. */
 const seen = async (response: Response) => ({
@@ -270,5 +308,191 @@ describe('with external e-mail off', () => {
     assert.deepEqual(await found(true), [waitsForEmail, waitsForDocument])
     assert.deepEqual(await found(false), [waitsForDocument])
     assert.deepEqual(outside, [])
+  })
+
+  it('an address change of a verified account asks the current address and changes nothing', async () => {
+    const watched = await watchAuthCallbacks(auth)
+    const from = logged.length
+    const current = address('change')
+    const next = address('change-new')
+
+    try {
+      const signedUp = await request('/sign-up/email', {
+        email: current,
+        password: PASSWORD,
+        name: 'Change',
+      })
+
+      assert.equal(signedUp.status, 200)
+
+      const verification = watched.calls.find(
+        (call) =>
+          call.callback === 'sendVerificationEmail' && call.to === current,
+      )
+
+      assert.ok(verification?.token)
+      assert.equal((await openLink(verification.token)).status, 200)
+
+      const signedIn = await request('/sign-in/email', {
+        email: current,
+        password: PASSWORD,
+      })
+
+      assert.equal(signedIn.status, 200)
+
+      const cookie = cookieOf(signedIn)
+      const before = watched.calls.length
+      const asked = await request(
+        '/change-email',
+        { newEmail: next, callbackURL: '/ucet?email-zmenen=1' },
+        cookie,
+      )
+      const answer = {
+        status: asked.status,
+        body: await asked.text(),
+        cookies: asked.headers.getSetCookie().length,
+      }
+
+      // The library called the confirmation, to the CURRENT address, once.
+      const made = watched.calls.slice(before)
+
+      assert.deepEqual(answer, {
+        status: 200,
+        body: '{"status":true}',
+        cookies: 0,
+      })
+      assert.deepEqual(
+        made.map((call) => [call.callback, call.to, call.newEmail]),
+        [['sendChangeEmailConfirmation', current, next]],
+      )
+
+      const token = made[0]?.token
+
+      assert.ok(token && made[0]?.url?.includes(token))
+
+      // Nothing changed: the account still has its verified address.
+      assert.deepEqual(await accounts(current, next), [
+        { email: current, emailVerified: true },
+      ])
+
+      // A taken address gets the same answer, and nobody is asked anything.
+      const taken = await request(
+        '/change-email',
+        { newEmail: address('known'), callbackURL: '/ucet?email-zmenen=1' },
+        cookie,
+      )
+
+      assert.deepEqual(
+        {
+          status: taken.status,
+          body: await taken.text(),
+          cookies: taken.headers.getSetCookie().length,
+        },
+        answer,
+      )
+      assert.equal(watched.calls.length, before + 1)
+
+      // The token went nowhere a caller or the logs can see, and is not kept.
+      const visible = [
+        answer.body,
+        JSON.stringify([...asked.headers]),
+        logged.slice(from).join('\n'),
+      ].join('\n')
+
+      assert.equal(visible.includes(token), false)
+
+      const { rows } = await db().execute(
+        sql`select count(*)::int as "n" from "auth"."verification" where position(${token} in "identifier") > 0 or position(${token} in "value") > 0`,
+      )
+
+      assert.deepEqual(rows, [{ n: 0 }])
+
+      // The library's own second step, driven with the tokens it handed out:
+      // the current address confirms, then the NEW address is asked, and only
+      // that link moves the account.
+      assert.equal((await openLink(token, cookie)).status, 200)
+
+      const second = watched.calls.slice(before + 1)
+
+      assert.deepEqual(
+        second.map((call) => [call.callback, call.to]),
+        [['sendVerificationEmail', next]],
+      )
+      assert.deepEqual(await accounts(current, next), [
+        { email: current, emailVerified: true },
+      ])
+
+      assert.ok(second[0]?.token)
+      assert.equal((await openLink(second[0].token, cookie)).status, 200)
+      assert.deepEqual(await accounts(current, next), [
+        { email: next, emailVerified: true },
+      ])
+      assert.deepEqual(outside, [])
+    } finally {
+      watched.restore()
+    }
+  })
+
+  it('a completed password reset answers as done; its notice is refused unbuilt', async () => {
+    const watched = await watchAuthCallbacks(auth)
+    const from = logged.length
+    const who = address('known')
+
+    try {
+      const requested = await request('/request-password-reset', {
+        email: who,
+        redirectTo: '/obnova-hesla',
+      })
+
+      assert.equal(requested.status, 200)
+
+      const reset = watched.calls.find(
+        (call) => call.callback === 'sendResetPassword' && call.to === who,
+      )
+
+      assert.ok(reset?.token && reset.url?.includes(reset.token))
+
+      const done = await request('/reset-password', {
+        newPassword: NEW_PASSWORD,
+        token: reset.token,
+      })
+      const body = await done.text()
+
+      assert.equal(done.status, 200)
+      assert.deepEqual(JSON.parse(body), { status: true })
+      assert.deepEqual(
+        watched.calls
+          .filter((call) => call.callback === 'onPasswordReset')
+          .map((call) => call.to),
+        [who],
+      )
+
+      const lines = logged.slice(from)
+
+      assert.ok(
+        lines.some(
+          (line) =>
+            line.includes('"email.disabled"') &&
+            line.includes('"password_changed"'),
+        ),
+        'the notice was refused by the switch',
+      )
+      assert.equal(
+        lines.some((line) => line.includes('email.render_failed')),
+        false,
+      )
+      assert.equal(`${body}\n${lines.join('\n')}`.includes(reset.token), false)
+
+      // The new password is the one that works now.
+      const signedIn = await request('/sign-in/email', {
+        email: who,
+        password: NEW_PASSWORD,
+      })
+
+      assert.equal(signedIn.status, 200)
+      assert.deepEqual(outside, [])
+    } finally {
+      watched.restore()
+    }
   })
 })

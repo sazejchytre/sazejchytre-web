@@ -217,7 +217,7 @@ export const confirmTwoFactorAction = async (
   await sendSecurityNotice({
     to: session.email,
     kind: 'two_factor_enabled',
-    email: twoFactorEnabledTemplate({ isProduction }),
+    render: () => twoFactorEnabledTemplate({ isProduction }),
   })
 
   authLog.info('two_factor.enabled', { userId: session.authUserId })
@@ -353,7 +353,7 @@ export const regenerateBackupCodesAction = async (
     await sendSecurityNotice({
       to: session.email,
       kind: 'backup_codes_regenerated',
-      email: backupCodesRegeneratedTemplate({ isProduction }),
+      render: () => backupCodesRegeneratedTemplate({ isProduction }),
     })
 
     authLog.info('two_factor.backup_codes_regenerated', {
@@ -479,7 +479,7 @@ export const disableTwoFactorAction = async (
   await sendSecurityNotice({
     to: session.email,
     kind: 'two_factor_disabled',
-    email: twoFactorDisabledTemplate({ isProduction }),
+    render: () => twoFactorDisabledTemplate({ isProduction }),
   })
 
   authLog.info('two_factor.disabled', { userId: session.authUserId })

@@ -95,12 +95,13 @@ export const notifyIfNewDevice = async (session: SessionRow): Promise<void> => {
     await sendSecurityNotice({
       to: email,
       kind: 'new_device_sign_in',
-      email: newDeviceSignInTemplate({
-        device: deviceLabel ?? 'Neznámé zařízení',
-        country: ipCountry,
-        signedInAt: new Date(),
-        isProduction,
-      }),
+      render: () =>
+        newDeviceSignInTemplate({
+          device: deviceLabel ?? 'Neznámé zařízení',
+          country: ipCountry,
+          signedInAt: new Date(),
+          isProduction,
+        }),
     })
   } catch (error) {
     authLog.error('device_notice.failed', {

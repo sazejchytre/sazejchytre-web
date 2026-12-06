@@ -74,9 +74,10 @@ export type SubscribeArgs = {
   listId: string
   /** `ECOMAIL_API_KEY`. */
   apiKey: string
-  /** Injected for tests. */
-  fetchImpl?: typeof fetch
 }
+
+/** What puts the request on the wire. */
+export type EcomailFetch = (url: string, init: RequestInit) => Promise<Response>
 
 type SubscribeResponse = {
   already_subscribed?: unknown
@@ -84,100 +85,126 @@ type SubscribeResponse = {
 }
 
 /**
- * Add an address to the list.
+ * Build the subscribe call over a switch and a fetch.
  *
- * Never throws: a newsletter provider having a bad minute must not take down
- * the page the form is on, and the caller needs to tell "they refused it"
- * from "we could not ask" in order to decide what to tell the visitor.
+ * Production has exactly one, `subscribeToEcomail` below, built from the
+ * switch in `lib/email/availability.ts` and the global `fetch`; it takes no
+ * fetch from its caller. A test that wants to see the request builds its own
+ * here, which is a different function and cannot open the production one.
+ * Only this file and test files call it (`source-guard.test.ts`).
+ *
+ * The returned function never throws: a newsletter provider having a bad
+ * minute must not take down the page the form is on, and the caller needs to
+ * tell "they refused it" from "we could not ask" in order to decide what to
+ * tell the visitor.
  */
-export const subscribeToEcomail = async (
-  args: SubscribeArgs,
-): Promise<EcomailOutcome> => {
-  // FIRST, before the key is read or a request exists. An injected
-  // `fetchImpl` (tests only) reaches nobody, so it does not need the switch.
-  if (args.fetchImpl === undefined && !isExternalEmailEnabled('newsletter')) {
-    return { ok: false, reason: 'disabled', detail: 'SWITCHED_OFF' }
-  }
-
-  const { email, listId, apiKey, fetchImpl: send = fetch } = args
-  const url = `${ECOMAIL_BASE_URL}/lists/${encodeURIComponent(listId)}/subscribe`
-
-  let response: Response
-
-  try {
-    response = await send(url, {
-      method: 'POST',
-      headers: {
-        // Not `Authorization`. Ecomail's header is `key`.
-        key: apiKey,
-        'content-type': 'application/json',
-        accept: 'application/json',
-      },
-      body: JSON.stringify({
-        subscriber_data: {
-          email,
-          source: ECOMAIL_SOURCE,
-        },
-        // Let a welcome automation exist, once the address is confirmed.
-        trigger_autoresponders: true,
-        // A second submission of the same address updates rather than 422s.
-        update_existing: true,
-        // See the header: safe only because the confirmation email stays on.
-        resubscribe: true,
-        // Left explicit rather than defaulted, because flipping it to `true`
-        // would silently turn double opt-in off.
-        skip_confirmation: false,
-      }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    })
-  } catch (error) {
-    return {
-      ok: false,
-      reason: 'unavailable',
-      detail: error instanceof Error ? error.name : 'FetchFailed',
+export const createEcomailSubscriber =
+  ({
+    isOpen,
+    send,
+  }: {
+    isOpen: () => boolean
+    send: EcomailFetch
+  }): ((args: SubscribeArgs) => Promise<EcomailOutcome>) =>
+  async (args) => {
+    // FIRST, before the key or the list id is read or a request exists.
+    if (!isOpen()) {
+      return { ok: false, reason: 'disabled', detail: 'SWITCHED_OFF' }
     }
-  }
 
-  if (response.ok) {
+    const { email, listId, apiKey } = args
+    const url = `${ECOMAIL_BASE_URL}/lists/${encodeURIComponent(listId)}/subscribe`
+
+    let response: Response
+
+    try {
+      response = await send(url, {
+        method: 'POST',
+        headers: {
+          // Not `Authorization`. Ecomail's header is `key`.
+          key: apiKey,
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify({
+          subscriber_data: {
+            email,
+            source: ECOMAIL_SOURCE,
+          },
+          // Let a welcome automation exist, once the address is confirmed.
+          trigger_autoresponders: true,
+          // A second submission of the same address updates rather than 422s.
+          update_existing: true,
+          // See the header: safe only because the confirmation email stays on.
+          resubscribe: true,
+          // Left explicit rather than defaulted, because flipping it to `true`
+          // would silently turn double opt-in off.
+          skip_confirmation: false,
+        }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      })
+    } catch (error) {
+      return {
+        ok: false,
+        reason: 'unavailable',
+        detail: error instanceof Error ? error.name : 'FetchFailed',
+      }
+    }
+
+    if (response.ok) {
+      try {
+        const parsed = (await response.json()) as SubscribeResponse
+
+        return {
+          ok: true,
+          alreadySubscribed: parsed.already_subscribed === true,
+        }
+      } catch {
+        // A 2xx we could not parse still means the address was accepted. The
+        // only thing lost is whether they were already on the list, which no
+        // visitor-facing decision depends on.
+        return { ok: true, alreadySubscribed: false }
+      }
+    }
+
+    if (response.status >= 500) {
+      return {
+        ok: false,
+        reason: 'unavailable',
+        detail: `HTTP ${response.status}`,
+      }
+    }
+
+    /**
+     * A 4xx. The body may carry a reason; it must not be shown to the visitor.
+     *
+     * Ecomail's validation messages are English and name internal fields, so
+     * repeating one to a Czech reader would be both confusing and a small leak
+     * of how the integration is shaped. The caller logs this and shows the
+     * catalogue's sentence instead.
+     */
+    let detail = `HTTP ${response.status}`
+
     try {
       const parsed = (await response.json()) as SubscribeResponse
 
-      return { ok: true, alreadySubscribed: parsed.already_subscribed === true }
+      if (typeof parsed.message === 'string' && parsed.message !== '') {
+        detail = `${detail}: ${parsed.message}`
+      }
     } catch {
-      // A 2xx we could not parse still means the address was accepted. The
-      // only thing lost is whether they were already on the list, which no
-      // visitor-facing decision depends on.
-      return { ok: true, alreadySubscribed: false }
+      // Nothing to add.
     }
+
+    return { ok: false, reason: 'rejected', detail }
   }
 
-  if (response.status >= 500) {
-    return {
-      ok: false,
-      reason: 'unavailable',
-      detail: `HTTP ${response.status}`,
-    }
-  }
-
-  /**
-   * A 4xx. The body may carry a reason; it must not be shown to the visitor.
-   *
-   * Ecomail's validation messages are English and name internal fields, so
-   * repeating one to a Czech reader would be both confusing and a small leak
-   * of how the integration is shaped. The caller logs this and shows the
-   * catalogue's sentence instead.
-   */
-  let detail = `HTTP ${response.status}`
-
-  try {
-    const parsed = (await response.json()) as SubscribeResponse
-
-    if (typeof parsed.message === 'string' && parsed.message !== '') {
-      detail = `${detail}: ${parsed.message}`
-    }
-  } catch {
-    // Nothing to add.
-  }
-
-  return { ok: false, reason: 'rejected', detail }
-}
+/**
+ * Add an address to the list. The only subscriber production uses.
+ *
+ * While the newsletter is off (owner decision R6) it answers `disabled`
+ * before it reads anything it was given, and nothing reaches Ecomail.
+ */
+export const subscribeToEcomail = createEcomailSubscriber({
+  isOpen: () => isExternalEmailEnabled('newsletter'),
+  send: (url, init) => fetch(url, init),
+})

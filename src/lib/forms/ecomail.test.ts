@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { ECOMAIL_BASE_URL, subscribeToEcomail } from './ecomail.ts'
+import {
+  ECOMAIL_BASE_URL,
+  createEcomailSubscriber,
+  type EcomailFetch,
+} from './ecomail.ts'
+
+/**
+ * A subscriber of the test's own, switched on and sending through `send`.
+ *
+ * Not the production `subscribeToEcomail`: that one takes no fetch and stays
+ * off (`lib/email/availability.test.ts`).
+ */
+const subscribeWith = (send: EcomailFetch) =>
+  createEcomailSubscriber({ isOpen: () => true, send })
 
 const jsonResponse = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -29,15 +42,14 @@ const capture = (
   return { calls, fetchImpl }
 }
 
-describe('subscribeToEcomail', () => {
+describe('the Ecomail subscriber, switched on in the test', () => {
   it('posts to the documented subscribe path on api2', async () => {
     const { calls, fetchImpl } = capture(jsonResponse({ id: 1 }))
 
-    await subscribeToEcomail({
+    await subscribeWith(fetchImpl)({
       email: 'jan@example.cz',
       listId: '7',
       apiKey: 'key-123',
-      fetchImpl,
     })
 
     assert.equal(calls[0]?.url, `${ECOMAIL_BASE_URL}/lists/7/subscribe`)
@@ -47,11 +59,10 @@ describe('subscribeToEcomail', () => {
   it('authenticates with the `key` header, not Authorization', async () => {
     const { calls, fetchImpl } = capture(jsonResponse({ id: 1 }))
 
-    await subscribeToEcomail({
+    await subscribeWith(fetchImpl)({
       email: 'jan@example.cz',
       listId: '7',
       apiKey: 'key-123',
-      fetchImpl,
     })
 
     assert.equal(calls[0]?.headers.get('key'), 'key-123')
@@ -63,11 +74,10 @@ describe('subscribeToEcomail', () => {
     // never asked for anything. The flag is asserted, not assumed.
     const { calls, fetchImpl } = capture(jsonResponse({ id: 1 }))
 
-    await subscribeToEcomail({
+    await subscribeWith(fetchImpl)({
       email: 'jan@example.cz',
       listId: '7',
       apiKey: 'key-123',
-      fetchImpl,
     })
 
     const body = calls[0]?.body as Record<string, unknown>
@@ -77,11 +87,10 @@ describe('subscribeToEcomail', () => {
   it('sends the address and a source, and nothing else about the person', async () => {
     const { calls, fetchImpl } = capture(jsonResponse({ id: 1 }))
 
-    await subscribeToEcomail({
+    await subscribeWith(fetchImpl)({
       email: 'jan@example.cz',
       listId: '7',
       apiKey: 'key-123',
-      fetchImpl,
     })
 
     const body = calls[0]?.body as { subscriber_data: Record<string, unknown> }
@@ -98,11 +107,10 @@ describe('subscribeToEcomail', () => {
       jsonResponse({ id: 1, already_subscribed: true }),
     )
 
-    const outcome = await subscribeToEcomail({
+    const outcome = await subscribeWith(fetchImpl)({
       email: 'jan@example.cz',
       listId: '7',
       apiKey: 'key',
-      fetchImpl,
     })
 
     assert.deepEqual(outcome, { ok: true, alreadySubscribed: true })
@@ -112,11 +120,10 @@ describe('subscribeToEcomail', () => {
     const fetchImpl = (async () =>
       new Response('ok', { status: 200 })) as typeof fetch
 
-    const outcome = await subscribeToEcomail({
+    const outcome = await subscribeWith(fetchImpl)({
       email: 'jan@example.cz',
       listId: '7',
       apiKey: 'key',
-      fetchImpl,
     })
 
     assert.deepEqual(outcome, { ok: true, alreadySubscribed: false })
@@ -127,11 +134,10 @@ describe('subscribeToEcomail', () => {
       jsonResponse({ success: false, message: 'Validation errors' }, 422),
     )
 
-    const outcome = await subscribeToEcomail({
+    const outcome = await subscribeWith(fetchImpl)({
       email: 'jan@example.cz',
       listId: '7',
       apiKey: 'key',
-      fetchImpl,
     })
 
     assert.equal(outcome.ok, false)
@@ -142,11 +148,10 @@ describe('subscribeToEcomail', () => {
   it('treats a 5xx as unavailable rather than as a rejection', async () => {
     const { fetchImpl } = capture(jsonResponse({}, 503))
 
-    const outcome = await subscribeToEcomail({
+    const outcome = await subscribeWith(fetchImpl)({
       email: 'jan@example.cz',
       listId: '7',
       apiKey: 'key',
-      fetchImpl,
     })
 
     assert.equal(outcome.ok ? '' : outcome.reason, 'unavailable')
@@ -157,11 +162,10 @@ describe('subscribeToEcomail', () => {
       throw new TypeError('fetch failed')
     }) as typeof fetch
 
-    const outcome = await subscribeToEcomail({
+    const outcome = await subscribeWith(fetchImpl)({
       email: 'jan@example.cz',
       listId: '7',
       apiKey: 'key',
-      fetchImpl,
     })
 
     assert.equal(outcome.ok ? '' : outcome.reason, 'unavailable')
@@ -170,11 +174,10 @@ describe('subscribeToEcomail', () => {
   it('encodes the list id rather than interpolating it raw', async () => {
     const { calls, fetchImpl } = capture(jsonResponse({ id: 1 }))
 
-    await subscribeToEcomail({
+    await subscribeWith(fetchImpl)({
       email: 'jan@example.cz',
       listId: 'a/b',
       apiKey: 'key',
-      fetchImpl,
     })
 
     assert.equal(calls[0]?.url, `${ECOMAIL_BASE_URL}/lists/a%2Fb/subscribe`)

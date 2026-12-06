@@ -4,11 +4,13 @@
  * Run with `pnpm test:db`. Not part of `pnpm test`, which is pure and has no
  * database — CI's DATABASE_URL points at a host that does not exist.
  *
- * NO EMAIL IS SENT. `setEmailTransport` swaps the Resend transport for a
- * capturing one, which is also how these tests get hold of the verification
- * and reset tokens: by reading them out of the email that would have gone.
- * That is the only way to drive the real flows end to end, and it is what
- * makes the log-leak test possible — it needs the genuine token to grep for.
+ * NO EMAIL IS SENT, and nothing here replaces the sender. External e-mail is
+ * off (owner decision R6), so the production callbacks refuse before a message
+ * is built. The tests get the verification and reset tokens by watching the
+ * callbacks better-auth calls (`lib/testing/auth-callbacks.ts`): each one
+ * writes down the token the library handed it, then runs unchanged. That
+ * drives the real flows end to end, and it is what makes the log-leak test
+ * possible — it needs the genuine token to grep for.
  *
  * better-auth is driven through `auth.api.*` with a cookie jar rather than
  * through the server actions, because those call `next/headers` and need a
@@ -24,10 +26,14 @@ import { getPayload, type Payload } from 'payload'
 
 import config from '@/payload.config'
 import { env } from '@/lib/env'
+import {
+  watchAuthCallbacks,
+  type AuthCallbackCall,
+  type AuthCallbackName,
+} from '@/lib/testing/auth-callbacks'
 import { openDisposableDatabase } from '@/lib/testing/disposable-database'
 import { auth } from '@/lib/auth/config'
 import { getCurrentCustomer, requireEntitlement } from '@/lib/auth/customer'
-import { setEmailTransport, type SendArgs } from '@/lib/auth/email'
 import { authLog, setAuthLogSink } from '@/lib/auth/logging'
 import {
   SESSION_DEFAULT_SECONDS,
@@ -40,8 +46,8 @@ const PASSWORD = 'tajne-dlouhe-heslo-2026'
 const NEW_PASSWORD = 'jine-dlouhe-heslo-2026'
 
 let payload: Payload
-const sent: SendArgs[] = []
-let restoreTransport: (() => void) | undefined
+let calls: AuthCallbackCall[] = []
+let restoreCallbacks: (() => void) | undefined
 
 const email = (suffix: string) => `${RUN}-${suffix}@example.test`
 
@@ -89,33 +95,23 @@ const makeJar = () => {
 }
 
 /**
- * Pull the one-time token out of the email that would have been sent.
- *
- * better-auth uses a query parameter for verification and a PATH SEGMENT for
- * the reset link, so both shapes are handled rather than assuming one.
+ * The one-time token better-auth handed a callback, checked to be the one in
+ * the link the e-mail would carry. better-auth uses a query parameter for
+ * verification and a PATH SEGMENT for the reset link; both contain it.
  */
-const tokenFrom = (args: SendArgs | undefined): string => {
-  assert.ok(args, 'expected an email to have been sent')
+const tokenFrom = (call: AuthCallbackCall | undefined): string => {
+  assert.ok(call, 'expected the callback to have been called')
+  assert.ok(call.token, `${call.callback} got no token`)
+  assert.ok(
+    call.url?.includes(call.token),
+    `the ${call.callback} link does not carry its token`,
+  )
 
-  const text = args.email.text
-  const query = /[?&]token=([^&\s"']+)/.exec(text)
-
-  if (query?.[1]) {
-    return decodeURIComponent(query[1])
-  }
-
-  const path =
-    /https?:\/\/\S*?\/(?:reset-password|verify-email)\/([^/?\s"']+)/.exec(text)
-
-  if (path?.[1]) {
-    return decodeURIComponent(path[1])
-  }
-
-  return assert.fail(`no token found in email:\n${text}`)
+  return call.token
 }
 
-const lastOfKind = (kind: string): SendArgs | undefined =>
-  [...sent].reverse().find((item) => item.kind === kind)
+const lastCall = (name: AuthCallbackName): AuthCallbackCall | undefined =>
+  [...calls].reverse().find((call) => call.callback === name)
 
 /** Register, verify, and return a signed-in jar. */
 const registerAndVerify = async (
@@ -130,7 +126,7 @@ const registerAndVerify = async (
     headers: jar.headers(),
   })
 
-  const token = tokenFrom(lastOfKind('verify_email'))
+  const token = tokenFrom(lastCall('sendVerificationEmail'))
 
   await auth.api.verifyEmail({ query: { token }, headers: jar.headers() })
 
@@ -153,13 +149,14 @@ const registerAndVerify = async (
 before(async () => {
   payload = await getPayload({ config })
 
-  restoreTransport = setEmailTransport(async (args) => {
-    sent.push(args)
-  })
+  const watched = await watchAuthCallbacks(auth)
+
+  calls = watched.calls
+  restoreCallbacks = watched.restore
 })
 
 after(async () => {
-  restoreTransport?.()
+  restoreCallbacks?.()
 
   // Remove everything this run created, from both schemas.
   const { sql } = await import('@payloadcms/db-postgres/drizzle')
@@ -210,7 +207,7 @@ describe('registration and verification', () => {
       'a Customer must not exist before verification',
     )
 
-    const token = tokenFrom(lastOfKind('verify_email'))
+    const token = tokenFrom(lastCall('sendVerificationEmail'))
     await auth.api.verifyEmail({ query: { token }, headers: jar.headers() })
 
     const linked = await payload.find({
@@ -226,8 +223,11 @@ describe('registration and verification', () => {
     assert.equal(linked.docs[0]?.billingCountry, 'CZ')
   })
 
-  it('sends a verification email on sign-up', async () => {
-    assert.ok(lastOfKind('verify_email'))
+  it('asks for a verification email on sign-up, to the new address', async () => {
+    const call = lastCall('sendVerificationEmail')
+
+    assert.ok(call)
+    assert.equal(call.to, email('link'))
   })
 
   it('exposes isVerified on the session', async () => {
@@ -279,7 +279,7 @@ describe('email enumeration', () => {
       headers: jar.headers(),
     })
 
-    const emailsBefore = sent.length
+    const emailsBefore = calls.length
 
     await assert.doesNotReject(
       auth.api.signUpEmail({
@@ -294,9 +294,9 @@ describe('email enumeration', () => {
     )
 
     // And the real owner is not spammed with a second verification email.
-    const verifyEmailsAfter = sent
+    const verifyEmailsAfter = calls
       .slice(emailsBefore)
-      .filter((item) => item.kind === 'verify_email')
+      .filter((call) => call.callback === 'sendVerificationEmail')
 
     assert.equal(
       verifyEmailsAfter.length,
@@ -341,7 +341,7 @@ describe('email enumeration', () => {
   })
 
   it('a reset request for an unknown address sends nothing and does not error', async () => {
-    const before = sent.length
+    const before = calls.length
 
     await assert.doesNotReject(
       auth.api.requestPasswordReset({
@@ -350,7 +350,11 @@ describe('email enumeration', () => {
       }),
     )
 
-    assert.equal(sent.length, before, 'no email for an address with no account')
+    assert.equal(
+      calls.length,
+      before,
+      'no email for an address with no account',
+    )
   })
 })
 
@@ -432,10 +436,6 @@ describe('password change', () => {
       'the second device starts out signed in',
     )
 
-    const noticesBefore = sent.filter(
-      (item) => item.kind === 'password_changed',
-    ).length
-
     // `asResponse` so the rotated session cookie is absorbed. better-auth
     // issues a new token on a password change; a browser follows it, and a
     // test holding the old cookie would look as though it had been signed out.
@@ -467,29 +467,37 @@ describe('password change', () => {
     // `changePassword` (only `onPasswordReset`), so it is sent at the single
     // call site and exercised here through the same function that call site
     // uses. See the note on `notifyPasswordChanged`.
+    //
+    // While e-mail is off (R6) the switch refuses it before it is built, and
+    // the change above still stands. What the notice says, and that it goes
+    // to the account's address, is checked over a switched-on test sender in
+    // `lib/email/sender.test.ts`.
     const { notifyPasswordChanged } = await import('@/lib/auth/email')
-    const delivery = await notifyPasswordChanged(address)
+    const lines: string[] = []
+    const restoreSink = setAuthLogSink((level, event, fields) => {
+      lines.push(JSON.stringify({ level, event, ...fields }))
+    })
 
-    const noticesAfter = sent.filter(
-      (item) => item.kind === 'password_changed',
-    ).length
+    let delivery: { delivered: boolean }
 
-    assert.equal(delivery.delivered, true)
+    try {
+      delivery = await notifyPasswordChanged(address)
+    } finally {
+      restoreSink()
+    }
+
+    assert.deepEqual(delivery, { delivered: false })
     assert.ok(
-      noticesAfter > noticesBefore,
-      'a password change must notify the account address',
+      lines.some(
+        (line) =>
+          line.includes('"email.disabled"') &&
+          line.includes('"password_changed"'),
+      ),
+      'refused by the switch, not by a failed send',
     )
-
-    const notice = lastOfKind('password_changed')
-    assert.equal(notice?.to, address)
     assert.ok(
-      (notice?.email.text.length ?? 0) > 0,
-      'every notice needs a plain-text part',
-    )
-    assert.match(
-      String(notice?.email.text),
-      /odhlásili/,
-      'the notice must say the other devices were signed out',
+      !lines.some((line) => line.includes('email.render_failed')),
+      'not even built while e-mail is off',
     )
   })
 })
@@ -513,7 +521,7 @@ describe('password reset leaks no token into the logs', () => {
         headers: makeJar().headers(),
       })
 
-      token = tokenFrom(lastOfKind('password_reset'))
+      token = tokenFrom(lastCall('sendResetPassword'))
 
       // Something the real flow logs, with the real values in hand.
       authLog.info('reset_request.received', { email: address })
