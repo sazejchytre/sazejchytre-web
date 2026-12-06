@@ -18,6 +18,7 @@ import type { sql as drizzleSql } from '@payloadcms/db-postgres/drizzle'
 import { getPayload, type Payload } from 'payload'
 
 import config from '@/payload.config'
+import { accountingOk, type AccountingPort } from '@/lib/accounting/port'
 import { auth } from '@/lib/auth/config'
 import {
   EmailSendingDisabledError,
@@ -28,6 +29,11 @@ import {
 import { setAuthLogSink } from '@/lib/auth/logging'
 import { env } from '@/lib/env'
 import { subscribeToEcomail } from '@/lib/forms/ecomail'
+import { issueCreditNote } from '@/lib/invoicing/credit-note'
+import {
+  deliverDocument,
+  type DocumentCollection,
+} from '@/lib/invoicing/delivery'
 import { issueInvoiceForPayment } from '@/lib/invoicing/issue'
 import { sweepWhere } from '@/lib/invoicing/sweep'
 import { watchAuthCallbacks } from '@/lib/testing/auth-callbacks'
@@ -136,6 +142,9 @@ before(async () => {
 after(async () => {
   net.Socket.prototype.connect = connect
   restoreLog?.()
+  await db().execute(
+    sql`delete from "credit_notes" where "invoice_id" in (select "id" from "invoices" where "customer_id" in (select "id" from "customers" where "email" like ${`${RUN}%`}))`,
+  )
   await db().execute(
     sql`delete from "invoices" where "customer_id" in (select "id" from "customers" where "email" like ${`${RUN}%`})`,
   )
@@ -308,6 +317,213 @@ describe('with external e-mail off', () => {
     assert.deepEqual(await found(true), [waitsForEmail, waitsForDocument])
     assert.deepEqual(await found(false), [waitsForDocument])
     assert.deepEqual(outside, [])
+  })
+
+  it('direct delivery stores the PDF of an invoice and a credit note, sends nothing and keeps their delivery state', async () => {
+    const from = logged.length
+    const customer = await payload.create({
+      collection: 'customers',
+      overrideAccess: true,
+      depth: 0,
+      data: {
+        email: address('direct'),
+        name: 'Direct',
+        billingCountry: 'CZ',
+        preferredLocale: 'cs',
+        currency: 'CZK',
+      },
+    })
+    const invoice = await issueInvoiceForPayment({
+      payload,
+      customerId: Number(customer.id),
+      payment: {
+        providerPaymentId: `pi_${RUN}_direct`,
+        providerChargeId: `ch_${RUN}_direct`,
+        currency: 'CZK',
+        amountMinor: 34_900,
+        paidAt: new Date('2026-06-01T10:00:00.000Z'),
+        method: 'CARD',
+        cardBrand: 'visa',
+        cardLast4: '4242',
+        cardCountry: 'CZ',
+      },
+      period: {
+        planName: 'Start',
+        periodStart: new Date('2026-06-01T00:00:00.000Z'),
+        periodEnd: new Date('2026-07-01T00:00:00.000Z'),
+      },
+      now: new Date('2095-06-01T10:00:00.000Z'),
+    })
+    const invoiceId = Number(invoice.id)
+
+    // Synthetic issued documents, written onto the rows with this run's own
+    // numbers. The provider below holds exactly these two documents and is
+    // the only one asked, so no provider state is shared with another process
+    // and no number can collide with another suite's.
+    await payload.update({
+      collection: 'invoices',
+      id: invoiceId,
+      overrideAccess: true,
+      data: {
+        accountingState: 'ISSUED',
+        fakturoidNumber: `${RUN}-D1`,
+        fakturoidDocumentId: `${RUN}-doc-D1`,
+      },
+    })
+
+    const credit = await issueCreditNote({
+      payload,
+      invoiceId,
+      amountMinor: 10_000,
+      currency: 'CZK',
+      reason: 'Syntetický dobropis pro ověření',
+    })
+
+    await payload.update({
+      collection: 'credit-notes',
+      id: credit.id,
+      overrideAccess: true,
+      data: {
+        accountingState: 'ISSUED',
+        fakturoidNumber: `${RUN}-C1`,
+        fakturoidDocumentId: `${RUN}-doc-C1`,
+      },
+    })
+
+    const asked: string[] = []
+    const port = {
+      fetchDocumentPdf: async (documentId: string) => {
+        asked.push(documentId)
+
+        return accountingOk({
+          ready: true as const,
+          pdf: Buffer.from(`%PDF-1.4\n% ${documentId}\n%%EOF\n`, 'latin1'),
+        })
+      },
+    } as unknown as AccountingPort
+    const stored = new Map<string, Buffer>()
+    const write = async (key: string, body: Buffer): Promise<string> => {
+      stored.set(key, body)
+
+      return key
+    }
+
+    const state = async (collection: DocumentCollection, id: number) => {
+      const row = (await payload.findByID({
+        collection,
+        id,
+        depth: 0,
+        overrideAccess: true,
+      })) as unknown as Record<string, unknown>
+
+      return {
+        deliveryState: row.deliveryState,
+        deliveryAttempts: row.deliveryAttempts,
+        deliveryError: row.deliveryError ?? null,
+        deliveredAt: row.deliveredAt ?? null,
+        pdfStorageKey: row.pdfStorageKey ?? null,
+      }
+    }
+
+    const documents: [DocumentCollection, number, string][] = [
+      ['invoices', invoiceId, `${RUN}-doc-D1`],
+      ['credit-notes', credit.id, `${RUN}-doc-C1`],
+    ]
+
+    for (const [collection, id, documentId] of documents) {
+      const before = await state(collection, id)
+
+      assert.deepEqual(before, {
+        deliveryState: 'PENDING',
+        deliveryAttempts: 0,
+        deliveryError: null,
+        deliveredAt: null,
+        pdfStorageKey: null,
+      })
+
+      // The bucket refuses: nothing at all changes on the row.
+      await assert.rejects(
+        deliverDocument({
+          payload,
+          collection,
+          id,
+          port,
+          write: async () => {
+            throw new Error('synthetic storage failure')
+          },
+        }),
+        /synthetic storage failure/u,
+      )
+      assert.deepEqual(await state(collection, id), before)
+
+      // The PDF is missing: it is stored, and nothing else is written.
+      const first = await deliverDocument({
+        payload,
+        collection,
+        id,
+        port,
+        write,
+      })
+
+      assert.equal(first.delivered, false)
+      assert.equal(first.reason, 'EMAIL_DISABLED')
+      assert.equal(first.pdfStored, true)
+      assert.ok(first.storageKey)
+      assert.deepEqual(await state(collection, id), {
+        ...before,
+        pdfStorageKey: first.storageKey,
+      })
+
+      // The PDF is there: the provider is not asked again and the answer is
+      // the same, however often the call comes.
+      const askedBefore = asked.length
+
+      for (let call = 0; call < 3; call += 1) {
+        assert.deepEqual(
+          await deliverDocument({ payload, collection, id, port, write }),
+          {
+            delivered: false,
+            pdfStored: false,
+            storageKey: first.storageKey,
+            reason: 'EMAIL_DISABLED',
+          },
+        )
+      }
+
+      assert.equal(asked.length, askedBefore)
+      assert.deepEqual(asked.slice(-2), [documentId, documentId])
+      assert.deepEqual(await state(collection, id), {
+        ...before,
+        pdfStorageKey: first.storageKey,
+      })
+    }
+
+    assert.equal(stored.size, 2)
+
+    // Nothing reached the sender, and nothing left this computer.
+    assert.deepEqual(
+      logged.slice(from).filter((line) => line.includes('email.disabled')),
+      [],
+    )
+    assert.deepEqual(outside, [])
+
+    // While e-mail is off the sweep now leaves both documents alone: each has
+    // its PDF and only waits for its e-mail.
+    for (const [collection, id] of documents) {
+      const swept = await payload.find({
+        collection,
+        depth: 0,
+        overrideAccess: true,
+        where: {
+          and: [
+            { id: { equals: id } },
+            sweepWhere({ maxAttempts: 8, emailAvailable: false }),
+          ],
+        },
+      })
+
+      assert.equal(swept.totalDocs, 0)
+    }
   })
 
   it('an address change of a verified account asks the current address and changes nothing', async () => {
