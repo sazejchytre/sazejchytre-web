@@ -45,7 +45,7 @@ export const PUBLIC_ROUTES: readonly PublicRoute[] = [
     priority: 0.9,
     changeFrequency: 'daily',
     summary:
-      'Úvodní stránka: co služba dělá, veřejná historie výsledků a ukázka rozborů.',
+      'Úvodní stránka: co služba dělá, veřejná historie výsledků a nejnovější zveřejněný tip.',
   },
   {
     // Higher than the home page on purpose. It is the evidence, and it is the
@@ -62,16 +62,14 @@ export const PUBLIC_ROUTES: readonly PublicRoute[] = [
     indexable: true,
     priority: 0.8,
     changeFrequency: 'monthly',
-    summary:
-      'Plánované ceny jednoho předplatného. Zatím se nedá objednat.',
+    summary: 'Cena jednoho předplatného a co obsahuje.',
   },
   {
     path: '/kontakt',
     indexable: true,
     priority: 0.5,
     changeFrequency: 'yearly',
-    summary:
-      'Kontaktní údaje a identifikace provozovatele.',
+    summary: 'Kontaktní údaje a identifikace provozovatele.',
   },
   {
     path: '/metodika',
