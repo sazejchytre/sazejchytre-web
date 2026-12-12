@@ -726,7 +726,7 @@ describe('fonts: self-hosted, swap, Archivo 800 static only', () => {
     assert.notDeepEqual(archivoProblems(base({}).slice(0, 1)), [])
   })
 
-  it('swaps every face and preloads only the latin subsets of Archivo and Geist', () => {
+  it('swaps every face and preloads only Archivo, the typeface of the headings', () => {
     for (const call of calls) assert.equal(call.display, 'swap')
 
     const preloads = [
@@ -737,11 +737,7 @@ describe('fonts: self-hosted, swap, Archivo 800 static only', () => {
       .filter((match) => match[2] === 'true')
       .map((match) => match[1])
 
-    assert.deepEqual(preloads.sort(), [
-      'archivoLatin',
-      'archivoLatinExt',
-      'geistLatin',
-    ])
+    assert.deepEqual(preloads.sort(), ['archivoLatin', 'archivoLatinExt'])
   })
 
   it('loads Geist and Geist Mono at 400, 500, 600 and 700 only', () => {
