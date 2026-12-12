@@ -16,7 +16,10 @@
  * Below 64rem each tip becomes three lines (DESIGN.md rule 60) through
  * `history.css`: match and profit, tip and odds, date and result. A CSS
  * `display` other than `table` takes the table meaning away from a screen
- * reader, so every part states its role.
+ * reader, so every part states its role. No heading or cell is ever
+ * `display: none`: the ones a phone does not show are hidden visually only, so
+ * each cell stays under its own heading. The small labels that repeat a
+ * hidden cell for the eye (`history-mobile-label`) are `aria-hidden`.
  *
  * Horizontal scrolling across nine columns is explicitly not acceptable: a
  * reader would have to scroll right to see whether a tip won and left again
@@ -229,7 +232,10 @@ export const TipsTable = ({
                 {formatDate(row.publishedAt)}
               </time>
             ) : null}
-            <span className="history-mobile-label"> · {row.sportName}</span>
+            <span className="history-mobile-label" aria-hidden="true">
+              {' '}
+              · {row.sportName}
+            </span>
           </td>
 
           <td role="cell" data-col="sport">
@@ -269,11 +275,11 @@ export const TipsTable = ({
 
           <td role="cell" data-col="odds" data-align="end">
             <span className="text-data-sm">
-              <span className="history-mobile-label">
+              <span className="history-mobile-label" aria-hidden="true">
                 {HISTORY_COPY.oddsShort}{' '}
               </span>
               {formatOdds(row.oddsThousandths)}
-              <span className="history-mobile-label">
+              <span className="history-mobile-label" aria-hidden="true">
                 {' · '}
                 {HISTORY_COPY.stakeShort} {formatStakeUnits(row.stakeUnits)}
               </span>

@@ -26,6 +26,8 @@ import {
   filterArchiveRows,
   hasActiveFilter,
   parseArchiveQuery,
+  recordRowsHref,
+  ROWS_ANCHOR,
   sortArchiveRows,
 } from '@/lib/tips/archive'
 import { loadAllSettledTips, loadSportsWithTips } from '@/lib/tips/loader'
@@ -186,7 +188,12 @@ export default async function HistoryPage({
             lead={period ? periodLabel(period.first, period.last) : undefined}
             action={
               <div className="flex flex-wrap gap-3">
-                <Button href="#tipy" variant="ghost">
+                {/* Every row the figures count, not the filtered view
+                    (DESIGN.md rule 49). */}
+                <Button
+                  href={recordRowsHref('/historie', query)}
+                  variant="ghost"
+                >
                   {HISTORY_COPY.toRows}
                 </Button>
                 <Button href="/metodika" variant="ghost">
@@ -258,7 +265,7 @@ export default async function HistoryPage({
           </Card>
 
           <Section
-            id="tipy"
+            id={ROWS_ANCHOR}
             title={t('table.heading')}
             as="h2"
             lead={

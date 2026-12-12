@@ -79,6 +79,69 @@ test.describe('public history', () => {
     await expect(rows(page)).toHaveCount(all)
   })
 
+  test('the chart is the whole record under every result filter', async ({
+    page,
+  }) => {
+    const chart = () =>
+      page
+        .locator('main svg[role="img"]')
+        .first()
+        .evaluate((svg) => svg.outerHTML)
+
+    await open(page)
+    const whole = await chart()
+
+    expect(whole.length).toBeGreaterThan(0)
+
+    for (const result of ['vyhra', 'prohra', 'vraceno']) {
+      await open(page, `/historie?vysledek=${result}`)
+      expect(await chart()).toBe(whole)
+    }
+  })
+
+  test('the figures link to every row they count, not the filtered view', async ({
+    page,
+  }) => {
+    // DESIGN.md rule 49.
+    await open(page)
+
+    const all = await rows(page).count()
+    const before = await figures(page)
+
+    await open(page, '/historie?vysledek=vyhra')
+    expect(await rows(page).count()).toBeLessThan(all)
+
+    const toRows = page.getByRole('link', { name: 'Přejít na tipy' })
+
+    await expect(toRows).toHaveAttribute('href', '/historie#tipy')
+    await toRows.click()
+    await expect(page).not.toHaveURL(/vysledek=/u)
+    await expect(rows(page)).toHaveCount(all)
+    expect(await figures(page)).toBe(before)
+  })
+
+  test('a phone keeps every cell under its own heading for assistive tech', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 900 })
+    await open(page)
+
+    const table = page.getByRole('table')
+    const headings = table.getByRole('columnheader')
+
+    // Hidden from sight is fine; hidden from the accessibility tree is not.
+    await expect(headings).toHaveCount(9)
+    for (const name of ['Zápas', 'Tip', 'Výsledek']) {
+      await expect(table.getByRole('columnheader', { name })).toHaveCount(1)
+    }
+
+    const count = await rows(page).count()
+
+    for (let index = 0; index < count; index += 1) {
+      await expect(rows(page).nth(index).getByRole('cell')).toHaveCount(9)
+    }
+  })
+
   test('an unknown result lists everything', async ({ page }) => {
     await open(page)
 

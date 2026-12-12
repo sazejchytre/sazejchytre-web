@@ -397,3 +397,18 @@ export const archiveQueryString = (query: ArchiveQuery): string => {
 
   return encoded === '' ? '' : `?${encoded}`
 }
+
+/** The `id` of the table section, the target of the summary figures' link. */
+export const ROWS_ANCHOR = 'tipy'
+
+/**
+ * Where the summary figures link to: the rows they are computed from
+ * (DESIGN.md rule 49).
+ *
+ * The figures always cover the whole record (D-027 point 3), so the link drops
+ * an active filter. A plain `#tipy` would keep `?vysledek=vyhra` in the URL and
+ * land on the wins alone, under figures that count the losses too. The sort is
+ * kept: it reorders the same rows and changes no figure.
+ */
+export const recordRowsHref = (basePath: string, query: ArchiveQuery): string =>
+  `${basePath}${archiveQueryString({ ...query, filter: EMPTY_FILTER })}#${ROWS_ANCHOR}`

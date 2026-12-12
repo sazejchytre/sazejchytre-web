@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 
 const html = execFileSync(
@@ -71,7 +72,46 @@ describe('history table', () => {
     assert.match(html, /aria-sort="descending"/u)
   })
 
+  it('puts every cell under its own heading, nine of each', () => {
+    // A phone stacks the row, but a screen reader still reads a table: the
+    // n-th cell is announced under the n-th heading.
+    assert.equal((html.match(/role="columnheader"/gu) ?? []).length, 9)
+    assert.equal(
+      bodyRows.every((row) => (row.match(/role="cell"/gu) ?? []).length === 9),
+      true,
+    )
+  })
+
+  it('hides the phone-only labels from assistive tech', () => {
+    // They repeat, for the eye, a cell a screen reader already reads.
+    const labels = html.match(/<span[^>]*history-mobile-label[^>]*>/gu) ?? []
+
+    assert.equal(labels.length, 9)
+    assert.equal(
+      labels.every((tag) => tag.includes('aria-hidden="true"')),
+      true,
+    )
+  })
+
   it('says which odds it shows', () => {
     assert.match(html, /v době zveřejnění/u)
+  })
+})
+
+describe('history table styles', () => {
+  const css = readFileSync('src/components/history/history.css', 'utf8')
+  const rules = [
+    ...css.replaceAll(/\/\*.*?\*\//gsu, '').matchAll(/([^{}]+)\{([^{}]*)\}/gu),
+  ]
+
+  it('never removes a heading or a cell with display: none', () => {
+    // display: none takes the element out of the accessibility tree, and the
+    // remaining cells would then sit under the wrong headings.
+    const offending = rules
+      .filter(([, , body]) => /display:\s*none/u.test(body ?? ''))
+      .map(([, selector]) => (selector ?? '').trim())
+      .filter((selector) => /(^|[\s,>])(th|td)\b/u.test(selector))
+
+    assert.deepEqual(offending, [])
   })
 })

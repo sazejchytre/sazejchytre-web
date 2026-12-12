@@ -9,6 +9,7 @@ import {
   filterArchiveRows,
   hasActiveFilter,
   parseArchiveQuery,
+  recordRowsHref,
   sortArchiveRows,
 } from './archive.ts'
 
@@ -379,5 +380,39 @@ describe('hasActiveFilter', () => {
     assert.equal(hasActiveFilter({ ...EMPTY_FILTER, from: '2026-03-01' }), true)
     assert.equal(hasActiveFilter({ ...EMPTY_FILTER, to: '2026-03-01' }), true)
     assert.equal(hasActiveFilter({ ...EMPTY_FILTER, result: 'prohra' }), true)
+  })
+})
+
+describe('recordRowsHref', () => {
+  // DESIGN.md rule 49: the summary figures link to the rows they are computed
+  // from. They cover the whole record, so a filtered view is the wrong target.
+  it('drops an active result filter', () => {
+    const query = parseArchiveQuery({ vysledek: 'vyhra' })
+
+    assert.equal(hasActiveFilter(query.filter), true)
+    assert.equal(recordRowsHref('/historie', query), '/historie#tipy')
+  })
+
+  it('drops every filter and keeps the sort', () => {
+    const query = parseArchiveQuery({
+      vysledek: 'prohra',
+      sport: 'HOCKEY',
+      od: '2026-03-01',
+      do: '2026-03-31',
+      razeni: 'odds',
+      smer: 'asc',
+    })
+
+    assert.equal(
+      recordRowsHref('/historie', query),
+      '/historie?razeni=odds&smer=asc#tipy',
+    )
+  })
+
+  it('is the plain anchor on the default view', () => {
+    assert.equal(
+      recordRowsHref('/historie', parseArchiveQuery({})),
+      '/historie#tipy',
+    )
   })
 })
