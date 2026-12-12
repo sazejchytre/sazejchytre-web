@@ -25,6 +25,10 @@
 import { z } from 'zod'
 
 import { BILLING_PROVIDERS } from './billing/constants.ts'
+import {
+  STRIPE_SECRET_KEY_FORMAT_ERROR,
+  isStripeSecretKey,
+} from './billing/stripe/key-format.ts'
 import { formatEnvIssues } from './env-format.ts'
 
 /* -------------------------------------------------------------------------- */
@@ -152,15 +156,18 @@ const serverEnvSchema = z.object({
   /**
    * Secret API key. No default, like every secret here.
    *
-   * The `sk_` prefix is checked but `sk_live_` is NOT rejected: production has
-   * to be able to hold a live key. Telling test from live is a *runtime*
-   * decision, made by `isLiveStripeKey` — a schema that refused live keys
-   * would simply be wrong the day this goes live, and a schema that ignored
-   * the distinction would let a reconciliation script run against real
-   * customers by accident.
+   * A secret (`sk_`) or, preferably, a restricted (`rk_`) key that holds only
+   * the permissions the application uses (listed in `.env.example`). The
+   * format rule and its reasons live in `billing/stripe/key-format.ts`.
+   *
+   * Live keys are NOT rejected: production has to be able to hold one.
+   * Telling test from live is a *runtime* decision, made by `isLiveStripeKey`
+   * — a schema that refused live keys would simply be wrong the day this goes
+   * live, and a schema that ignored the distinction would let a
+   * reconciliation script run against real customers by accident.
    */
-  STRIPE_SECRET_KEY: secret(10).refine((value) => value.startsWith('sk_'), {
-    error: 'must be a Stripe secret key (sk_test_… or sk_live_…)',
+  STRIPE_SECRET_KEY: secret(10).refine(isStripeSecretKey, {
+    error: STRIPE_SECRET_KEY_FORMAT_ERROR,
   }),
 
   /** Publishable key, used by the Payment Element in step 5. Not a secret. */

@@ -38,6 +38,7 @@ import Stripe from 'stripe'
 import { env } from '../../env.ts'
 import { publicEnv } from '../../env.public.ts'
 import { BillingConfigurationError } from '../port.ts'
+import { isLiveStripeKey } from './key-format.ts'
 
 /**
  * The pinned Stripe API version.
@@ -53,17 +54,11 @@ const APP_INFO: Stripe.AppInfo = {
 }
 
 /**
- * Is this a live-mode key?
- *
- * Used by the product reconciliation script, which refuses to touch live data
- * without an explicit confirmation flag. Deliberately a runtime check rather
- * than something the env schema enforces: production genuinely needs a live
- * key, so a schema that rejected one would simply be wrong, and a schema that
- * ignored the distinction would let a script meant for test mode rewrite real
- * prices.
+ * Is this a live-mode key? Defined in `key-format.ts`, which imports nothing
+ * and can be unit-tested without a server environment; re-exported here so
+ * its callers keep importing it from the client module.
  */
-export const isLiveStripeKey = (key: string): boolean =>
-  /^(?:sk|rk|pk)_live_/.test(key)
+export { isLiveStripeKey }
 
 /** True when the configured secret key is a live-mode key. */
 export const isLiveMode = (): boolean => isLiveStripeKey(env.STRIPE_SECRET_KEY)
