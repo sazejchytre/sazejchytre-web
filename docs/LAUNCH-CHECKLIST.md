@@ -14,7 +14,7 @@ stays private (SC-017 private mode) and the launch moves.
 - [ ] SC-015 merged: operator identity filled from the register, `OPERATOR_DETAILS_CONFIRMED = true`, footer renders in a production build
 - [ ] SC-004 Phase A items closed (details in the private tracker)
 - [ ] SC-017 merged: the launch-scope gate and the private mode both proven by tests
-- [ ] SC-019 merged: no production traffic without a verified administrator, at boot and at request time
+- [ ] SC-019 merged: no production traffic without a usable administrator, at boot and at request time
 - [ ] SC-026 merged: the administration area requires a second factor (route named in D-015)
 - [ ] SC-022 merged: fixture and test data cannot reach the production record
 - [ ] SC-023 merged: the published-record invariants hold at the database level
@@ -36,13 +36,15 @@ stays private (SC-017 private mode) and the launch moves.
 - [ ] Client-address handling behind the proxy verified on staging (SC-004 test procedure)
 - [ ] Cron jobs replaced on the server and one run of each logged
 - [ ] Uptime monitor alerting to a real phone/email
-- [ ] Nightly DB dump job ran once; **restore drill done** (date, duration: ____ )
+- [ ] Nightly DB dump job ran once; **restore drill done** (date, duration: ____ ); the restored staging server started with a usable administrator, or refused with exit code 78 until `admin-access.ts status` and `verify` or `recover` made one usable
 - [ ] Rollback to previous image tested on staging
 - [ ] DNS switched; old Vercel deployment disabled after verification
 
 ### Content
 
-- [ ] Admin account for the operator with 2FA
+- [ ] Owner administrator created with the private initialization step (`docs/DEPLOYMENT.md`, "First administrator") before the host was reachable; exit code 0 and `commit confirmed` in the output; command output recorded in the private tracker (date: ____ )
+- [ ] Production server log shows `[admin-presence] usable administrator present` after the deploy, and `/healthz` answers 200
+- [ ] Second factor enforced for the owner administrator account on every administrator entry point (SC-026, route named in D-015): ____
 - [ ] Methodology page complete
 - [ ] No placeholder, lorem ipsum or invented number anywhere (manual pass)
 
