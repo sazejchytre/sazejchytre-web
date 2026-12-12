@@ -2,16 +2,15 @@
  * Rows, filters and sorting for the public archive. PURE.
  *
  * ──────────────────────────────────────────────────────────────────────────
- * THE FILTER CANNOT EXCLUDE A LOSS. BY CONSTRUCTION.
+ * THE FILTER CHOOSES ROWS. IT NEVER CHANGES A FIGURE.
  *
- * `ArchiveFilter` has three fields — sport, from, to — and there is no fourth.
- * Not "there is no fourth in the UI": there is no fourth in the TYPE, so a
- * result filter cannot be added by a component, passed through a query string
- * or sneaked in as an option. A history from which the losses can be filtered
- * out proves nothing, and the only durable way to guarantee that is for the
- * capability to be absent rather than unused.
+ * A reader may list only wins, only losses or only returned tips (owner
+ * decision of 2026-12-03, DESIGN.md rule 58). Until then this module had no
+ * result filter at all, so that a record could not be trimmed to its wins.
+ * What protects the record now:
  *
- * Two consequences follow, and both are deliberate:
+ *   - THE DEFAULT LISTS EVERYTHING. `EMPTY_FILTER` has no result, and a value
+ *     that is not known is read as "no result filter", never as a guess.
  *
  *   - A filter narrows WHICH ROWS ARE LISTED. It never touches the headline
  *     figures, which come from `publicTrackRecord` over the unfiltered set.
@@ -169,12 +168,19 @@ const timeOf = (value: Date | string | null): number => {
 /* Filtering                                                                  */
 /* -------------------------------------------------------------------------- */
 
-/**
- * THE WHOLE FILTER. Sport and a date range. Nothing else, ever.
- *
- * If you are here to add `result`, read the module header first: the omission
- * is the feature.
- */
+/** Results a reader can list on their own, by their name in the URL. */
+export const RESULT_FILTERS = {
+  vyhra: 'WON',
+  prohra: 'LOST',
+  vraceno: 'VOID',
+} as const satisfies Record<string, TipResult>
+
+export type ResultFilter = keyof typeof RESULT_FILTERS
+
+const isResultFilter = (value: string | null): value is ResultFilter =>
+  value !== null && Object.hasOwn(RESULT_FILTERS, value)
+
+/** The whole filter. Every field is optional, and empty means all rows. */
 export type ArchiveFilter = {
   /** Sport code, or null for all sports. */
   sport: string | null
@@ -182,9 +188,16 @@ export type ArchiveFilter = {
   from: string | null
   /** Inclusive, `YYYY-MM-DD`. */
   to: string | null
+  /** One result only, or null for all of them. */
+  result: ResultFilter | null
 }
 
-export const EMPTY_FILTER: ArchiveFilter = { sport: null, from: null, to: null }
+export const EMPTY_FILTER: ArchiveFilter = {
+  sport: null,
+  from: null,
+  to: null,
+  result: null,
+}
 
 const isDateOnly = (value: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(value)
 
@@ -221,12 +234,7 @@ const pragueBoundary = (date: string, end: boolean): number | null => {
   return base - offsetHours * 60 * 60 * 1000
 }
 
-/**
- * Apply the filter.
- *
- * Note what this function CANNOT do: it has no access to `row.result`, which
- * is not a discipline — the filter it is given has nowhere to express one.
- */
+/** The rows the filter lists. The rows themselves are never changed. */
 export const filterArchiveRows = (
   rows: readonly ArchiveRow[],
   filter: ArchiveFilter,
@@ -236,6 +244,10 @@ export const filterArchiveRows = (
 
   return rows.filter((row) => {
     if (filter.sport && row.sportCode !== filter.sport) {
+      return false
+    }
+
+    if (filter.result && row.result !== RESULT_FILTERS[filter.result]) {
       return false
     }
 
@@ -288,10 +300,8 @@ const comparators: Readonly<
  * date tie-break is belt and braces — but a table where two equal stakes
  * swap places between renders looks like data changing under the reader.
  *
- * There is deliberately no `result` comparator. Sorting by result is not the
- * same as filtering by it — every row is still present — but it is one
- * keystroke from a screenshot showing nothing but wins, and the result column
- * is already grouped visually by its own colour and glyph.
+ * There is no `result` comparator: the filter lists one result on request, and
+ * the result column is already grouped visually by its own colour and glyph.
  */
 export const sortArchiveRows = (
   rows: readonly ArchiveRow[],
@@ -342,25 +352,29 @@ export const parseArchiveQuery = (
   const sportParam = first(params.sport)
   const fromParam = first(params.od)
   const toParam = first(params.do)
+  const resultParam = first(params.vysledek)
 
   return {
     sort: isSortKey(sortParam) ? sortParam : DEFAULT_SORT,
     direction: directionParam === 'asc' ? 'asc' : DEFAULT_DIRECTION,
-    // Spread over EMPTY_FILTER rather than listing the three fields: if a
-    // fourth ever appeared, this would carry its default instead of silently
-    // dropping it.
+    // Spread over EMPTY_FILTER: a field added later carries its default here
+    // instead of being silently dropped.
     filter: {
       ...EMPTY_FILTER,
       sport: sportParam,
       from: fromParam && isDateOnly(fromParam) ? fromParam : null,
       to: toParam && isDateOnly(toParam) ? toParam : null,
+      result: isResultFilter(resultParam) ? resultParam : null,
     },
   }
 }
 
 /** Is any filter active? Drives the "showing X of Y" note. */
 export const hasActiveFilter = (filter: ArchiveFilter): boolean =>
-  filter.sport !== null || filter.from !== null || filter.to !== null
+  filter.sport !== null ||
+  filter.from !== null ||
+  filter.to !== null ||
+  filter.result !== null
 
 /**
  * A query string for a sort link, preserving the active filter.
@@ -377,8 +391,24 @@ export const archiveQueryString = (query: ArchiveQuery): string => {
   if (query.filter.sport) params.set('sport', query.filter.sport)
   if (query.filter.from) params.set('od', query.filter.from)
   if (query.filter.to) params.set('do', query.filter.to)
+  if (query.filter.result) params.set('vysledek', query.filter.result)
 
   const encoded = params.toString()
 
   return encoded === '' ? '' : `?${encoded}`
 }
+
+/** The `id` of the table section, the target of the summary figures' link. */
+export const ROWS_ANCHOR = 'tipy'
+
+/**
+ * Where the summary figures link to: the rows they are computed from
+ * (DESIGN.md rule 49).
+ *
+ * The figures always cover the whole record (D-027 point 3), so the link drops
+ * an active filter. A plain `#tipy` would keep `?vysledek=vyhra` in the URL and
+ * land on the wins alone, under figures that count the losses too. The sort is
+ * kept: it reorders the same rows and changes no figure.
+ */
+export const recordRowsHref = (basePath: string, query: ArchiveQuery): string =>
+  `${basePath}${archiveQueryString({ ...query, filter: EMPTY_FILTER })}#${ROWS_ANCHOR}`

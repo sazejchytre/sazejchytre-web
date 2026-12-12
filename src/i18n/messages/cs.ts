@@ -209,6 +209,20 @@ export const cs = {
     lead: 'Každý vyhodnocený tip, jak byl zveřejněn. Řazení a filtry nic neskrývají — prohry z výběru vypadnout nemohou.',
     sampleSize: 'Vzorek: {count} vyhodnocených tipů',
     asOf: 'Stav k {date}',
+    /** The lead the page shows since the result filter (D-027 point 3). */
+    recordLead:
+      'Každý vyhodnocený tip, jak byl zveřejněn, včetně proher. Filtr mění jen to, které tipy vidíte v tabulce.',
+    /** Below 30 settled tips (DESIGN.md rule 51). The noun follows the number. */
+    smallSample:
+      'Malý vzorek: {count, plural, one {# vyhodnocený tip} few {# vyhodnocené tipy} other {# vyhodnocených tipů}}. Z tak malého počtu se výsledky nedají spolehlivě posoudit.',
+    /** Publication period of the record. Non-breaking spaces keep "až" with its dates. */
+    period: '{first} až {last}',
+    emptyTitle: 'Zatím žádné vyhodnocené analýzy',
+    emptyBody:
+      'Až nějakou vyhodnotíme, najdete tu všechny výsledky, i ty prohrané.',
+    /** From the summary figures to every row they count (DESIGN.md rule 49). */
+    toRowsCta: 'Přejít na tipy',
+    howWeCountCta: 'Jak to počítáme',
     chart: {
       heading: 'Kumulativní zisk',
       /** No smoothing, no cropping: the drawdowns are the point. */
@@ -235,6 +249,11 @@ export const cs = {
       },
       sortAscending: 'Řadit vzestupně',
       sortDescending: 'Řadit sestupně',
+      /** Follows the caption: which odds the table shows (DESIGN.md rule 54). */
+      oddsNote: 'Kurz je ten, který platil v době zveřejnění.',
+      /** Phone-only prefixes on the odds line, hidden from assistive tech. */
+      oddsShort: 'kurz',
+      stakeShort: 'sázka',
       empty: 'Pro zvolený filtr nejsou žádné tipy.',
       /** Shown when a filter is active, so the full sample is never hidden. */
       filteredNotice:
@@ -248,9 +267,17 @@ export const cs = {
       to: 'Do',
       apply: 'Použít filtr',
       reset: 'Zrušit filtr',
-      /** There is deliberately no "result" filter. See the page component. */
+      /** The result filter (D-027 point 3, DESIGN.md rule 58). */
+      result: 'Výsledek',
+      allResults: 'Všechny výsledky',
+      resultNote:
+        'Filtr mění jen tabulku. Čísla a graf se vždy počítají z celé historie.',
+      /**
+       * Listed in llms.txt. The result filter narrows the list only (D-027
+       * point 3); the key keeps its name so the route stays untouched.
+       */
       noResultFilterNote:
-        'Filtrovat podle výsledku nejde záměrně: historie, ze které lze odfiltrovat prohry, nedokazuje nic.',
+        'Filtr podle výsledku mění jen výpis tipů. Prohry zůstávají v číslech i v grafu vždy, protože se počítají z celé historie.',
     },
     methodology: {
       heading: 'Jak počítáme ROI',
