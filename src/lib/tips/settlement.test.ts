@@ -309,8 +309,9 @@ describe('tipResult', () => {
  *                                                   total    = +5.75
  *
  *  THE VOID RULE: tip #6 is void overall, so its stake was returned and
- *  nothing was at risk. It leaves BOTH sides of the ROI fraction. It is still
- *  counted as settled, still counted as void, and still in the average price.
+ *  nothing was at risk. It leaves BOTH sides of the ROI fraction, and the
+ *  average odds (D-025: over W and L). It is still counted in the tips and
+ *  as returned.
  *
  *  Note that #10 is NOT affected. It has a void LEG, but the tip itself won,
  *  so its stake was at risk and it counts in full.
@@ -326,10 +327,17 @@ describe('tipResult', () => {
  *  void = #6                                         = 1
  *  settled = 10  (the void is counted, not hidden)
  *
- *  combined prices (thousandths):
- *    2000, 1800, 1500, 2500, 3000, 1900, 1950, 2200,
- *    1500×2000÷1000 = 3000, 2000×1800÷1000 = 3600
- *    sum = 23450,  mean = 23450 ÷ 10                 = 2345  (2.345)
+ *  settlement prices over W and L (thousandths), a void leg at 1.000:
+ *    2000, 1800, 1500, 2500, 3000, 1950, 2200,
+ *    1500×2000÷1000 = 3000, #10 2000×1.000 = 2000
+ *    sum = 19950,  mean = 19950 ÷ 9 = 2216.67        → 2217  (2.217)
+ *
+ *  hit rate = 6 ÷ 9 = 66.667%                        → 6667 bps
+ *
+ *  cumulative profit in order (hundredths):
+ *    200, 280, −20, −120, 280, 280, 375, 275, 475, 575
+ *    largest fall from a running peak: 280 → −120    = 400
+ *  longest losing run: #3, #4                        = 2
  *
  *  closing odds exist on #1 and #2 only:
  *    #1 taken 2.000, closed 1.900 → (2000−1900)÷1900 = +0.0526316
@@ -431,7 +439,11 @@ describe('trackRecord — the worked example', () => {
     assert.equal(record.stakedUnits, 15)
     assert.equal(record.profitHundredths, 575, '+5.75 units')
     assert.equal(record.roiBasisPoints, 3833, '38.33333% → 3833 bps')
-    assert.equal(record.averageOddsThousandths, 2345, 'mean price 2.345')
+    assert.equal(record.averageOddsThousandths, 2217, 'mean settlement price 2.217 over W and L')
+    assert.equal(record.decided, 9)
+    assert.equal(record.hitRateBasisPoints, 6667)
+    assert.equal(record.drawdownHundredths, 400)
+    assert.equal(record.longestLosingRun, 2)
     assert.equal(record.closingLineValueBasisPoints, 263)
     assert.equal(record.closingLineSampleSize, 2)
   })
@@ -593,8 +605,9 @@ describe('trackRecord — edges', () => {
     // result out of an absence of one.
     assert.equal(record.roiBasisPoints, null)
 
-    // The price we took is still a fact about the selection.
-    assert.equal(record.averageOddsThousandths, 2000)
+    // D-025: the average odds are over W and L only; a returned tip has none.
+    assert.equal(record.averageOddsThousandths, null)
+    assert.equal(record.hitRateBasisPoints, null)
   })
 
   it('keeps a void LEG inside a winning accumulator in the ROI', () => {
@@ -677,5 +690,81 @@ describe('trackRecord — edges', () => {
     )
 
     assert.equal(record.settled, 0)
+  })
+})
+
+describe('trackRecord — D-025 figures and counts', () => {
+  const tip = (
+    id: number,
+    status: TrackRecordTip['status'],
+    outcome: Parameters<typeof leg>[0],
+    extra: Partial<TrackRecordTip> = {},
+  ): TrackRecordTip => ({
+    id,
+    sportCode: 'FOOTBALL',
+    status,
+    publishedAt: `2026-04-${String(id).padStart(2, '0')}T10:00:00.000Z`,
+    settledAt: `2026-04-${String(id).padStart(2, '0')}T20:00:00.000Z`,
+    stakeUnits: 1,
+    selections: [leg(outcome, 2000)],
+    verdict: 'VALID',
+    ...extra,
+  })
+
+  it('counts a VOIDED tip and a SETTLED void once each as returned, and nothing else', () => {
+    const record = trackRecord([
+      tip(1, 'SETTLED', 'WON'),
+      tip(2, 'VOIDED', 'PENDING'),
+      tip(3, 'SETTLED', 'VOID'),
+      tip(4, 'SETTLED', 'LOST'),
+    ])
+
+    assert.equal(record.settled, 4, 'W + L + R')
+    assert.equal(record.void, 2, 'returned: one VOIDED, one SETTLED void')
+    assert.equal(record.won + record.lost + record.void, record.settled, 'disjoint')
+    assert.equal(record.stakedUnits, 2)
+    assert.equal(record.profitHundredths, 0)
+    assert.equal(record.averageOddsThousandths, 2000)
+  })
+
+  it('lets no unverified record move any figure, and counts each verdict on its own', () => {
+    const valid = [tip(1, 'SETTLED', 'WON'), tip(2, 'SETTLED', 'LOST')]
+    const base = trackRecord(valid)
+    const record = trackRecord([
+      ...valid,
+      tip(3, 'SETTLED', 'WON', { verdict: 'LATE' }),
+      tip(4, 'SETTLED', 'WON', { verdict: 'OBSERVER_GAP' }),
+      tip(5, 'SETTLED', 'LOST', { verdict: 'PRE_VERIFICATION' }),
+      tip(6, 'VOIDED', 'PENDING', { verdict: 'LATE' }),
+      tip(7, 'CANCELLED', 'PENDING'),
+      tip(8, 'CANCELLED', 'PENDING', { verdict: 'OBSERVER_GAP' }),
+      tip(9, 'PUBLISHED', 'PENDING'),
+    ])
+
+    const figures = (r: typeof record) => {
+      const { cancelled: _c, pending: _p, late: _l, observerGap: _g, preVerification: _v, ...rest } = r
+      return rest
+    }
+    assert.deepEqual(figures(record), figures(base))
+    assert.equal(record.late, 2)
+    assert.equal(record.observerGap, 2)
+    assert.equal(record.preVerification, 1)
+    assert.equal(record.cancelled, 1, 'only the VALID cancellation')
+    assert.equal(record.pending, 1)
+  })
+
+  it('computes drawdown and the losing run in settlement order, a return neither adding nor breaking', () => {
+    const record = trackRecord([
+      // Listed out of order on purpose: settlement order decides.
+      tip(4, 'SETTLED', 'LOST'),
+      tip(1, 'SETTLED', 'WON'),
+      tip(3, 'VOIDED', 'PENDING'),
+      tip(2, 'SETTLED', 'LOST'),
+      tip(5, 'SETTLED', 'WON'),
+    ])
+
+    // +100, −100, (0), −100, +100: peak 100, trough −100.
+    assert.equal(record.drawdownHundredths, 200)
+    assert.equal(record.longestLosingRun, 2, 'the return between the losses does not break the run')
   })
 })

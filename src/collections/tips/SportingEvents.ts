@@ -2,6 +2,11 @@ import type { CollectionBeforeValidateHook, CollectionConfig } from 'payload'
 import { APIError } from 'payload'
 
 import { canAccessAdminPanel, isAdmin } from '@/lib/access'
+import {
+  attributeEventChange,
+  blockDependedReferenceDeletion,
+  guardParentReference,
+} from '@/lib/tips/immutability'
 import { EVENT_STATUSES, toOptions } from '@/lib/tips/constants'
 
 /**
@@ -118,6 +123,36 @@ export const SportingEvents: CollectionConfig = {
       index: true,
     },
     {
+      name: 'statusChangeReason',
+      type: 'textarea',
+      admin: {
+        description:
+          'Why the start or status changed. Required for a change to POSTPONED or CANCELLED after the deadline of a tip on this event, and shown publicly with every tip it affects.',
+      },
+    },
+    {
+      name: 'changedBy',
+      type: 'relationship',
+      relationTo: 'users',
+      hasMany: false,
+      admin: {
+        readOnly: true,
+        position: 'sidebar',
+        description:
+          'The administrator who made the last change, from the signed-in session. Copied by the database into the event history.',
+      },
+    },
+    {
+      name: 'startObservedAt',
+      type: 'date',
+      admin: {
+        readOnly: true,
+        position: 'sidebar',
+        description:
+          'Set by the database the first time this event is recorded as LIVE or FINISHED, and never cleared. Once set, no tip on this event can be cancelled, whatever its start time later says.',
+      },
+    },
+    {
       name: 'finalScore',
       type: 'json',
       admin: {
@@ -143,7 +178,14 @@ export const SportingEvents: CollectionConfig = {
     },
   ],
   hooks: {
-    beforeValidate: [enforceScoreMatchesStatus],
+    // A published tip keeps its own snapshot of this fixture, so names and
+    // kick-off stay editable; only re-pointing and deletion are guarded.
+    beforeValidate: [
+      guardParentReference('sporting-events'),
+      enforceScoreMatchesStatus,
+      attributeEventChange,
+    ],
+    beforeDelete: [blockDependedReferenceDeletion('sporting-events')],
   },
   labels: { singular: 'Událost', plural: 'Události' },
   timestamps: true,

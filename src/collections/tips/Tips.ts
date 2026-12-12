@@ -18,6 +18,10 @@ import {
   blockPublishedTipDeletion,
   enforceTipStatusTransition,
   lockPublishedTip,
+  requireDraftOnCreate,
+  requireOpenClaimToPublish,
+  requireSelectionToPublish,
+  snapshotStateFields,
   stampPublication,
 } from '@/lib/tips/immutability'
 
@@ -114,7 +118,7 @@ export const Tips: CollectionConfig = {
       index: true,
       admin: {
         description:
-          'Stamped by the server at publication, never accepted from the caller — "we said this before kick-off" is only a claim if we control the clock.',
+          'Stamped by the database at publication with its own clock, read after the tip and its events are locked. A value sent by the caller is refused.',
         readOnly: true,
       },
     },
@@ -204,6 +208,20 @@ export const Tips: CollectionConfig = {
       },
     },
     {
+      type: 'collapsible',
+      label: 'Snímek v okamžiku publikace',
+      admin: {
+        initCollapsed: true,
+        description:
+          'The sport as it read at publication, written by the database and frozen with the tip.',
+      },
+      fields: [
+        { name: 'snapshotSportCode', type: 'text', admin: { readOnly: true } },
+        { name: 'snapshotSportName', type: 'text', admin: { readOnly: true } },
+        ...snapshotStateFields,
+      ],
+    },
+    {
       name: 'seedMarker',
       type: 'text',
       index: true,
@@ -218,9 +236,11 @@ export const Tips: CollectionConfig = {
       // rather than as whichever content rule the new value broke.
       lockPublishedTip,
       enforceTipStatusTransition,
+      requireDraftOnCreate,
       ({ data, originalDoc }) => {
-        // A tip cannot be published without something to publish. Checked here
-        // rather than in the database because it spans two tables.
+        // A tip cannot be published without something to publish. The
+        // database refuses a publication with no selection as well;
+        // `requireSelectionToPublish` below gives the readable error.
         const becomingPublished =
           (data as { status?: string } | undefined)?.status === 'PUBLISHED' &&
           originalDoc?.status === 'DRAFT'
@@ -231,6 +251,8 @@ export const Tips: CollectionConfig = {
 
         return data
       },
+      requireSelectionToPublish,
+      requireOpenClaimToPublish,
     ],
     beforeChange: [stampPublication],
     beforeDelete: [blockPublishedTipDeletion],

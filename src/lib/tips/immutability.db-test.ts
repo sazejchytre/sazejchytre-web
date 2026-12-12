@@ -22,6 +22,7 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
 
+import type pg from 'pg'
 import { getPayload, type Payload } from 'payload'
 
 import type * as PayloadDrizzle from '@payloadcms/db-postgres/drizzle'
@@ -29,11 +30,22 @@ import type * as PayloadDrizzle from '@payloadcms/db-postgres/drizzle'
 import config from '@/payload.config'
 import { env } from '@/lib/env'
 import { openDisposableDatabase } from '@/lib/testing/disposable-database'
+import {
+  connectAs,
+  holdRecordTestLock,
+  observe,
+  siblingUrl,
+  startHeartbeat,
+} from '@/lib/tips/record-test-support'
 
 const RUN = `imm${Date.now().toString(36)}`
 const MARKER = `dbtest-${RUN}`
 
 let guard: Awaited<ReturnType<typeof openDisposableDatabase>> | undefined
+let lock: pg.Client | undefined
+let observer: pg.Client | undefined
+// Publication needs a fresh observer run (D-025), as in production.
+let heartbeat: ReturnType<typeof startHeartbeat> | undefined
 let payload: Payload
 let sql: typeof PayloadDrizzle.sql
 let sportId: number
@@ -186,6 +198,10 @@ const publish = async (tipId: number) =>
 
 before(async () => {
   guard = await openDisposableDatabase(env.DATABASE_URL)
+  lock = await holdRecordTestLock(env.DATABASE_URL)
+  observer = await connectAs(siblingUrl('DB_TEST_OBSERVER_URL', env.DATABASE_URL))
+  await observe(observer)
+  heartbeat = startHeartbeat(observer)
   payload = await getPayload({ config })
   sql = (await import('@payloadcms/db-postgres/drizzle')).sql
 
@@ -217,9 +233,10 @@ before(async () => {
       competition: competitionId,
       homeName: 'Domácí',
       awayName: 'Hosté',
-      startsAt: new Date('2026-05-01T18:00:00.000Z').toISOString(),
-      status: 'FINISHED',
-      finalScore: { home: 2, away: 1 },
+      // In the future and SCHEDULED: a tip can only be published before its
+      // event starts. Outcomes are recorded on the legs regardless.
+      startsAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      status: 'SCHEDULED',
       seedMarker: MARKER,
     },
     overrideAccess: true,
@@ -233,9 +250,8 @@ before(async () => {
       competition: competitionId,
       homeName: 'Jiní domácí',
       awayName: 'Jiní hosté',
-      startsAt: new Date('2026-05-02T18:00:00.000Z').toISOString(),
-      status: 'FINISHED',
-      finalScore: { home: 0, away: 0 },
+      startsAt: new Date(Date.now() + 8 * 24 * 60 * 60 * 1000).toISOString(),
+      status: 'SCHEDULED',
       seedMarker: MARKER,
     },
     overrideAccess: true,
@@ -246,6 +262,9 @@ before(async () => {
 
 // Published rows live for the lifetime of this disposable database.
 after(async () => {
+  await heartbeat?.stop()
+  await observer?.end().catch(() => undefined)
+  await lock?.end().catch(() => undefined)
   await guard?.end()
 })
 
@@ -446,13 +465,30 @@ describe('what MAY still change after publication', () => {
   })
 
   it('moves the tip along its legal transitions', async () => {
-    const { tipId } = await makeDraft('allowed-status')
+    const { tipId, selectionIds } = await makeDraft('allowed-status')
     await publish(tipId)
 
-    const voided = await payload.update({
+    // A void is a recorded act with a corroborated reason, never a status
+    // edit: the bookmaker voided the market, so the leg is recorded as VOID
+    // first (directly, so the tip does not settle on it), then the VOIDED
+    // event is written and the database applies the status.
+    await db().execute(
+      sql`UPDATE "tip_selections" SET "outcome" = 'VOID' WHERE "id" = ${selectionIds[0]}`,
+    )
+
+    // Written as SQL: through Payload only a signed-in administrator may
+    // close a tip, and this file has none. The record is then attributed to
+    // the writing database role.
+    await db().execute(sql`
+      INSERT INTO "tip_audit_events"
+        ("tip_id", "type", "occurred_at", "actor", "reason", "note")
+      VALUES (${tipId}, 'VOIDED', now(), 'ignored', 'MARKET_VOIDED',
+              'Sázková kancelář trh zrušila.')
+    `)
+
+    const voided = await payload.findByID({
       collection: 'tips',
       id: String(tipId),
-      data: { status: 'VOIDED' },
       overrideAccess: true,
       depth: 0,
     })

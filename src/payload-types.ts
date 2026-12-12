@@ -88,6 +88,7 @@ export interface Config {
     tips: Tip;
     'tip-selections': TipSelection;
     'tip-audit-events': TipAuditEvent;
+    'tip-corrections': TipCorrection;
     'legal-pages': LegalPage;
     'faq-entries': FaqEntry;
     'contact-submissions': ContactSubmission;
@@ -119,6 +120,7 @@ export interface Config {
     tips: TipsSelect<false> | TipsSelect<true>;
     'tip-selections': TipSelectionsSelect<false> | TipSelectionsSelect<true>;
     'tip-audit-events': TipAuditEventsSelect<false> | TipAuditEventsSelect<true>;
+    'tip-corrections': TipCorrectionsSelect<false> | TipCorrectionsSelect<true>;
     'legal-pages': LegalPagesSelect<false> | LegalPagesSelect<true>;
     'faq-entries': FaqEntriesSelect<false> | FaqEntriesSelect<true>;
     'contact-submissions': ContactSubmissionsSelect<false> | ContactSubmissionsSelect<true>;
@@ -1002,6 +1004,18 @@ export interface SportingEvent {
   startsAt: string;
   status: 'SCHEDULED' | 'LIVE' | 'FINISHED' | 'POSTPONED' | 'CANCELLED';
   /**
+   * Why the start or status changed. Required for a change to POSTPONED or CANCELLED after the deadline of a tip on this event, and shown publicly with every tip it affects.
+   */
+  statusChangeReason?: string | null;
+  /**
+   * The administrator who made the last change, from the signed-in session. Copied by the database into the event history.
+   */
+  changedBy?: (number | null) | User;
+  /**
+   * Set by the database the first time this event is recorded as LIVE or FINISHED, and never cleared. Once set, no tip on this event can be cancelled, whatever its start time later says.
+   */
+  startObservedAt?: string | null;
+  /**
    * Shape depends on the sport, e.g. { "home": 2, "away": 1 } or { "sets": [[6,4],[7,5]] }. Null until FINISHED.
    */
   finalScore?:
@@ -1052,9 +1066,9 @@ export interface Tip {
   /**
    * DRAFT → PUBLISHED → SETTLED or VOIDED. SETTLED and VOIDED are final.
    */
-  status: 'DRAFT' | 'PUBLISHED' | 'SETTLED' | 'VOIDED';
+  status: 'DRAFT' | 'PUBLISHED' | 'SETTLED' | 'VOIDED' | 'CANCELLED';
   /**
-   * Stamped by the server at publication, never accepted from the caller — "we said this before kick-off" is only a claim if we control the clock.
+   * Stamped by the database at publication with its own clock, read after the tip and its events are locked. A value sent by the caller is refused.
    */
   publishedAt?: string | null;
   /**
@@ -1119,6 +1133,16 @@ export interface Tip {
    * The partner application's own id, when the tip arrived that way. The idempotency key — see docs/tip-ingestion-contract.md.
    */
   ingestionExternalId?: string | null;
+  snapshotSportCode?: string | null;
+  snapshotSportName?: string | null;
+  /**
+   * Captured by the database at publication and frozen with the tip. If "reconstructed" is set, the value was copied from live data when this snapshot was introduced and is not a verified value at publication.
+   */
+  snapshotTakenAt?: string | null;
+  /**
+   * Captured by the database at publication and frozen with the tip. If "reconstructed" is set, the value was copied from live data when this snapshot was introduced and is not a verified value at publication.
+   */
+  snapshotReconstructed?: boolean | null;
   /**
    * Set by the development seed. Null for real data.
    */
@@ -1168,6 +1192,18 @@ export interface TipSelection {
    * When this leg got its outcome.
    */
   settledAt?: string | null;
+  snapshotHomeName?: string | null;
+  snapshotAwayName?: string | null;
+  snapshotStartsAt?: string | null;
+  snapshotCompetitionName?: string | null;
+  /**
+   * Captured by the database at publication and frozen with the tip. If "reconstructed" is set, the value was copied from live data when this snapshot was introduced and is not a verified value at publication.
+   */
+  snapshotTakenAt?: string | null;
+  /**
+   * Captured by the database at publication and frozen with the tip. If "reconstructed" is set, the value was copied from live data when this snapshot was introduced and is not a verified value at publication.
+   */
+  snapshotReconstructed?: boolean | null;
   /**
    * Set by the development seed. Null for real data.
    */
@@ -1185,13 +1221,25 @@ export interface TipAuditEvent {
   id: number;
   tip: number | Tip;
   type:
-    'CREATED' | 'PUBLISHED' | 'SELECTION_SETTLED' | 'SETTLED' | 'VOIDED' | 'CLOSING_ODDS_RECORDED' | 'EDIT_REJECTED';
+    | 'CREATED'
+    | 'PUBLISHED'
+    | 'SELECTION_SETTLED'
+    | 'SETTLED'
+    | 'VOIDED'
+    | 'CANCELLED'
+    | 'CANCELLATION_REQUESTED'
+    | 'CLOSING_ODDS_RECORDED'
+    | 'EDIT_REJECTED';
   /**
    * When it happened, as reported by whatever caused it. `createdAt` is when we stored it.
    */
   occurredAt: string;
   /**
-   * Who caused it — an admin email, or `system` for the settlement automation. Required: an unattributed change to the record is the one we would most want to trace.
+   * The administrator, taken from the signed-in session. Stable when a display name changes. Empty when the write did not come from an administrator session; the database role then identifies the writer.
+   */
+  author?: (number | null) | User;
+  /**
+   * Display identity, derived by the database: the administrator name (never an email address), or `db:<role>` for a write that did not come from an administrator session.
    */
   actor: string;
   /**
@@ -1219,9 +1267,83 @@ export interface TipAuditEvent {
     | boolean
     | null;
   /**
-   * Optional human explanation.
+   * Required for VOIDED and CANCELLATION_REQUESTED. A void reason is checked against the event status or the leg outcomes. A cancellation request is decided by the database observer: accepted only when the publication is verified and the request was observed before the deadline.
+   */
+  reason?:
+    | ('EVENT_POSTPONED' | 'EVENT_CANCELLED' | 'MARKET_VOIDED' | 'PUBLISHED_IN_ERROR' | 'MATERIAL_INFORMATION_CHANGED')
+    | null;
+  /**
+   * Human explanation. Required for VOIDED and CANCELLATION_REQUESTED, at least 10 characters, and shown publicly with the record.
    */
   note?: string | null;
+  /**
+   * Transaction time, stamped by the database.
+   */
+  recordedAt?: string | null;
+  /**
+   * The database login that wrote the event.
+   */
+  databaseRole?: string | null;
+  /**
+   * Database transaction that wrote the event. Ties a closure to the status change it records.
+   */
+  transactionId?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * Oprava zaznamenaného výsledku sázky publikovaného tipu. Záznam se jen přidává; databáze opravu provede ve stejné transakci a uloží původní hodnotu.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "tip-corrections".
+ */
+export interface TipCorrection {
+  id: number;
+  selection: number | TipSelection;
+  /**
+   * Filled in from the selection; the database checks it.
+   */
+  tip: number | Tip;
+  /**
+   * The correct outcome. A correction never changes whether a leg is decided: a pending leg stays PENDING, a decided one stays decided.
+   */
+  newOutcome: 'PENDING' | 'WON' | 'LOST' | 'VOID' | 'HALF_WON' | 'HALF_LOST';
+  /**
+   * The correct closing price, in thousandths. Leave empty to keep the recorded one.
+   */
+  newClosingOdds?: number | null;
+  /**
+   * Why the recorded value was wrong and where the correct one comes from.
+   */
+  reason: string;
+  /**
+   * The administrator, taken from the signed-in session. Stable when a display name changes. Empty when the write did not come from an administrator session; the database role then identifies the writer.
+   */
+  author?: (number | null) | User;
+  /**
+   * Display identity, derived by the database: the administrator name (never an email address), or `db:<role>` for a write that did not come from an administrator session.
+   */
+  actor: string;
+  /**
+   * Copied from the selection by the database.
+   */
+  previousOutcome: 'PENDING' | 'WON' | 'LOST' | 'VOID' | 'HALF_WON' | 'HALF_LOST';
+  /**
+   * Copied from the selection by the database.
+   */
+  previousClosingOdds?: number | null;
+  /**
+   * Transaction time, stamped by the database.
+   */
+  recordedAt: string;
+  /**
+   * The database login that wrote the correction.
+   */
+  databaseRole?: string | null;
+  /**
+   * Database transaction that wrote the correction. Ties it to the change it describes.
+   */
+  transactionId?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -1440,6 +1562,10 @@ export interface PayloadLockedDocument {
     | ({
         relationTo: 'tip-audit-events';
         value: number | TipAuditEvent;
+      } | null)
+    | ({
+        relationTo: 'tip-corrections';
+        value: number | TipCorrection;
       } | null)
     | ({
         relationTo: 'legal-pages';
@@ -1837,6 +1963,9 @@ export interface SportingEventsSelect<T extends boolean = true> {
   awayName?: T;
   startsAt?: T;
   status?: T;
+  statusChangeReason?: T;
+  changedBy?: T;
+  startObservedAt?: T;
   finalScore?: T;
   externalRefs?: T;
   seedMarker?: T;
@@ -1861,6 +1990,10 @@ export interface TipsSelect<T extends boolean = true> {
   sourcesSummary?: T;
   settledAt?: T;
   ingestionExternalId?: T;
+  snapshotSportCode?: T;
+  snapshotSportName?: T;
+  snapshotTakenAt?: T;
+  snapshotReconstructed?: T;
   seedMarker?: T;
   updatedAt?: T;
   createdAt?: T;
@@ -1880,6 +2013,12 @@ export interface TipSelectionsSelect<T extends boolean = true> {
   closingOdds?: T;
   outcome?: T;
   settledAt?: T;
+  snapshotHomeName?: T;
+  snapshotAwayName?: T;
+  snapshotStartsAt?: T;
+  snapshotCompetitionName?: T;
+  snapshotTakenAt?: T;
+  snapshotReconstructed?: T;
   seedMarker?: T;
   updatedAt?: T;
   createdAt?: T;
@@ -1892,10 +2031,35 @@ export interface TipAuditEventsSelect<T extends boolean = true> {
   tip?: T;
   type?: T;
   occurredAt?: T;
+  author?: T;
   actor?: T;
   before?: T;
   after?: T;
+  reason?: T;
   note?: T;
+  recordedAt?: T;
+  databaseRole?: T;
+  transactionId?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "tip-corrections_select".
+ */
+export interface TipCorrectionsSelect<T extends boolean = true> {
+  selection?: T;
+  tip?: T;
+  newOutcome?: T;
+  newClosingOdds?: T;
+  reason?: T;
+  author?: T;
+  actor?: T;
+  previousOutcome?: T;
+  previousClosingOdds?: T;
+  recordedAt?: T;
+  databaseRole?: T;
+  transactionId?: T;
   updatedAt?: T;
   createdAt?: T;
 }

@@ -85,6 +85,21 @@ export type EventStatus = (typeof EVENT_STATUSES)[number]
 /* Tips                                                                       */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * The production observer run bound B, in seconds (D-025, assignment 14.2).
+ * The projection exposes observed_at + B as the base of the free delay.
+ * Observer health (diagnostics) exits 13 whenever the database setting
+ * differs from this value outside a disposable database, so the projection
+ * never counts from an earlier time than the database does. A disposable
+ * database runs a smaller B, so there the base is later than it needs to
+ * be, which is the safe side.
+ */
+export const OBSERVER_RUN_BOUND_SECONDS = 10
+
+/** The postponement notice of D-025 section 4, fixed at one hour. */
+export const POSTPONEMENT_NOTICE_SECONDS = 3600
+
+
 export const TIP_STATUSES = [
   /** Being written. Everything is editable; nothing is public. */
   'DRAFT',
@@ -94,6 +109,12 @@ export const TIP_STATUSES = [
   'SETTLED',
   /** Withdrawn before it could settle — e.g. every event cancelled. */
   'VOIDED',
+  /**
+   * Withdrawn as a claim that should not have been published, before its
+   * earliest event started. Not a result: excluded from every performance
+   * figure and counted on its own. Never becomes VOIDED, nor the reverse.
+   */
+  'CANCELLED',
 ] as const
 export type TipStatus = (typeof TIP_STATUSES)[number]
 
@@ -110,9 +131,10 @@ export const TIP_STATUS_TRANSITIONS: Readonly<
   Record<TipStatus, readonly TipStatus[]>
 > = Object.freeze({
   DRAFT: ['PUBLISHED'],
-  PUBLISHED: ['SETTLED', 'VOIDED'],
+  PUBLISHED: ['SETTLED', 'VOIDED', 'CANCELLED'],
   SETTLED: [],
   VOIDED: [],
+  CANCELLED: [],
 })
 
 /** Is this status move allowed? Pure. */
@@ -134,6 +156,7 @@ export const FROZEN_TIP_STATUSES: readonly TipStatus[] = [
   'PUBLISHED',
   'SETTLED',
   'VOIDED',
+  'CANCELLED',
 ] as const
 
 /** Is the tip's published claim frozen in this status? */
@@ -212,10 +235,61 @@ export const TIP_AUDIT_EVENT_TYPES = [
   'SELECTION_SETTLED',
   'SETTLED',
   'VOIDED',
+  'CANCELLED',
+  'CANCELLATION_REQUESTED',
   'CLOSING_ODDS_RECORDED',
   'EDIT_REJECTED',
 ] as const
 export type TipAuditEventType = (typeof TIP_AUDIT_EVENT_TYPES)[number]
+
+/**
+ * Why a published tip may be VOIDED. A closed set, and each value is checked
+ * by the database against observable state when the `VOIDED` audit event is
+ * written (migration `…_sc_023_void_requires_record`):
+ *
+ *   EVENT_POSTPONED  an event of the tip is recorded as POSTPONED;
+ *   EVENT_CANCELLED  an event of the tip is recorded as CANCELLED;
+ *   MARKET_VOIDED    a leg of the tip is recorded with outcome VOID.
+ *
+ * On top of the named fact, no leg may be decided won or lost, and every
+ * leg must be dead: VOID, or on an event that is POSTPONED or CANCELLED. A
+ * leg that can still produce a result is never a reason to void; it is the
+ * reason not to.
+ */
+export const VOID_REASONS = [
+  'EVENT_POSTPONED',
+  'EVENT_CANCELLED',
+  'MARKET_VOIDED',
+] as const
+export type VoidReason = (typeof VOID_REASONS)[number]
+
+/**
+ * Why a published tip may be CANCELLED: the claim should not have been made.
+ * Allowed only before the earliest event starts (judged against the earlier
+ * of the snapshot start and the current start, and never once an event has
+ * been observed as started), so a cancelled tip can never have a known
+ * result. A note explains it publicly.
+ */
+export const CANCEL_REASONS = [
+  'PUBLISHED_IN_ERROR',
+  'MATERIAL_INFORMATION_CHANGED',
+] as const
+export type CancelReason = (typeof CANCEL_REASONS)[number]
+
+/** Every closure reason, the options of the audit event's `reason`. */
+export const CLOSURE_REASONS = [...VOID_REASONS, ...CANCEL_REASONS] as const
+
+/**
+ * Audit event types written by an administrator about the end of a tip: a
+ * void, which is the status change, and a cancellation request, which the
+ * observer decides (D-025). `CANCELLED` itself is never written by anyone
+ * but the observer.
+ */
+export const CLOSURE_AUDIT_EVENT_TYPES: readonly TipAuditEventType[] = [
+  'VOIDED',
+  'CANCELLED',
+  'CANCELLATION_REQUESTED',
+] as const
 
 /* -------------------------------------------------------------------------- */
 /* Visibility                                                                 */

@@ -1,6 +1,10 @@
 import type { CollectionConfig } from 'payload'
 
 import { canAccessAdminPanel, isAdmin } from '@/lib/access'
+import {
+  blockDependedReferenceDeletion,
+  guardParentReference,
+} from '@/lib/tips/immutability'
 
 /**
  * A league, cup or tour within a sport.
@@ -66,6 +70,10 @@ export const Competitions: CollectionConfig = {
       },
     },
   ],
+  hooks: {
+    beforeValidate: [guardParentReference('competitions')],
+    beforeDelete: [blockDependedReferenceDeletion('competitions')],
+  },
   labels: { singular: 'Soutěž', plural: 'Soutěže' },
   timestamps: true,
 }

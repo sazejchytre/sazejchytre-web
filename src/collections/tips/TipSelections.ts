@@ -19,6 +19,10 @@ import {
   blockSelectionRemovedFromPublishedTip,
   lockPublishedSelection,
 } from '@/lib/tips/immutability'
+import {
+  sessionAdministrator,
+  snapshotStateFields,
+} from '@/lib/tips/immutability'
 import { isFullySettled } from '@/lib/tips/settlement'
 
 /**
@@ -195,7 +199,9 @@ const maybeSettleParentTip: CollectionAfterChangeHook = async ({
         tip: tipId,
         type: 'SELECTION_SETTLED' as const,
         occurredAt: new Date().toISOString(),
-        actor: req.user ? String(req.user.email) : 'system',
+        // Never an email address: the database derives the display identity.
+        author: sessionAdministrator(req)?.id ?? null,
+        actor: sessionAdministrator(req)?.display ?? 'system',
         before: { selectionId: doc.id, outcome: previousDoc?.outcome ?? null },
         after: { selectionId: doc.id, outcome: doc.outcome },
       },
@@ -254,7 +260,8 @@ const maybeSettleParentTip: CollectionAfterChangeHook = async ({
       tip: tipId,
       type: 'SETTLED',
       occurredAt: settledAt,
-      actor: req.user ? String(req.user.email) : 'system',
+      author: sessionAdministrator(req)?.id ?? null,
+      actor: sessionAdministrator(req)?.display ?? 'system',
       before: { status: 'PUBLISHED' },
       after: {
         status: 'SETTLED',
@@ -382,6 +389,26 @@ export const TipSelections: CollectionConfig = {
       name: 'settledAt',
       type: 'date',
       admin: { description: 'When this leg got its outcome.' },
+    },
+    {
+      type: 'collapsible',
+      label: 'Snímek v okamžiku publikace',
+      admin: {
+        initCollapsed: true,
+        description:
+          'Written by the database when the tip is published, under the same locks, and frozen with it like the odds. The public record reads these, not the live event.',
+      },
+      fields: [
+        { name: 'snapshotHomeName', type: 'text', admin: { readOnly: true } },
+        { name: 'snapshotAwayName', type: 'text', admin: { readOnly: true } },
+        { name: 'snapshotStartsAt', type: 'date', admin: { readOnly: true } },
+        {
+          name: 'snapshotCompetitionName',
+          type: 'text',
+          admin: { readOnly: true },
+        },
+        ...snapshotStateFields,
+      ],
     },
     {
       name: 'seedMarker',

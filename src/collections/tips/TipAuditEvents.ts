@@ -2,7 +2,16 @@ import type { CollectionConfig } from 'payload'
 
 import { canAccessAdminPanel, denyAll, isAdmin } from '@/lib/access'
 import { blockDeletes, lockFieldsAfterCreate } from '@/lib/billing/append-only'
-import { TIP_AUDIT_EVENT_TYPES, toOptions } from '@/lib/tips/constants'
+import {
+  CLOSURE_REASONS,
+  TIP_AUDIT_EVENT_TYPES,
+  toOptions,
+} from '@/lib/tips/constants'
+import {
+  attributeAuditEvent,
+  cancellationRequestEndpoint,
+  prepareClosureEvent,
+} from '@/lib/tips/immutability'
 
 /**
  * Append-only history of everything that happened to a tip.
@@ -28,6 +37,21 @@ import { TIP_AUDIT_EVENT_TYPES, toOptions } from '@/lib/tips/constants'
  * `before` and `after` are JSON because the shape differs per event type: a
  * status transition carries two statuses, a settlement carries a list of
  * outcomes. Typed columns would fit one and be null for the rest.
+ *
+ * ──────────────────────────────────────────────────────────────────────────
+ * A `VOIDED` EVENT IS THE VOID
+ *
+ * A published tip is never voided by editing its status. Inserting an event
+ * of type `VOIDED`, with a `reason` from `VOID_REASONS` and a note, makes the
+ * database check the tip (no leg won or lost, every leg dead, the reason
+ * corroborated by an event status or a void leg), stamp the record with its
+ * own clock, role and transaction, and only then move the tip to `VOIDED`, in
+ * the same statement. A plain status update to `VOIDED` is refused. A
+ * rollback removes the event and the void together.
+ *
+ * `recordedAt`, `databaseRole` and `transactionId` are stamped by the
+ * database on every event, whatever the caller sends. `occurredAt` stays the
+ * caller's own account of when something happened.
  */
 export const TipAuditEvents: CollectionConfig = {
   slug: 'tip-audit-events',
@@ -46,6 +70,14 @@ export const TipAuditEvents: CollectionConfig = {
     delete: denyAll,
     admin: canAccessAdminPanel,
   },
+  // The cancellation request path (D-025): idempotent, session-attributed.
+  endpoints: [
+    {
+      path: '/cancellation-requests',
+      method: 'post',
+      handler: cancellationRequestEndpoint,
+    },
+  ],
   indexes: [
     { fields: ['tip', 'occurredAt'], unique: false },
     { fields: ['type', 'occurredAt'], unique: false },
@@ -76,12 +108,25 @@ export const TipAuditEvents: CollectionConfig = {
       },
     },
     {
+      name: 'author',
+      type: 'relationship',
+      relationTo: 'users',
+      hasMany: false,
+      index: true,
+      admin: {
+        readOnly: true,
+        description:
+          'The administrator, taken from the signed-in session. Stable when a display name changes. Empty when the write did not come from an administrator session; the database role then identifies the writer.',
+      },
+    },
+    {
       name: 'actor',
       type: 'text',
       required: true,
       admin: {
+        readOnly: true,
         description:
-          'Who caused it — an admin email, or `system` for the settlement automation. Required: an unattributed change to the record is the one we would most want to trace.',
+          'Display identity, derived by the database: the administrator name (never an email address), or `db:<role>` for a write that did not come from an administrator session.',
       },
     },
     {
@@ -95,13 +140,58 @@ export const TipAuditEvents: CollectionConfig = {
       admin: { description: 'Relevant values after the change.' },
     },
     {
+      name: 'reason',
+      type: 'select',
+      options: toOptions(CLOSURE_REASONS),
+      admin: {
+        description:
+          'Required for VOIDED and CANCELLATION_REQUESTED. A void reason is checked against the event status or the leg outcomes. A cancellation request is decided by the database observer: accepted only when the publication is verified and the request was observed before the deadline.',
+      },
+    },
+    {
       name: 'note',
       type: 'textarea',
-      admin: { description: 'Optional human explanation.' },
+      admin: {
+        description:
+          'Human explanation. Required for VOIDED and CANCELLATION_REQUESTED, at least 10 characters, and shown publicly with the record.',
+      },
+    },
+    {
+      name: 'recordedAt',
+      type: 'date',
+      index: true,
+      access: { create: () => false, update: () => false },
+      admin: {
+        readOnly: true,
+        description: 'Transaction time, stamped by the database.',
+      },
+    },
+    {
+      name: 'databaseRole',
+      type: 'text',
+      access: { create: () => false, update: () => false },
+      admin: {
+        readOnly: true,
+        description: 'The database login that wrote the event.',
+      },
+    },
+    {
+      name: 'transactionId',
+      type: 'text',
+      access: { create: () => false, update: () => false },
+      admin: {
+        hidden: true,
+        description:
+          'Database transaction that wrote the event. Ties a closure to the status change it records.',
+      },
     },
   ],
   hooks: {
-    beforeValidate: [lockFieldsAfterCreate('A tip audit event', [])],
+    beforeValidate: [
+      lockFieldsAfterCreate('A tip audit event', []),
+      prepareClosureEvent,
+      attributeAuditEvent,
+    ],
     beforeDelete: [blockDeletes('A tip audit event')],
   },
   labels: { singular: 'Záznam o tipu', plural: 'Záznamy o tipech' },
