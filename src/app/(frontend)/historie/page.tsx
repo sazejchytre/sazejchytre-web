@@ -193,7 +193,7 @@ export default async function HistoryPage({
                 : undefined
             }
             action={
-              <div className="flex flex-wrap gap-3">
+              <div className="history-figures-actions flex flex-wrap gap-3">
                 {/* Every row the figures count, not the filtered view
                     (DESIGN.md rule 49). */}
                 <Button

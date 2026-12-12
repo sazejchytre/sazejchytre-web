@@ -53,6 +53,15 @@
   display: none;
 }
 
+/* The two links beside the summary figures. `Section` puts its action in a
+   `shrink-0` box, so without a cap the pair never wraps and, with text
+   enlarged to 200 %, runs off a phone screen. The cap is the page container's
+   own width (`--container`, 48px of gutter); it never binds at the default
+   text size (DESIGN.md rule 19). */
+.history-figures-actions {
+  max-width: calc(100vw - 48px);
+}
+
 @media (max-width: 63.999rem) {
   .history-table,
   .history-table tbody,
@@ -131,9 +140,17 @@
     --right: 5rem;
   }
 
+  /* `min(…, 65%)`: at the default text size 11.5rem is the smaller value down
+     to 320px, so the layout is unchanged. With text enlarged to 200 % the rem
+     value would outgrow the row; the cap keeps the odds line inside it, and the
+     odds may then wrap instead of overflowing (DESIGN.md rule 19). */
   .history-table td[data-col='selection'],
   .history-table td[data-col='odds'] {
-    --right: 11.5rem;
+    --right: min(11.5rem, 65%);
+  }
+
+  .history-table tbody td[data-col='odds'] {
+    white-space: normal;
   }
 
   .history-table td[data-col='date'],

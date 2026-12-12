@@ -142,6 +142,28 @@ test.describe('public history', () => {
     }
   })
 
+  test('with text at 200 % the figures links and the odds stay on a phone screen', async ({
+    page,
+  }) => {
+    // DESIGN.md rule 19, for the parts this page adds. The chart and the
+    // filter form are older and are not checked here.
+    await page.setViewportSize({ width: 375, height: 900 })
+    await open(page)
+    await page.addStyleTag({ content: 'html { font-size: 200% !important; }' })
+
+    const width = await page.evaluate(
+      () => document.documentElement.clientWidth,
+    )
+    const rightEdges = await page
+      .locator('.history-figures-actions, .history-table td[data-col="odds"]')
+      .evaluateAll((elements) =>
+        elements.map((element) => element.getBoundingClientRect().right),
+      )
+
+    expect(rightEdges.length).toBeGreaterThan(1)
+    expect(Math.max(...rightEdges)).toBeLessThanOrEqual(width)
+  })
+
   test('an unknown result lists everything', async ({ page }) => {
     await open(page)
 
