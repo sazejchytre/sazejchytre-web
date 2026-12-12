@@ -76,8 +76,8 @@ from `.env`.
 `ECOMAIL_LIST_ID`. Defaults exist for `NODE_ENV`, `BILLING_PROVIDER`
 (STRIPE), `ACCOUNTING_PROVIDER` (FAKE), `SUPPORTED_BILLING_COUNTRIES` (CZ).
 
-Phase A (no payments) still needs Stripe variables to boot: use `sk_test_` /
-`pk_test_` keys and keep `ACCOUNTING_PROVIDER=FAKE` until Phase B.
+Phase A (no payments) still needs Stripe variables to boot: use `rk_test_` (or
+`sk_test_`) / `pk_test_` keys and keep `ACCOUNTING_PROVIDER=FAKE` until Phase B.
 
 ## Cron replacement for `vercel.json`
 
