@@ -140,13 +140,14 @@
     --right: 5rem;
   }
 
-  /* `min(…, 65%)`: at the default text size 11.5rem is the smaller value down
-     to 320px, so the layout is unchanged. With text enlarged to 200 % the rem
-     value would outgrow the row; the cap keeps the odds line inside it, and the
-     odds may then wrap instead of overflowing (DESIGN.md rule 19). */
+  /* `min(…, 75%)`: at the default text size 11.5rem is the smaller value down
+     to 320px (a row is about 257px wide there), so the layout is unchanged.
+     With text enlarged to 200 % the rem value would outgrow the row; the cap
+     keeps the odds line inside it, and the odds may then wrap instead of
+     overflowing (DESIGN.md rule 19). */
   .history-table td[data-col='selection'],
   .history-table td[data-col='odds'] {
-    --right: min(11.5rem, 65%);
+    --right: min(11.5rem, 75%);
   }
 
   .history-table tbody td[data-col='odds'] {
