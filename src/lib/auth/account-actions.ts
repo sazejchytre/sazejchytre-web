@@ -144,11 +144,12 @@ export const changeEmailAction = async (
   await sendSecurityNotice({
     to: session.email,
     kind: 'email_change_requested',
-    email: emailChangedTemplate({
-      newEmail,
-      changedAt: new Date(),
-      isProduction,
-    }),
+    render: () =>
+      emailChangedTemplate({
+        newEmail,
+        changedAt: new Date(),
+        isProduction,
+      }),
   })
 
   authLog.info('email_change.requested', { userId: session.authUserId })

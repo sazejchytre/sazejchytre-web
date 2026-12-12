@@ -3,99 +3,45 @@
  *
  * THE APPLICATION'S ONE TRANSPORT. It lives under `auth/` because that is
  * where the first sender was, and billing now sends through it too — one
- * place that holds the Resend credential, one test seam, one redacting
- * logger. Invoice mail benefits from that logger as much as auth mail does:
- * an invoice email carries a name, an address and a document number, none of
- * which belong in a log.
+ * place that holds the Resend credential and one redacting logger. Invoice
+ * mail benefits from that logger as much as auth mail does: an invoice email
+ * carries a name, an address and a document number, none of which belong in
+ * a log.
  *
- * FAILURES ARE NOT SWALLOWED
+ * THE SENDER CANNOT BE REPLACED
  *
- * A send that fails must be visible. The two failure modes have different
- * consequences and are handled differently:
- *
- *  - A VERIFICATION email that does not arrive leaves the customer stuck with
- *    an account they cannot finish setting up, and no way to tell whether the
- *    fault is ours or their spam filter. So `sendVerificationEmail` lets the
- *    error propagate: the caller surfaces it as a retryable action ("Poslat
- *    e-mail znovu") rather than claiming success.
- *
- *  - A SECURITY NOTICE ("your password changed") must never block the action
- *    that triggered it. Refusing a password change because an email failed
- *    would leave the customer unable to secure their own account. Those sends
- *    are therefore allowed to fail, but they are LOGGED AT ERROR and reported
- *    through the return value — never silently discarded.
- *
- * The distinction is which failure hurts the customer more: not being able to
- * verify, versus not being able to change a password.
+ * This module builds the one production sender (`lib/email/sender.ts`) from
+ * the Resend transport and the switch in `lib/email/availability.ts`, and
+ * exports nothing that swaps either. While the switch is off every export
+ * below refuses before a message is built, a credential is read or a transport
+ * runs, whatever its caller passes (owner decision R6). Tests that need to see
+ * what WOULD be sent build their own sender from `createEmailSender`; it is a
+ * separate object and cannot open this one.
  *
  * Resend is called over plain HTTP rather than through its SDK: one fetch, no
  * extra dependency, and no surprise retry behaviour inside someone else's
  * client.
  */
+import { isExternalEmailEnabled } from '../email/availability.ts'
+import {
+  EmailDeliveryError,
+  EmailSendingDisabledError,
+  createEmailSender,
+  type EmailTransport,
+} from '../email/sender.ts'
 import { env, isProduction } from '../env.ts'
-import type { RenderedEmail } from './email-templates.ts'
 import { authLog } from './logging.ts'
 
-/** Raised when Resend refuses or cannot be reached. */
-export class EmailDeliveryError extends Error {
-  readonly code = 'EMAIL_DELIVERY_FAILED'
-  /** True when retrying later could plausibly succeed. */
-  readonly retryable: boolean
-
-  constructor(message: string, retryable: boolean, options?: ErrorOptions) {
-    super(message, options)
-    this.name = 'EmailDeliveryError'
-    this.retryable = retryable
-  }
-}
+export { EmailDeliveryError, EmailSendingDisabledError }
+export type {
+  DeferredSend,
+  EmailAttachment,
+  EmailTransport,
+  SendArgs,
+} from '../email/sender.ts'
 
 const RESEND_ENDPOINT = 'https://api.resend.com/emails'
 const RESEND_TIMEOUT_MS = 10_000
-
-/**
- * A file travelling with the email.
- *
- * Added for invoicing: a customer receiving "here is your invoice" with no
- * invoice attached has to come and find it, which defeats the point of
- * sending anything. The content is held in memory because an invoice is a few
- * kilobytes; anything large enough to need streaming does not belong in an
- * email.
- */
-export type EmailAttachment = {
-  /** As the recipient will see it, e.g. `FA2026-000001.pdf`. */
-  filename: string
-  content: Buffer
-  /** Defaults to `application/pdf`, which is all we currently send. */
-  contentType?: string
-}
-
-export type SendArgs = {
-  to: string
-  email: RenderedEmail
-  /** Short label for logs. Never the subject, which can contain user data. */
-  kind: string
-  /**
-   * Files to attach.
-   *
-   * Never logged, not even by name: an attachment name carries the document
-   * number, and a document number plus an email address is more than a log
-   * line needs.
-   */
-  attachments?: readonly EmailAttachment[]
-}
-
-/**
- * The thing that actually puts an email on the wire.
- *
- * Swappable so the integration tests can run the real flows — sign-up,
- * verification, reset — without sending anything, and can inspect the token
- * that the email carried. That last part is what makes the log-leak test
- * possible: it needs the real token to grep the logs for.
- *
- * This is a test seam, not a feature. Production never replaces it, and the
- * default below is the only transport that exists.
- */
-export type EmailTransport = (args: SendArgs) => Promise<void>
 
 const resendTransport: EmailTransport = async ({
   to,
@@ -103,6 +49,12 @@ const resendTransport: EmailTransport = async ({
   kind,
   attachments,
 }) => {
+  // Again here, so that the only code that reaches Resend cannot run while
+  // e-mail is off, however it was called.
+  if (!isExternalEmailEnabled('transactional')) {
+    throw new EmailSendingDisabledError()
+  }
+
   let response: Response
 
   try {
@@ -175,54 +127,45 @@ const resendTransport: EmailTransport = async ({
   })
 }
 
-let transport: EmailTransport = resendTransport
-
 /**
- * Replace the transport. Returns a function restoring the previous one.
- *
- * Only the tests call this.
+ * Can an e-mail be sent at all? Only the switch decides.
  */
-export const setEmailTransport = (next: EmailTransport): (() => void) => {
-  const previous = transport
-  transport = next
+export const isEmailSendingAvailable = (): boolean =>
+  isExternalEmailEnabled('transactional')
 
-  return () => {
-    transport = previous
-  }
-}
+/** The production sender. Built once; nothing replaces its parts. */
+const sender = createEmailSender({
+  transport: resendTransport,
+  isOpen: isEmailSendingAvailable,
+})
 
 /**
  * Send one email.
  *
+ * Asks the switch FIRST: while e-mail is off, no credential is read, no
+ * request is built and nothing leaves. The log line has the kind only.
+ *
+ * @throws {EmailSendingDisabledError} while e-mail is off.
  * @throws {EmailDeliveryError} on any refusal or transport fault.
  */
-export const sendEmail = async (args: SendArgs): Promise<void> =>
-  transport(args)
+export const sendEmail = sender.sendEmail
 
 /**
- * Send a security notice: best effort, loudly reported, never blocking.
+ * Send an e-mail that only an existing account causes: a password reset, an
+ * address verification, an address-change confirmation.
+ *
+ * While e-mail is off this ends as if it had been sent, before the message is
+ * built. See `EmailSender.sendAccountEmail`.
+ */
+export const sendAccountEmail = sender.sendAccountEmail
+
+/**
+ * Send a security notice: best effort, reported, never blocking. Built only
+ * after the switch said yes.
  *
  * @returns whether it went out, so a caller can tell the user if it did not.
  */
-export const sendSecurityNotice = async (
-  args: SendArgs,
-): Promise<{ delivered: boolean }> => {
-  try {
-    await sendEmail(args)
-
-    return { delivered: true }
-  } catch (error) {
-    // Already logged at error inside sendEmail. Swallowed HERE and only here,
-    // because the action it accompanies must still complete.
-    authLog.warn('email.notice_not_delivered', {
-      kind: args.kind,
-      email: args.to,
-      retryable: error instanceof EmailDeliveryError ? error.retryable : false,
-    })
-
-    return { delivered: false }
-  }
-}
+export const sendSecurityNotice = sender.sendSecurityNotice
 
 /** Whether templates should assert operator identity. */
 export const emailIsProduction = (): boolean => isProduction
@@ -241,16 +184,18 @@ export const emailIsProduction = (): boolean => isProduction
  * calls. Keeping it here also makes the notice testable without a request
  * context, which a server action is not.
  */
-export const notifyPasswordChanged = async (
+export const notifyPasswordChanged = (
   to: string,
   changedAt: Date = new Date(),
-): Promise<{ delivered: boolean }> => {
-  const { passwordChangedTemplate } = await import('./email-templates.ts')
-  const { isProduction } = await import('../env.ts')
-
-  return sendSecurityNotice({
+): Promise<{ delivered: boolean }> =>
+  sendSecurityNotice({
     to,
     kind: 'password_changed',
-    email: passwordChangedTemplate({ changedAt, isProduction }),
+    // Built only once the switch said yes. While e-mail is off the template,
+    // and the operator details it needs in production, are never touched.
+    render: async () => {
+      const { passwordChangedTemplate } = await import('./email-templates.ts')
+
+      return passwordChangedTemplate({ changedAt, isProduction })
+    },
   })
-}

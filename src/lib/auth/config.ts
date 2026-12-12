@@ -36,13 +36,13 @@ import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool } from 'pg'
 
 import { env, isProduction } from '../env.ts'
+import { emailChangeConfirmationTemplate } from './email-change-template.ts'
 import {
-  emailChangedTemplate,
   passwordChangedTemplate,
   passwordResetTemplate,
   verifyEmailTemplate,
 } from './email-templates.ts'
-import { sendEmail, sendSecurityNotice } from './email.ts'
+import { sendAccountEmail, sendSecurityNotice } from './email.ts'
 import { authLog } from './logging.ts'
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from './password-policy.ts'
 import {
@@ -179,21 +179,27 @@ export const auth = betterAuth({
 
     sendResetPassword: async ({ user, url }) => {
       // Propagates on failure: the caller turns that into a retryable action.
-      await sendEmail({
+      await sendAccountEmail({
         to: user.email,
         kind: 'password_reset',
-        email: passwordResetTemplate({ url, isProduction }),
+        render: () => passwordResetTemplate({ url, isProduction }),
       })
     },
 
+    /**
+     * Runs after the new password is stored. Best effort: the notice is built
+     * only once the switch said yes, and a notice that cannot be sent or built
+     * never turns the completed reset into an error answer.
+     */
     onPasswordReset: async ({ user }) => {
       await sendSecurityNotice({
         to: user.email,
         kind: 'password_changed',
-        email: passwordChangedTemplate({
-          changedAt: new Date(),
-          isProduction,
-        }),
+        render: () =>
+          passwordChangedTemplate({
+            changedAt: new Date(),
+            isProduction,
+          }),
       })
     },
 
@@ -209,10 +215,10 @@ export const auth = betterAuth({
 
   emailVerification: {
     sendVerificationEmail: async ({ user, url }) => {
-      await sendEmail({
+      await sendAccountEmail({
         to: user.email,
         kind: 'verify_email',
-        email: verifyEmailTemplate({ url, isProduction }),
+        render: () => verifyEmailTemplate({ url, isProduction }),
       })
     },
     /** They verify, then sign in deliberately. One less link that logs you in. */
@@ -256,29 +262,27 @@ export const auth = betterAuth({
     changeEmail: {
       enabled: true,
       /**
-       * The confirmation goes to the CURRENT address, not the new one. That is
-       * what stops an attacker with a stolen session from quietly moving the
-       * account to an inbox they control: the real owner is asked first.
+       * The name better-auth 1.7.10 calls for a VERIFIED account
+       * (`changeEmail` in `api/routes/update-user`). The link goes to the
+       * CURRENT address, so the real owner is asked first. Using it makes the
+       * library send a verification link to the new address through
+       * `sendVerificationEmail`, and the address changes only when that one
+       * is used. An unverified account has no proved address to ask, so the
+       * library sends the verification to the new address directly.
+       *
+       * Through `sendAccountEmail`: while e-mail is off the message is not
+       * built and the answer is the same as for an address that already has
+       * an account, which the library answers without calling this.
        */
-      sendChangeEmailVerification: async ({
-        user,
-        newEmail,
-        url,
-      }: {
-        user: { email: string }
-        newEmail: string
-        url: string
-      }) => {
-        await sendEmail({
+      sendChangeEmailConfirmation: async ({ user, newEmail, url }) => {
+        await sendAccountEmail({
           to: user.email,
           kind: 'email_change_request',
-          email: emailChangedTemplate({
-            newEmail,
-            changedAt: new Date(),
-            isProduction,
-          }),
+          render: () =>
+            emailChangeConfirmationTemplate({ newEmail, url, isProduction }),
         })
-        authLog.info('email_change.requested', { email: user.email, url })
+        // No link and no token in the log line, not even redacted.
+        authLog.info('email_change.requested', { email: user.email })
       },
     },
     additionalFields: {

@@ -48,6 +48,39 @@ What matters most, in order:
 | Paid-content leak paths not yet tested end to end (HTML, RSC payload, `generateMetadata`, OG, sitemap, `llms.txt`, caches) because FULL is not rendered yet. Must be tested in the same PR that adds FULL | Phase B | SC-008 + SC-011 |
 | Admin surface hardening review                                                                                                                                                                            | Phase B | SC-012          |
 
+## External e-mail is off
+
+Nothing is sent to an e-mail provider until a reviewed change turns it on.
+
+- The switch is a constant in `src/lib/email/availability.ts`. No environment
+  variable, key, launch mode or `NODE_ENV` opens it.
+- There is one production sender (`src/lib/auth/email.ts`, built from
+  `src/lib/email/sender.ts`) and one production newsletter call
+  (`subscribeToEcomail`). Both ask the switch first, before they build a
+  message, read a key or build a request, and neither accepts a transport or
+  a `fetch` from its caller. Tests that need to see what would be sent build
+  their own sender or subscriber, which cannot open the production ones.
+- Auth: registration, password reset and verification answer as before, the
+  same for known and unknown addresses. The message does not arrive.
+- Security notices (password changed, new device, 2FA) are built only after
+  the switch. A completed password change or reset answers as done.
+- Address change of a verified account: better-auth sends a confirmation to
+  the current address (`sendChangeEmailConfirmation`), then a verification to
+  the new one; the address changes only when both links are used. While
+  e-mail is off neither is sent.
+- Contact form: the message would be stored with `notifyError`, never as
+  notified. Documents: the sweep issues them and stores the PDF, and leaves
+  the delivery state alone. The direct delivery after a payment does not
+  yet stop before it builds the message; that needs a change in
+  `src/lib/invoicing/delivery.ts` and is tracked separately.
+- `source-guard.test.ts` fails if code reaches a provider another way.
+
+To verify on staging: block and log outgoing connections, then use
+registration, reset, contact and newsletter, and run the delivery cron. The
+log must show no connection to `api.resend.com` or `api2.ecomailapp.cz`.
+First show that the log records an attempt, for example with `curl`. A
+firewall rule on the server is a possible second layer, decided by the owner.
+
 ## Disclosure
 
 This repository is public. Until a vulnerability is fixed and deployed:

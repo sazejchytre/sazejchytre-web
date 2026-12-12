@@ -48,6 +48,9 @@ import {
   invoiceDeliveryEmail,
   creditNoteDeliveryEmail,
 } from './email-templates.ts'
+import type { AccountingPort } from '../accounting/port.ts'
+import { isEmailSendingAvailable } from '../auth/email.ts'
+import type { DocumentWriter } from './accounting-document.ts'
 
 export type { DocumentCollection }
 
@@ -92,6 +95,10 @@ type DeliverArgs = {
   now?: Date
   /** Injected so tests do not actually wait between PDF polls. */
   sleep?: (ms: number) => Promise<void>
+  /** Injected so tests need no accounting provider. */
+  port?: AccountingPort
+  /** Injected so tests need no bucket. */
+  write?: DocumentWriter
 }
 
 /**
@@ -107,8 +114,19 @@ export const deliverDocument = async ({
   id,
   now = new Date(),
   sleep,
+  port,
+  write,
 }: DeliverArgs): Promise<DeliveryOutcome> => {
   const reqOption = req ? { req } : {}
+  const pdfArgs = {
+    payload,
+    ...reqOption,
+    collection,
+    id,
+    ...(sleep ? { sleep } : {}),
+    ...(port ? { port } : {}),
+    ...(write ? { write } : {}),
+  }
 
   const doc = (await payload.findByID({
     collection,
@@ -140,6 +158,25 @@ export const deliverDocument = async ({
     }
   }
 
+  // ─────────── WHILE E-MAIL IS OFF ───────────
+  // E-mail stays off for the first launch (owner decision R6). The document
+  // still gets our stored copy of its PDF, because the account page serves
+  // that copy. Nothing is prepared for sending: no covering message, no
+  // attachment read back. The delivery state and the attempt counter stay as
+  // they are. The document was not refused, it may not be sent yet; the sweep
+  // leaves it alone while e-mail is off (`sweepWhere`) and sends it once
+  // e-mail is on. Same work as the sweep's own e-mail-off step.
+  if (!isEmailSendingAvailable()) {
+    const pdf = await ensureDocumentPdf(pdfArgs)
+
+    return {
+      delivered: false,
+      pdfStored: pdf.reason === 'STORED',
+      storageKey: pdf.key ?? null,
+      reason: pdf.key ? 'EMAIL_DISABLED' : `PDF_${pdf.reason}`,
+    }
+  }
+
   const deliverable = await toDeliverable(payload, collection, doc, reqOption)
 
   if (!deliverable) {
@@ -151,13 +188,7 @@ export const deliverDocument = async ({
     }
   }
 
-  const pdf = await ensureDocumentPdf({
-    payload,
-    ...reqOption,
-    collection,
-    id,
-    ...(sleep ? { sleep } : {}),
-  })
+  const pdf = await ensureDocumentPdf(pdfArgs)
 
   if (!pdf.key) {
     // Still generating, or the provider could not be reached. Both are
