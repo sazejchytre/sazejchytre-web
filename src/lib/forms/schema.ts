@@ -40,8 +40,9 @@
  */
 import { z } from 'zod'
 
-/** The hidden input's name. Must stay in step with the form component. */
-export const HONEYPOT_FIELD = 'website'
+import { HONEYPOT_FIELD } from './honeypot.ts'
+
+export { HONEYPOT_FIELD }
 
 /** Turnstile's own field name. Fixed by the widget, not by us. */
 export const TURNSTILE_FIELD = 'cf-turnstile-response'
