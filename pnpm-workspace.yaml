@@ -69,3 +69,20 @@ overrides:
   dompurify: ^3.5.0
   fast-copy: ^3.1.0
   '@esbuild-kit/core-utils>esbuild': ^0.25.12
+
+# Patches of installed packages (R26). Each one exists for the admin code
+# editor to run the Monaco bundled with this app, from this origin, with the
+# installed DOMPurify. Both are pinned to the exact version they were written
+# for: if either package moves to another version, `pnpm install` fails on the
+# unused patch, and if the patched file changes, applying the patch fails.
+# Maintenance and removal: patches/README.md.
+#
+#   @payloadcms/ui  its pre-bundled copy of @monaco-editor/loader no longer
+#                   injects Monaco from cdn.jsdelivr.net; it asks the app's
+#                   LocalMonacoProvider and fails closed without it
+#   monaco-editor   its HTML sanitiser imports the installed dompurify (see
+#                   the override above) instead of the copy it vendors, which
+#                   is deleted
+patchedDependencies:
+  '@payloadcms/ui@3.90.2': patches/@payloadcms__ui@3.90.2.patch
+  monaco-editor@0.56.0: patches/monaco-editor@0.56.0.patch
