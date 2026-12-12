@@ -3,9 +3,9 @@ import { getTranslations } from 'next-intl/server'
 import { getPayload } from 'payload'
 
 import { CumulativeChart } from '@/components/history/CumulativeChart'
-import { HISTORY_COPY, periodLabel } from '@/components/history/history-copy'
 import {
   isSmallSample,
+  periodLabel,
   publicationPeriod,
 } from '@/components/history/history-format'
 import { HistoryFilters } from '@/components/history/HistoryFilters'
@@ -144,7 +144,7 @@ export default async function HistoryPage({
       <header className="flex flex-col gap-4">
         <h1 className="text-display-lg text-ink">{t('heading')}</h1>
         <p className="max-w-prose text-body text-ink-muted">
-          {HISTORY_COPY.lead}
+          {t('recordLead')}
         </p>
         <p className="text-body-sm text-ink-muted">
           <span className="text-data-sm text-ink">
@@ -155,13 +155,13 @@ export default async function HistoryPage({
         </p>
         {isSmallSample(record.settled) ? (
           <p className="max-w-prose text-body-sm text-ink-muted">
-            {HISTORY_COPY.smallSample(record.settled)}
+            {t('smallSample', { count: record.settled })}
           </p>
         ) : null}
       </header>
 
       {record.settled === 0 ? (
-        <Section title={HISTORY_COPY.emptyTitle}>
+        <Section title={t('emptyTitle')}>
           <EmptyState
             illustration={
               <MascotPlaceholder
@@ -177,7 +177,7 @@ export default async function HistoryPage({
           >
             {/* Says WHY it is empty — no tips yet, rather than no tips matching
               something. The filter's own empty state is separate, below. */}
-            {HISTORY_COPY.emptyBody}
+            {t('emptyBody')}
           </EmptyState>
         </Section>
       ) : (
@@ -185,7 +185,13 @@ export default async function HistoryPage({
           <Section
             title={t('figuresHeading')}
             as="h2"
-            lead={period ? periodLabel(period.first, period.last) : undefined}
+            lead={
+              period
+                ? periodLabel(period.first, period.last, (first, last) =>
+                    t('period', { first, last }),
+                  )
+                : undefined
+            }
             action={
               <div className="flex flex-wrap gap-3">
                 {/* Every row the figures count, not the filtered view
@@ -194,10 +200,10 @@ export default async function HistoryPage({
                   href={recordRowsHref('/historie', query)}
                   variant="ghost"
                 >
-                  {HISTORY_COPY.toRows}
+                  {t('toRowsCta')}
                 </Button>
                 <Button href="/metodika" variant="ghost">
-                  {HISTORY_COPY.howWeCount}
+                  {t('howWeCountCta')}
                 </Button>
               </div>
             }
@@ -252,14 +258,14 @@ export default async function HistoryPage({
                 to: t('filters.to'),
                 apply: t('filters.apply'),
                 reset: t('filters.reset'),
-                result: HISTORY_COPY.resultFilter,
-                allResults: HISTORY_COPY.allResults,
+                result: t('filters.result'),
+                allResults: t('filters.allResults'),
                 results: {
                   vyhra: common('result.won'),
                   prohra: common('result.lost'),
                   vraceno: common('result.void'),
                 },
-                resultFilterNote: HISTORY_COPY.resultFilterNote,
+                resultFilterNote: t('filters.resultNote'),
               }}
             />
           </Card>
@@ -314,6 +320,9 @@ export default async function HistoryPage({
                     sortAscending: t('table.sortAscending'),
                     sortDescending: t('table.sortDescending'),
                     legs: tipCopy('legs'),
+                    oddsNote: t('table.oddsNote'),
+                    oddsShort: t('table.oddsShort'),
+                    stakeShort: t('table.stakeShort'),
                   }}
                 />
               </div>

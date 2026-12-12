@@ -1,21 +1,29 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { HISTORY_COPY, periodLabel } from './history-copy.ts'
+import { createTranslator } from 'next-intl'
+
+import { cs } from '../../i18n/messages/cs.ts'
 import {
   isSmallSample,
-  pluralTips,
+  periodLabel,
   publicationPeriod,
   SMALL_SAMPLE,
 } from './history-format.ts'
 
+/** The catalogue as the page renders it, through the same formatter. */
+const t = createTranslator({ locale: 'cs', messages: cs, namespace: 'history' })
+
 describe('history-format', () => {
-  it('uses the Czech form that fits the number', () => {
-    assert.equal(pluralTips(1), 'vyhodnocený tip')
-    assert.equal(pluralTips(2), 'vyhodnocené tipy')
-    assert.equal(pluralTips(4), 'vyhodnocené tipy')
-    assert.equal(pluralTips(5), 'vyhodnocených tipů')
-    assert.equal(pluralTips(14), 'vyhodnocených tipů')
+  it('uses the Czech form that fits the number, glued to it', () => {
+    const sample = (count: number) => t('smallSample', { count })
+
+    assert.match(sample(1), /Malý vzorek: 1 vyhodnocený tip\./u)
+    assert.match(sample(2), /2 vyhodnocené tipy\./u)
+    assert.match(sample(4), /4 vyhodnocené tipy\./u)
+    assert.match(sample(5), /5 vyhodnocených tipů\./u)
+    assert.match(sample(14), /14 vyhodnocených tipů\./u)
+    assert.match(sample(29), /nedají spolehlivě posoudit\.$/u)
   })
 
   it('calls a sample small below the limit, and never an empty one', () => {
@@ -23,7 +31,6 @@ describe('history-format', () => {
     assert.equal(isSmallSample(1), true)
     assert.equal(isSmallSample(SMALL_SAMPLE - 1), true)
     assert.equal(isSmallSample(SMALL_SAMPLE), false)
-    assert.match(HISTORY_COPY.smallSample(14), /14\u00a0vyhodnocených tipů/u)
   })
 
   it('finds the first and last publication date in any order', () => {
@@ -42,8 +49,12 @@ describe('history-format', () => {
 
   it('prints one date when the whole record is from one day', () => {
     const day = new Date('2026-11-03T10:00:00Z')
+    const range = (first: string, last: string) => t('period', { first, last })
 
-    assert.ok(!periodLabel(day, day).includes('až'))
-    assert.ok(periodLabel(new Date('2026-10-24T10:00:00Z'), day).includes('až'))
+    assert.ok(!periodLabel(day, day, range).includes('až'))
+    assert.match(
+      periodLabel(new Date('2026-10-24T10:00:00Z'), day, range),
+      / až /u,
+    )
   })
 })

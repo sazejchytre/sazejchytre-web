@@ -35,7 +35,6 @@
  */
 import Link from 'next/link'
 
-import { HISTORY_COPY } from './history-copy'
 import { ResultIndicator } from '@/components/ui/ResultIndicator'
 import {
   formatDate,
@@ -68,6 +67,11 @@ export type TipsTableLabels = {
   sortAscending: string
   sortDescending: string
   legs: string
+  /** Which odds the table shows, after the caption (DESIGN.md rule 54). */
+  oddsNote: string
+  /** Phone-only prefixes on the odds line. */
+  oddsShort: string
+  stakeShort: string
 }
 
 export type TipsTableProps = {
@@ -158,7 +162,7 @@ export const TipsTable = ({
 }: TipsTableProps) => (
   <table className="history-table" role="table">
     <caption>
-      {labels.caption} {HISTORY_COPY.oddsNote}
+      {labels.caption} {labels.oddsNote}
     </caption>
 
     <thead role="rowgroup">
@@ -276,12 +280,12 @@ export const TipsTable = ({
           <td role="cell" data-col="odds" data-align="end">
             <span className="text-data-sm">
               <span className="history-mobile-label" aria-hidden="true">
-                {HISTORY_COPY.oddsShort}{' '}
+                {labels.oddsShort}{' '}
               </span>
               {formatOdds(row.oddsThousandths)}
               <span className="history-mobile-label" aria-hidden="true">
                 {' · '}
-                {HISTORY_COPY.stakeShort} {formatStakeUnits(row.stakeUnits)}
+                {labels.stakeShort} {formatStakeUnits(row.stakeUnits)}
               </span>
             </span>
           </td>

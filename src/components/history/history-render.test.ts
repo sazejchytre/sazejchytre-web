@@ -20,6 +20,7 @@ const html = execFileSync(
       import { createElement } from 'react'
       import { TipsTable } from './src/components/history/TipsTable.tsx'
       import { parseArchiveQuery } from './src/lib/tips/archive.ts'
+      import { cs } from './src/i18n/messages/cs.ts'
       const row = (id, result, profit) => ({
         id, slug: 'tip-' + id, sport: 'x', sportCode: 'x', sportName: 'Fotbal',
         publishedAt: new Date('2026-11-0' + id + 'T10:00:00Z'),
@@ -31,7 +32,7 @@ const html = execFileSync(
       process.stdout.write(renderToStaticMarkup(createElement(TipsTable, {
         rows: [row(1, 'WON', 180), row(2, 'LOST', -200), row(3, 'VOID', 0)],
         query: parseArchiveQuery({}), basePath: '/historie',
-        labels: { caption: 'Popis', columns, sortAscending: 'vzestupně', sortDescending: 'sestupně', legs: 'Počet částí' },
+        labels: { caption: 'Popis', columns, sortAscending: 'vzestupně', sortDescending: 'sestupně', legs: 'Počet částí', oddsNote: cs.history.table.oddsNote, oddsShort: cs.history.table.oddsShort, stakeShort: cs.history.table.stakeShort },
       })))
     `,
   ],
