@@ -272,9 +272,12 @@ export const cs = {
       allResults: 'Všechny výsledky',
       resultNote:
         'Filtr mění jen tabulku. Čísla a graf se vždy počítají z celé historie.',
-      /** There is deliberately no "result" filter. See the page component. */
+      /**
+       * Listed in llms.txt. The result filter narrows the list only (D-027
+       * point 3); the key keeps its name so the route stays untouched.
+       */
       noResultFilterNote:
-        'Filtrovat podle výsledku nejde záměrně: historie, ze které lze odfiltrovat prohry, nedokazuje nic.',
+        'Filtr podle výsledku mění jen výpis tipů. Prohry zůstávají v číslech i v grafu vždy, protože se počítají z celé historie.',
     },
     methodology: {
       heading: 'Jak počítáme ROI',
