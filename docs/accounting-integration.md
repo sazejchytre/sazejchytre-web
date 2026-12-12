@@ -27,12 +27,20 @@ convention:
    [src/lib/accounting/registry.ts](../src/lib/accounting/registry.ts).
 2. No ordinary test touches the live account. `pnpm test`, `pnpm test:db` and
    `pnpm test:stripe` all run against the fake or an in-memory HTTP stub.
-3. The only thing that talks to the real account is `pnpm test:fakturoid`,
-   which additionally refuses to run unless `FAKTUROID_LIVE_TEST=1` — which
-   only that script sets. It creates the minimum (one subject, one invoice, one
-   correction), deletes nothing, and prints every document number it created.
+3. The only thing in the test suites that talks to a real account is
+   `pnpm test:fakturoid`, and only to the owner's dedicated test account. It
+   refuses to run unless `FAKTUROID_LIVE_TEST=1` — which only that script
+   sets — and unless `test-account-guard.ts` has verified the target before
+   any request that could create a document: credentials only from
+   `.env.fakturoid-test`, never from `.env`; the owner's own confirmation from
+   outside the repository; the account's name, VAT mode and currency as
+   Fakturoid reports them. The layers are listed in
+   [docs/TESTING.md](TESTING.md). It creates the minimum (one subject, one
+   invoice, one correction), deletes nothing, and prints every document number
+   it created.
 
-If you run it, read the numbers it prints and file them.
+If you run it (only with the owner's authorisation), read the numbers it
+prints and file them.
 
 ---
 
@@ -274,7 +282,8 @@ It is not _only_ presentational, though, and that was the one real surprise of
 this step: the VAT mode decides which document types the account may use at
 all. See the correction note above — a non-VAT payer cannot issue an opravný
 daňový doklad, so credit notes take a different shape for them. `pnpm test:fakturoid`
-asserts it, so a change surfaces as a failed test rather than as VAT lines
+refuses any account that is not in that mode (the test account mirrors the
+operator's), so a change surfaces as a refused run rather than as VAT lines
 appearing on documents the rest of the system does not model.
 
 Operator identity — name, address, IČO — is likewise held by Fakturoid and
