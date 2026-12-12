@@ -41,6 +41,7 @@ import config from '../../payload.config.ts'
 import { DEFAULT_LOCALE } from '../../i18n/config.ts'
 import { truncateIpAddress } from '../auth/client-identity.ts'
 import { env } from '../env.ts'
+import { isPublicFormEnabled } from './availability.ts'
 import { MARKETING_CONSENT_VERSION, marketingConsentText } from './consent.ts'
 import { subscribeToEcomail } from './ecomail.ts'
 import { emailHandle, formLog } from './logging.ts'
@@ -70,6 +71,12 @@ export const submitNewsletterForm = async (
     locale: DEFAULT_LOCALE,
     namespace: 'newsletter',
   })
+
+  // Before the submission is read: a closed form records no consent, calls
+  // nobody and never reports success, whoever posts to it and however.
+  if (!isPublicFormEnabled('newsletter')) {
+    return errorState(t('failure'))
+  }
 
   if (isHoneypotTripped(formData)) {
     formLog.info('newsletter.honeypot')

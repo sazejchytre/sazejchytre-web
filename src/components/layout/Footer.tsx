@@ -38,6 +38,7 @@ import Link from 'next/link'
 import { getTranslations } from 'next-intl/server'
 
 import type { SiteSettingsView } from '@/lib/content/loaders'
+import { isPublicFormEnabled } from '@/lib/forms/availability'
 import { operatorForDisplay } from '@/lib/legal/operator-display'
 
 import { ServiceFurniture } from './ServiceFurniture'
@@ -131,21 +132,23 @@ export const Footer = async ({ settings }: { settings: SiteSettingsView }) => {
               </li>
               <li>
                 <a
-                  href={`mailto:${settings.contactEmail}`}
+                  href={`mailto:${identity.email}`}
                   className="inline-flex min-h-11 items-center text-body-sm text-ink-muted underline underline-offset-4 hover:text-brand-text"
                 >
-                  {settings.contactEmail}
+                  {identity.email}
                 </a>
               </li>
-              <li>
-                {/* The newsletter lives on the home page — see the header. */}
-                <Link
-                  href="/#novinky"
-                  className="inline-flex min-h-11 items-center text-body-sm text-ink-muted underline underline-offset-4 hover:text-brand-text"
-                >
-                  {t('footer.newsletterHeading')}
-                </Link>
-              </li>
+              {isPublicFormEnabled('newsletter') ? (
+                <li>
+                  {/* The newsletter lives on the home page — see the header. */}
+                  <Link
+                    href="/#novinky"
+                    className="inline-flex min-h-11 items-center text-body-sm text-ink-muted underline underline-offset-4 hover:text-brand-text"
+                  >
+                    {t('footer.newsletterHeading')}
+                  </Link>
+                </li>
+              ) : null}
             </ul>
           </section>
 

@@ -31,7 +31,9 @@ What matters most, in order:
 - **Auth:** better-auth with TOTP 2FA, lockouts, rate-limit policy, common
   password list, session policy.
 - **Forms:** Turnstile verified server-side, honeypot, consent written before
-  calling Ecomail.
+  calling Ecomail. Both public forms are switched off in
+  `src/lib/forms/availability.ts`; the server actions check it before they
+  read a submission, so nothing is stored and no provider is called.
 - **Uploads:** validated by bytes; SVG rejected.
 - **Documents:** invoices in a separate private R2 bucket, isolation asserted
   in code.

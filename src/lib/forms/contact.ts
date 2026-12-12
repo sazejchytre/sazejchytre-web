@@ -6,6 +6,7 @@
  * ──────────────────────────────────────────────────────────────────────────
  * THE ORDER OF OPERATIONS IS THE DESIGN
  *
+ *   0. switch        — a closed form stops here (`availability.ts`)
  *   1. honeypot      — free, catches the dumb half of the traffic
  *   2. zod           — cheap, and the body is attacker-controlled
  *   3. rate limit    — one Redis round trip, before anything expensive
@@ -46,6 +47,7 @@ import { truncateIpAddress } from '../auth/client-identity.ts'
 import { sendEmail } from '../auth/email.ts'
 import { loadSiteSettings } from '../content/loaders.ts'
 import { env, isProduction } from '../env.ts'
+import { isPublicFormEnabled } from './availability.ts'
 import { contactNotificationTemplate } from './email-templates.ts'
 import { emailHandle, formLog } from './logging.ts'
 import { enforceFormRateLimit } from './rate-limit.ts'
@@ -71,6 +73,22 @@ export const submitContactForm = async (
   _previous: ContactFormState | null,
   formData: FormData,
 ): Promise<ContactFormState> => {
+  /* 0. Switch ----------------------------------------------------------- */
+  // Before the submission is read: a closed form keeps nothing, calls nobody
+  // and never reports success, whoever posts to it and however.
+  //
+  // The message carries no address on purpose. Reading one means reading the
+  // operator's identity, which throws in production while it is incomplete,
+  // and a refusal must not depend on that.
+  if (!isPublicFormEnabled('contact')) {
+    const generic = await getTranslations({
+      locale: DEFAULT_LOCALE,
+      namespace: 'errors.generic',
+    })
+
+    return errorState(generic('body'))
+  }
+
   const t = await getTranslations({
     locale: DEFAULT_LOCALE,
     namespace: 'contact.form',
