@@ -2,20 +2,46 @@
 
 ## Suites
 
-| Command                 | Files                 | Needs                                                                              | In CI today                           |
-| ----------------------- | --------------------- | ---------------------------------------------------------------------------------- | ------------------------------------- |
-| `pnpm test`             | `src/**/*.test.ts`    | Node type stripping and a Chromium-based browser (see below)                       | yes                                   |
-| `pnpm test:db`          | `src/**/*.db-test.ts` | marked local PostgreSQL database with migrations and billing seed                  | **no** (SC-011)                       |
-| `pnpm test:stripe`      | `*.stripe-test.ts`    | Stripe **test** keys                                                               | no, manual                            |
-| `pnpm test:fakturoid`   | `*.fakturoid-test.ts` | `FAKTUROID_LIVE_TEST=1` plus whatever Fakturoid credentials are in the environment | no, manual. **See the warning below** |
-| Playwright e2e          | none yet              | running app + test DB                                                              | no (SC-011)                           |
+| Command               | Files                 | Needs                                                                               | In CI today                             |
+| --------------------- | --------------------- | ----------------------------------------------------------------------------------- | --------------------------------------- |
+| `pnpm test`           | `src/**/*.test.ts`    | Node type stripping and a Chromium-based browser (see below)                        | yes                                     |
+| `pnpm test:db`        | `src/**/*.db-test.ts` | marked local PostgreSQL database with migrations and billing seed                   | **no** (SC-011)                         |
+| `pnpm test:stripe`    | `*.stripe-test.ts`    | Stripe **test** keys                                                                | no, manual                              |
+| `pnpm test:fakturoid` | `*.fakturoid-test.ts` | `FAKTUROID_LIVE_TEST=1`, `.env.fakturoid-test` and the owner's confirmation (below) | no, manual. **See the safeguard below** |
+| Playwright e2e        | none yet              | running app + test DB                                                               | no (SC-011)                             |
 
-**`pnpm test:fakturoid` has no technical safeguard.** The flag is only an
-opt-in; the command uses the credentials it finds in the environment and can
-create real, permanently numbered accounting documents. Nothing in the code
-verifies that the target is a sandbox. The separation is procedural: run it
-only with credentials of an account created for testing, and keep
-`ACCOUNTING_PROVIDER=FAKE` (the default) or an HTTP stub for ordinary QA.
+**`pnpm test:fakturoid` creates real, permanently numbered accounting
+documents.** There is no Fakturoid sandbox, so it may only ever run against the
+owner's dedicated test account. `src/lib/accounting/fakturoid/test-account-guard.ts`
+refuses every other target. All of this must hold before the contract suite is
+even registered:
+
+1. **Opt-in:** `FAKTUROID_LIVE_TEST=1`, which only the script sets.
+2. **Dedicated file:** credentials are read only from `.env.fakturoid-test` in
+   the repository root (git-ignored), with `util.parseEnv` (Node.js 20.12 or
+   later). `FAKTUROID_*` in the environment, and so in `.env` or `app.env`, is
+   ignored. Never put test credentials into `.env` or `app.env`.
+3. **Declared twice:** that file sets `FAKTUROID_TEST_ACCOUNT_SLUG` equal to its
+   `FAKTUROID_SLUG`. When the environment has `ACCOUNTING_PROVIDER=FAKTUROID`,
+   the file's slug must differ from the environment's `FAKTUROID_SLUG`.
+4. **The owner's confirmation:** `~/.sazejchytre/fakturoid-test-account.confirmed`
+   (on Windows `%USERPROFILE%\.sazejchytre\`), outside every checkout, holding
+   exactly one line `FAKTUROID_TEST_ACCOUNT_SLUG=<slug>` equal to the slug in
+   the dedicated file, and nothing else. Only the owner creates it, after
+   checking the test account in Fakturoid. An agent or a script never creates
+   or edits it.
+5. **The account itself:** one read-only `GET /account.json` first. Its name,
+   compared without diacritics or case, must contain `TESTOVACI UCET` as whole
+   words, and the account must be a non-VAT payer in CZK.
+
+Any failure is a single failing test listing the reasons (never a credential,
+a token or a file's contents), exit code 1, and no request that could create a
+document; checks 1 to 4 make no network request at all. On success the suite
+first prints the verified slug and account name. The owner creates the test
+account, its OAuth application and the confirmation. Running the suite against
+it needs the owner's separate authorisation, and every document number it
+prints is filed. For ordinary QA keep `ACCOUNTING_PROVIDER=FAKE` (the default)
+or the HTTP stub.
 
 ## Browser needed by `pnpm test`
 

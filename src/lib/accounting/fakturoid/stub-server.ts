@@ -111,6 +111,13 @@ export type StubOptions = {
    * ordinary tests exercise the path production actually takes.
    */
   vatMode?: 'non_vat_payer' | 'vat_payer'
+  /**
+   * The account's name in GET /account.json. Defaults to 'Stub Operator',
+   * which deliberately does NOT carry the test-account marker, so the live
+   * suite's safeguard refuses the default stub. `null` or `undefined` model
+   * an account without a name.
+   */
+  accountName?: string | null | undefined
 }
 
 export const createFakturoidStub = (
@@ -118,6 +125,8 @@ export const createFakturoidStub = (
   options: StubOptions = {},
 ): FakturoidStub => {
   const vatMode = options.vatMode ?? 'non_vat_payer'
+  const accountName =
+    'accountName' in options ? options.accountName : 'Stub Operator'
   const config: FakturoidConfig = {
     clientId: 'stub-client-id',
     clientSecret: 'stub-client-secret',
@@ -239,7 +248,7 @@ export const createFakturoidStub = (
 
     if (path === '/account.json') {
       return json({
-        name: 'Stub Operator',
+        name: accountName,
         registration_no: '00000000',
         vat_mode: vatMode,
         currency: 'CZK',
