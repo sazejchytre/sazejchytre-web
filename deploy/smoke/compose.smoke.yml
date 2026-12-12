@@ -1,0 +1,76 @@
+# Local, disposable smoke environment (SC-009). Not for any server.
+#
+# A throwaway PostgreSQL on tmpfs (gone when the project is removed), the
+# migrator once, then the application with the SAME limits and hardening as
+# deploy/compose.yml. Driven by deploy/smoke/smoke.sh.
+
+name: sazejchytre-smoke
+
+services:
+  smoke-db:
+    image: postgres:17-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    environment:
+      POSTGRES_USER: sc_smoke
+      POSTGRES_PASSWORD: sc_smoke_local_only
+      POSTGRES_DB: sc_smoke
+    tmpfs:
+      - /var/lib/postgresql/data:rw,size=512m
+    mem_limit: 512m
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'sc_smoke', '-d', 'sc_smoke']
+      interval: 2s
+      retries: 30
+
+  migrate:
+    image: ${SMOKE_MIGRATOR_IMAGE:-sazejchytre-web:smoke-migrator}
+    env_file: [./smoke.env]
+    depends_on:
+      smoke-db: { condition: service_healthy }
+    restart: 'no'
+    mem_limit: 768m
+    memswap_limit: 768m
+    read_only: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=64m']
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    profiles: ['migrate']
+
+  app:
+    image: ${SMOKE_APP_IMAGE:-sazejchytre-web:smoke}
+    env_file: [./smoke.env]
+    environment:
+      NODE_OPTIONS: --max-old-space-size=${SMOKE_HEAP_MB:-448}
+    depends_on:
+      smoke-db: { condition: service_healthy }
+    ports:
+      - '127.0.0.1:3999:3000'
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: ${SMOKE_MEM_LIMIT:-768m}
+    memswap_limit: ${SMOKE_MEM_LIMIT:-768m}
+    cpus: 1.0
+    pids_limit: 256
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /app/.next/cache:rw,noexec,nosuid,size=32m,uid=1000,gid=1000
+      - /app/.next/server/route-cache:rw,noexec,nosuid,size=8m,uid=1000,gid=1000
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      start_interval: 2s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: '2' }

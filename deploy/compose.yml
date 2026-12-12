@@ -1,0 +1,161 @@
+# sazejchytre.cz — one environment (staging OR production) on the VPS.
+#
+# The same file serves both environments. Everything that differs between
+# them comes from two files next to it in /srv/sazejchytre/<environment>/:
+#
+#   deploy.conf  non-secret settings: project name, port, memory, image.
+#                Read by Compose for ${...} interpolation (--env-file).
+#                Templates: deploy/environments/{staging,production}.conf
+#   app.env      the application's secrets and settings, mode 600.
+#                Passed into the container only, never interpolated here.
+#
+# Always run it through deploy/deploy.sh, which passes both files, pins the
+# image by digest and checks health before accepting a release. Running
+# `docker compose up` by hand skips those checks and does not start the
+# application: the start gate needs the token deploy.sh passes.
+#
+# External services only: Neon (PostgreSQL), Upstash (Redis), Cloudflare R2.
+# There is deliberately no database service in this file.
+
+name: ${COMPOSE_PROJECT_NAME:?set COMPOSE_PROJECT_NAME in deploy.conf}
+
+services:
+  app:
+    # A digest-pinned reference written by deploy.sh (`repo@sha256:...`).
+    image: ${APP_IMAGE:?deploy.sh sets APP_IMAGE}
+    entrypoint: ['/bin/sh', '/run/sc-start-gate.sh']
+    command: ['node', 'server.js']
+    volumes:
+      # Start gate (start-gate.sh): refused at start during a recovery freeze.
+      # Never created by Docker: a missing source fails the start (closed).
+      - type: bind
+        source: ./state/gate
+        target: /run/sc-gate
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./start-gate.sh
+        target: /run/sc-start-gate.sh
+        read_only: true
+        bind:
+          create_host_path: false
+    env_file:
+      - path: ./app.env
+        required: true
+    environment:
+      # Fixed by the image and the port mapping, not by app.env.
+      NODE_ENV: production
+      PORT: '3000'
+      HOSTNAME: 0.0.0.0
+      # V8 heap ceiling below the container limit, so the process collects
+      # garbage hard before the kernel OOM-kills it.
+      NODE_OPTIONS: --max-old-space-size=${APP_NODE_HEAP_MB:?set APP_NODE_HEAP_MB}
+      SC_START_TOKEN: ${SC_START_TOKEN:-none}
+    ports:
+      # Loopback only. The public side is VPS Centrum's reverse proxy (TLS).
+      # Docker's published ports bypass host firewalls such as ufw, so the
+      # 127.0.0.1 here is the control, not a firewall rule.
+      - '127.0.0.1:${APP_PORT:?set APP_PORT}:3000'
+    restart: unless-stopped
+    init: true
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+    mem_limit: ${APP_MEM_LIMIT:?set APP_MEM_LIMIT}
+    # Equal to mem_limit: the container gets no swap of its own. When it
+    # reaches the limit it is killed and restarted instead of thrashing the
+    # host's swap that the other workload depends on.
+    memswap_limit: ${APP_MEM_LIMIT:?set APP_MEM_LIMIT}
+    cpus: ${APP_CPUS:-1.0}
+    pids_limit: 256
+    read_only: true
+    # Everything writable is tmpfs: small, counted against mem_limit, and gone
+    # with the container, so no cache ever outlives the release that wrote it.
+    tmpfs:
+      # Request-body temp files.
+      - /tmp:rw,noexec,nosuid,size=64m
+      # Next.js cache (image optimiser, fetch cache).
+      - /app/.next/cache:rw,noexec,nosuid,size=32m,uid=1000,gid=1000
+      # ISR output (`/sitemap.xml`, revalidate 1 h). Without it the
+      # revalidation is served from memory but logs a write failure.
+      - /app/.next/server/route-cache:rw,noexec,nosuid,size=8m,uid=1000,gid=1000
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+      interval: ${APP_HEALTH_INTERVAL:-30s}
+      timeout: 5s
+      start_period: 90s
+      start_interval: 5s
+      retries: 3
+    logging:
+      # Bounded: at most max-size x max-file per container, compressed.
+      driver: json-file
+      options:
+        max-size: ${APP_LOG_MAX_SIZE:-10m}
+        max-file: '${APP_LOG_MAX_FILE:-5}'
+        compress: 'true'
+    labels:
+      cz.sazejchytre.environment: ${DEPLOY_ENVIRONMENT:?set DEPLOY_ENVIRONMENT}
+
+  # One-off migration runner. Never started by `up`: it sits behind a profile
+  # and only `deploy.sh --migrate` runs it, as `compose run --rm migrate`.
+  # Forward-only. There is no "down" here and there must not be one (D-025:
+  # production is recovered by Neon branching, restore or a verified backup).
+  migrate:
+    profiles: ['migrate']
+    image: ${MIGRATOR_IMAGE:-migrator-image-not-set}
+    entrypoint: ['/bin/sh', '/run/sc-start-gate.sh']
+    # The migrator image's own CMD, repeated because `entrypoint` clears it.
+    command: ['sh', '-c', 'node node_modules/payload/bin.js migrate && node src/scripts/auth-migrate.ts']
+    volumes:
+      # Start gate (start-gate.sh): refused at start during a recovery freeze.
+      # Never created by Docker: a missing source fails the start (closed).
+      - type: bind
+        source: ./state/gate
+        target: /run/sc-gate
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./start-gate.sh
+        target: /run/sc-start-gate.sh
+        read_only: true
+        bind:
+          create_host_path: false
+    env_file:
+      - path: ./app.env
+        required: true
+      # Optional, mode 600: a DATABASE_URL override pointing at the direct
+      # (non-pooled) Neon endpoint for DDL. Later files win. See
+      # deploy/README.md, "Migrations".
+      - path: ./migrate.env
+        required: false
+    environment:
+      NODE_ENV: production
+      SC_START_TOKEN: ${SC_START_TOKEN:-none}
+    restart: 'no'
+    mem_limit: ${MIGRATE_MEM_LIMIT:-768m}
+    memswap_limit: ${MIGRATE_MEM_LIMIT:-768m}
+    cpus: ${MIGRATE_CPUS:-1.0}
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '2'
