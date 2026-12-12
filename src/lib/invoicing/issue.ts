@@ -59,6 +59,8 @@
 import type { Payload, PayloadRequest } from 'payload'
 import { APIError } from 'payload'
 
+import { configuredAccountingProvider } from '../accounting/registry.ts'
+import { SYNTHETIC_LABEL } from '../accounting/synthetic.ts'
 import {
   OPERATOR,
   assertOperatorConfigured,
@@ -93,8 +95,10 @@ export class CannotIssueError extends Error {
  * an invoice bearing an invented IČO is a compliance failure, and a
  * plausible-looking fake is far more dangerous than an obvious placeholder.
  *
- * Outside production the placeholders are copied through verbatim, so a
- * development document is visibly unusable instead of subtly wrong.
+ * Unless the real accounting provider is selected, no real document can exist,
+ * so the snapshot is marked as a test and carries no operator identity at all.
+ * This follows the provider, not NODE_ENV: a production build running the fake
+ * provider issues test documents too.
  */
 export const operatorSnapshot = (): {
   legalName: string
@@ -108,17 +112,30 @@ export const operatorSnapshot = (): {
   // issuing has to be loadable without a full environment so the pure tests
   // can exercise it, and "are we in production" is the one question that does
   // not need the schema to answer.
-  if (process.env.NODE_ENV === 'production') {
+  const real = configuredAccountingProvider() === 'FAKTUROID'
+
+  if (real || process.env.NODE_ENV === 'production') {
     assertOperatorConfigured()
+  }
+
+  if (!real) {
+    return {
+      legalName: SYNTHETIC_LABEL,
+      address: 'TEST',
+      businessId: '00000000',
+      taxId: null,
+      vatRegistered: false,
+      email: 'test@example.invalid',
+    }
   }
 
   return {
     legalName: OPERATOR.name,
     address: formatOperatorAddress(),
     businessId: OPERATOR.ico,
-    // Null, not an empty string: the operator is not VAT registered, so there
-    // is no DIČ to print. An empty string would render as a blank labelled
-    // field, which reads like an omission rather than an absence.
+    // Null, not an empty string: a non-VAT payer's document prints no DIČ, and
+    // an empty string would render as a blank labelled field. Never derive one
+    // from the IČO: a natural person's DIČ can contain a personal identifier.
     taxId: null,
     vatRegistered: OPERATOR.vatPayer,
     email: OPERATOR.email,

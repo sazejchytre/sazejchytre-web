@@ -16,6 +16,9 @@
 /** Marks a value that still needs to be supplied from the business register. */
 const TODO_PREFIX = 'TODO:'
 
+/** The one confirmed public address, used for business and for support. */
+const CONTACT_EMAIL = 'info@sazejchytre.cz'
+
 export interface OperatorIdentity {
   /** Registered business name exactly as it appears in the public register. */
   readonly name: string
@@ -43,26 +46,23 @@ export interface OperatorIdentity {
 }
 
 /**
- * TODO(legal): replace every `TODO:` value with the real register data before
- * anything public ships. Values are intentionally NOT invented — an incorrect
- * IČO or address on a live commercial site is a compliance failure, and a
- * plausible-looking fake is far more dangerous than an obvious placeholder.
- *
- * Once filled in, flip `OPERATOR_DETAILS_CONFIRMED` to `true`.
+ * Every value was supplied by the product owner and the register data was
+ * checked against ARES and the trade register (SC-015). Change a value here
+ * only when the owner or the register says so; never infer one.
  */
 export const OPERATOR: OperatorIdentity = Object.freeze({
-  name: `${TODO_PREFIX} registered business name`,
-  street: `${TODO_PREFIX} street and number`,
-  city: `${TODO_PREFIX} city`,
-  postalCode: `${TODO_PREFIX} postal code`,
+  name: 'Adam Veverka',
+  street: 'Karla Hynka Máchy 1617',
+  city: 'Frýdek-Místek',
+  postalCode: '738 01',
   countryCode: 'CZ',
-  ico: `${TODO_PREFIX} 8-digit IČO`,
-  // TODO(legal): confirm VAT status. `false` here is a placeholder, not a
-  // finding — it is covered by OPERATOR_DETAILS_CONFIRMED below.
+  ico: '23302828',
+  // Confirmed by the owner and by the tax administration's VAT register.
   vatPayer: false,
-  registryNote: `${TODO_PREFIX} register entry / issuing trade licence office`,
-  email: `${TODO_PREFIX} info@sazejchytre.cz`,
-  supportEmail: `${TODO_PREFIX} podpora@sazejchytre.cz`,
+  registryNote:
+    'Fyzická osoba podnikající dle živnostenského zákona, evidovaná v živnostenském rejstříku.',
+  email: CONTACT_EMAIL,
+  supportEmail: CONTACT_EMAIL,
 })
 
 /**
@@ -70,15 +70,68 @@ export const OPERATOR: OperatorIdentity = Object.freeze({
  * public register AND the VAT status has been confirmed. Booleans cannot carry
  * a `TODO:` marker, so this flag covers them.
  */
-export const OPERATOR_DETAILS_CONFIRMED = false
+export const OPERATOR_DETAILS_CONFIRMED: boolean = true
 
-/** Fields still holding a placeholder. Empty once the data is filled in. */
-export function unresolvedOperatorFields(): readonly string[] {
-  return Object.entries(OPERATOR)
-    .filter(
-      ([, value]) => typeof value === 'string' && value.startsWith(TODO_PREFIX),
-    )
-    .map(([key]) => key)
+/** Official IČO format: eight digits, the last one a check digit. */
+function isValidIco(ico: string): boolean {
+  if (!/^\d{8}$/.test(ico)) return false
+
+  const digits = [...ico].map(Number)
+  const sum = digits
+    .slice(0, 7)
+    .reduce((total, digit, index) => total + digit * (8 - index), 0)
+
+  return digits[7] === (11 - (sum % 11)) % 10
+}
+
+/** A real, trimmed value: not blank and not a placeholder in any spelling. */
+const isText = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  value.trim() !== '' &&
+  value === value.trim() &&
+  !/^todo\b/i.test(value)
+
+/** Addresses on these domains can never reach anybody (RFC 2606). */
+const RESERVED_DOMAIN =
+  /[@.](?:example\.(?:com|net|org)|example|invalid|test|localhost)$/i
+
+const isEmail = (value: unknown): boolean =>
+  isText(value) &&
+  /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value) &&
+  !RESERVED_DOMAIN.test(value)
+
+/**
+ * One rule per field. The `Record` type makes a new field without a rule a
+ * compile error, and checking the RULES rather than the object's own keys is
+ * what makes a missing field fail at run time.
+ */
+const FIELD_RULES: Record<keyof OperatorIdentity, (value: unknown) => boolean> =
+  {
+    name: isText,
+    street: isText,
+    city: isText,
+    postalCode: (value) => isText(value) && /^\d{3} \d{2}$/.test(value),
+    countryCode: (value) => value === 'CZ',
+    ico: (value) => isText(value) && isValidIco(value),
+    vatPayer: (value) => typeof value === 'boolean',
+    registryNote: isText,
+    email: isEmail,
+    supportEmail: isEmail,
+  }
+
+/**
+ * Required fields that are missing, blank, a placeholder or malformed. Empty
+ * when the data is complete. The argument exists so tests can prove that bad
+ * data is refused.
+ */
+export function unresolvedOperatorFields(
+  identity: OperatorIdentity = OPERATOR,
+): readonly string[] {
+  const values = (identity ?? {}) as Partial<OperatorIdentity>
+
+  return (Object.keys(FIELD_RULES) as (keyof OperatorIdentity)[]).filter(
+    (key) => !FIELD_RULES[key](values[key]),
+  )
 }
 
 /**
@@ -87,10 +140,13 @@ export function unresolvedOperatorFields(): readonly string[] {
  * Call this from any code path that renders operator identity publicly —
  * footer, invoice, JSON-LD — so placeholders can never reach production.
  */
-export function assertOperatorConfigured(): void {
-  const unresolved = unresolvedOperatorFields()
+export function assertOperatorConfigured(
+  identity: OperatorIdentity = OPERATOR,
+  confirmed: boolean = OPERATOR_DETAILS_CONFIRMED,
+): void {
+  const unresolved = unresolvedOperatorFields(identity)
 
-  if (unresolved.length > 0 || !OPERATOR_DETAILS_CONFIRMED) {
+  if (unresolved.length > 0 || confirmed !== true) {
     throw new Error(
       'Operator identity is not configured. Fill in src/lib/legal/operator.ts ' +
         `and set OPERATOR_DETAILS_CONFIRMED = true. Unresolved: ${
@@ -101,8 +157,10 @@ export function assertOperatorConfigured(): void {
 }
 
 /** Single-line address, e.g. for invoice headers and JSON-LD. */
-export function formatOperatorAddress(): string {
-  return `${OPERATOR.street}, ${OPERATOR.postalCode} ${OPERATOR.city}`
+export function formatOperatorAddress(
+  identity: OperatorIdentity = OPERATOR,
+): string {
+  return `${identity.street}, ${identity.postalCode} ${identity.city}`
 }
 
 /* -------------------------------------------------------------------------- */

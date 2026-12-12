@@ -15,7 +15,7 @@
  *    worse than no notice.
  *
  *  - Operator identity is IMPORTED, never written out. `src/lib/legal/`
- *    `operator.ts` is the single source of truth and is still placeholders;
+ *    `operator.ts` is the single source of truth, and
  *    `assertOperatorConfigured()` is what stops a guess reaching production.
  *
  *  - No token, code or secret appears in a subject line, and nothing here is
@@ -52,12 +52,23 @@ const escapeHtml = (value: string): string =>
  */
 const operatorFooter = (
   isProduction: boolean,
+  synthetic: boolean,
 ): { html: string; text: string } => {
   if (isProduction) {
     // Throws when any field is still a TODO. Deliberately not caught: an
     // invented IČO on a commercial email is a compliance failure, and a
     // failed send is recoverable where a wrong legal notice is not.
     assertOperatorConfigured()
+  }
+
+  if (synthetic) {
+    // A test document must not look as if the real operator issued it.
+    const note = 'TEST. Zkušební zpráva bez údajů provozovatele.'
+
+    return {
+      html: `<p style="color:#888;font-size:12px">${escapeHtml(note)}</p>`,
+      text: note,
+    }
   }
 
   const unresolved = OPERATOR.name.startsWith('TODO:')
@@ -72,7 +83,12 @@ const operatorFooter = (
     }
   }
 
-  const lines = [OPERATOR.name, formatOperatorAddress(), `IČO: ${OPERATOR.ico}`]
+  const lines = [
+    OPERATOR.name,
+    formatOperatorAddress(),
+    `IČO: ${OPERATOR.ico}`,
+    `E-mail: ${OPERATOR.email}`,
+  ]
 
   return {
     html: `<p style="color:#888;font-size:12px">${lines.map(escapeHtml).join('<br>')}</p>`,
@@ -87,6 +103,11 @@ type Wrapped = {
   /** Appended verbatim at the end of the body, before the footer. */
   closing?: string[]
   isProduction: boolean
+  /**
+   * Set for a document that is not real. Puts this banner above everything
+   * else and leaves the operator's identity out of the footer.
+   */
+  testBanner?: string
 }
 
 /** One layout for all of them, so the emails look like they come from us. */
@@ -103,10 +124,16 @@ export const wrap = ({
   action,
   closing = [],
   isProduction,
+  testBanner,
 }: Wrapped): { html: string; text: string } => {
-  const footer = operatorFooter(isProduction)
+  const footer = operatorFooter(isProduction, testBanner !== undefined)
 
   const htmlParts = [
+    ...(testBanner === undefined
+      ? []
+      : [
+          `<p style="margin:0 0 16px;padding:16px;background:#b00020;color:#fff;font-size:24px;font-weight:bold;text-align:center">${escapeHtml(testBanner)}</p>`,
+        ]),
     `<h1 style="font-size:18px;margin:0 0 16px">${escapeHtml(heading)}</h1>`,
     ...paragraphs.map(
       (p) => `<p style="margin:0 0 12px;line-height:1.5">${escapeHtml(p)}</p>`,
@@ -129,7 +156,12 @@ export const wrap = ({
     footer.html,
   )
 
-  const textParts = [heading, '', ...paragraphs]
+  const textParts = [
+    ...(testBanner === undefined ? [] : [`*** ${testBanner} ***`, '']),
+    heading,
+    '',
+    ...paragraphs,
+  ]
 
   if (action) {
     textParts.push('', `${action.label}:`, action.url)
