@@ -17,7 +17,6 @@
  * dark one; `glow` is `var(--glow)`, the hero dashboard's accent glow in the
  * dark theme and `none` in the light one.
  */
-import Link from 'next/link'
 import type { ComponentProps, ReactNode } from 'react'
 
 import { cn } from './cn'
@@ -229,7 +228,10 @@ export const Figure = ({
     <dt className="font-mono text-label text-muted">{label}</dt>
     <dd className="flex flex-col gap-1">
       {href ? (
-        <Link
+        // A plain anchor, not next/link: Card.tsx is also in the client graph of
+        // the error boundaries, and importing next/link here would add to
+        // their JavaScript (D-024). The page is server-rendered either way.
+        <a
           href={href}
           className={cn(
             'font-display text-figure underline decoration-1 underline-offset-8',
@@ -238,7 +240,7 @@ export const Figure = ({
         >
           {value}
           {hrefHint ? <span className="sr-only">, {hrefHint}</span> : null}
-        </Link>
+        </a>
       ) : (
         <span className={cn('font-display text-figure', FIGURE_TONES[tone])}>
           {value}
