@@ -111,13 +111,83 @@ test.describe('public history', () => {
     await open(page, '/historie?vysledek=vyhra')
     expect(await rows(page).count()).toBeLessThan(all)
 
-    const toRows = page.getByRole('link', { name: 'Přejít na tipy' })
+    // Exact: every figure link carries the same words as a hint for
+    // assistive tech, after its own value.
+    const toRows = page.getByRole('link', {
+      name: 'Přejít na tipy',
+      exact: true,
+    })
 
     await expect(toRows).toHaveAttribute('href', '/historie#tipy')
     await toRows.click()
     await expect(page).not.toHaveURL(/vysledek=/u)
     await expect(rows(page)).toHaveCount(all)
     expect(await figures(page)).toBe(before)
+  })
+
+  test('each of the eight figures links to the rows it is computed from', async ({
+    page,
+  }) => {
+    // DESIGN.md rule 49. Counts of one result go to that result, every other
+    // figure to the whole record (D-027 point 3); the sort is kept, and no
+    // figure or chart value changes on the way.
+    const start = '/historie?razeni=odds&smer=asc&vysledek=prohra'
+    const chart = () =>
+      page
+        .locator('main svg[role="img"]')
+        .first()
+        .evaluate((svg) => svg.outerHTML)
+
+    await open(page, '/historie')
+    const settled = await rows(page).count()
+    const before = await figures(page)
+    const chartBefore = await chart()
+
+    const cases = [
+      { label: 'Návratnost (ROI)', result: null },
+      { label: 'Zisk', result: null },
+      { label: 'Vyhodnocených tipů', result: null },
+      { label: 'Vsazeno', result: null },
+      { label: 'Průměrný kurz', result: null },
+      { label: 'Vyhraných', result: { name: 'vyhra', badge: 'Výhra' } },
+      { label: 'Prohraných', result: { name: 'prohra', badge: 'Prohra' } },
+      { label: 'Vrácených', result: { name: 'vraceno', badge: 'Vráceno' } },
+    ] as const
+
+    for (const { label, result } of cases) {
+      await open(page, start)
+
+      const figure = page.locator('main dl > div').filter({
+        has: page.locator('dt', {
+          hasText: new RegExp(`^${label.replace(/[()]/gu, '\\$&')}$`, 'u'),
+        }),
+      })
+      const link = figure.locator('dd a')
+
+      await expect(link, label).toHaveCount(1)
+      const value = (await link.innerText()).split(',')[0] ?? ''
+
+      await link.click()
+      await expect(page, label).toHaveURL(/razeni=odds&smer=asc/u)
+      expect(await figures(page), label).toBe(before)
+      expect(await chart(), label).toBe(chartBefore)
+
+      if (result === null) {
+        await expect(page, label).not.toHaveURL(/vysledek=/u)
+        await expect(rows(page), label).toHaveCount(settled)
+      } else {
+        await expect(page, label).toHaveURL(
+          new RegExp(`vysledek=${result.name}#tipy$`, 'u'),
+        )
+        const count = Number(value.replace(/\D/gu, ''))
+
+        await expect(rows(page), label).toHaveCount(count)
+        await expect(
+          rows(page).filter({ hasNotText: result.badge }),
+          label,
+        ).toHaveCount(0)
+      }
+    }
   })
 
   test('a phone keeps every cell under its own heading for assistive tech', async ({

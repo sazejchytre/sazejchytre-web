@@ -9,7 +9,9 @@ import {
   filterArchiveRows,
   hasActiveFilter,
   parseArchiveQuery,
+  figureRowsHrefs,
   recordRowsHref,
+  resultRowsHref,
   sortArchiveRows,
 } from './archive.ts'
 
@@ -414,5 +416,63 @@ describe('recordRowsHref', () => {
       recordRowsHref('/historie', parseArchiveQuery({})),
       '/historie#tipy',
     )
+  })
+})
+
+describe('resultRowsHref', () => {
+  // DESIGN.md rule 49: a count of one result links to the rows of that result.
+  it('lists one result, keeps the sort and drops every other filter', () => {
+    const query = parseArchiveQuery({
+      vysledek: 'vyhra',
+      sport: 'HOCKEY',
+      od: '2026-03-01',
+      razeni: 'odds',
+      smer: 'asc',
+    })
+
+    assert.equal(
+      resultRowsHref('/historie', query, 'prohra'),
+      '/historie?razeni=odds&smer=asc&vysledek=prohra#tipy',
+    )
+  })
+
+  it('names each result the way the filter reads it', () => {
+    const query = parseArchiveQuery({})
+
+    for (const result of ['vyhra', 'prohra', 'vraceno'] as const) {
+      const href = resultRowsHref('/historie', query, result)
+
+      assert.equal(href, `/historie?vysledek=${result}#tipy`)
+      assert.equal(
+        parseArchiveQuery(
+          Object.fromEntries(new URLSearchParams(href.split(/[?#]/u)[1])),
+        ).filter.result,
+        result,
+      )
+    }
+  })
+})
+
+describe('figureRowsHrefs', () => {
+  // DESIGN.md rule 49, all eight figures of the history page.
+  it('sends each figure to the rows it is computed from, sort kept', () => {
+    const query = parseArchiveQuery({
+      vysledek: 'prohra',
+      sport: 'HOCKEY',
+      razeni: 'odds',
+      smer: 'asc',
+    })
+    const all = '/historie?razeni=odds&smer=asc#tipy'
+
+    assert.deepEqual(figureRowsHrefs('/historie', query), {
+      roi: all,
+      profit: all,
+      settled: all,
+      staked: all,
+      averageOdds: all,
+      won: '/historie?razeni=odds&smer=asc&vysledek=vyhra#tipy',
+      lost: '/historie?razeni=odds&smer=asc&vysledek=prohra#tipy',
+      void: '/historie?razeni=odds&smer=asc&vysledek=vraceno#tipy',
+    })
   })
 })

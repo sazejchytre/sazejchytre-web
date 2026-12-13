@@ -412,3 +412,34 @@ export const ROWS_ANCHOR = 'tipy'
  */
 export const recordRowsHref = (basePath: string, query: ArchiveQuery): string =>
   `${basePath}${archiveQueryString({ ...query, filter: EMPTY_FILTER })}#${ROWS_ANCHOR}`
+
+/**
+ * The rows of one result, the target of a count such as the losses
+ * (DESIGN.md rule 49). Every other filter is dropped and the sort is kept.
+ */
+export const resultRowsHref = (
+  basePath: string,
+  query: ArchiveQuery,
+  result: ResultFilter,
+): string =>
+  `${basePath}${archiveQueryString({ ...query, filter: { ...EMPTY_FILTER, result } })}#${ROWS_ANCHOR}`
+
+/**
+ * The rows behind each summary figure (DESIGN.md rule 49). A count of one
+ * result goes to that result; every other figure covers the whole record
+ * (D-027 point 3), so it goes to every row. The sort is kept throughout.
+ */
+export const figureRowsHrefs = (basePath: string, query: ArchiveQuery) => {
+  const all = recordRowsHref(basePath, query)
+
+  return {
+    roi: all,
+    profit: all,
+    settled: all,
+    staked: all,
+    averageOdds: all,
+    won: resultRowsHref(basePath, query, 'vyhra'),
+    lost: resultRowsHref(basePath, query, 'prohra'),
+    void: resultRowsHref(basePath, query, 'vraceno'),
+  }
+}

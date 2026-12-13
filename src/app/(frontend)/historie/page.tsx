@@ -23,6 +23,7 @@ import { datasetJsonLd, jsonLdGraph } from '@/lib/seo/jsonld'
 import { pageMetadata } from '@/lib/seo/metadata'
 import {
   buildArchiveRows,
+  figureRowsHrefs,
   filterArchiveRows,
   hasActiveFilter,
   parseArchiveQuery,
@@ -221,7 +222,11 @@ export default async function HistoryPage({
                 void: common('metrics.void'),
                 averageOdds: common('metrics.averageOdds'),
                 units: common('metrics.unitsShort'),
+                rowsHint: t('toRowsCta'),
               }}
+              // DESIGN.md rule 49: each figure links to the rows it is
+              // computed from (see figureRowsHrefs).
+              links={figureRowsHrefs('/historie', query)}
             />
           </Section>
 
