@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test \"src/**/*.test.ts\"",
     "test:build": "node --test src/lib/design/demo/artifact.build-test.ts",
+    "test:e2e": "playwright test",
     "test:db": "node --no-deprecation --import tsx --env-file-if-exists=.env src/scripts/test-disposable-database.ts",
     "test:stripe": "cross-env NODE_OPTIONS=\"--no-deprecation --import tsx\" node --env-file-if-exists=.env --test --test-force-exit \"src/**/*.stripe-test.ts\"",
     "test:fakturoid": "cross-env FAKTUROID_LIVE_TEST=1 NODE_OPTIONS=\"--no-deprecation --import tsx\" node --env-file-if-exists=.env --test --test-force-exit \"src/**/*.fakturoid-test.ts\"",
@@ -66,6 +67,7 @@
   },
   "devDependencies": {
     "@better-auth/utils": "0.5.0",
+    "@playwright/test": "1.65.1",
     "@tailwindcss/postcss": "^4.3.3",
     "@types/node": "^22.15.3",
     "@types/pg": "8.20.0",

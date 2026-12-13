@@ -45,7 +45,24 @@ export type TrackRecordFiguresLabels = {
   void: string
   averageOdds: string
   units: string
+  /** Assistive-tech hint on a linked figure, e.g. "Přejít na tipy". */
+  rowsHint?: string
 }
+
+/** Where each figure links to: the rows it is computed from (DESIGN.md rule 49). */
+export type TrackRecordFiguresLinks = Partial<
+  Record<
+    | 'roi'
+    | 'profit'
+    | 'settled'
+    | 'won'
+    | 'lost'
+    | 'void'
+    | 'staked'
+    | 'averageOdds',
+    string
+  >
+>
 
 /** Em dash, for a figure that genuinely has no value. */
 const NO_VALUE = '—'
@@ -53,10 +70,22 @@ const NO_VALUE = '—'
 export const TrackRecordFigures = ({
   record,
   labels,
+  links = {},
 }: {
   record: PublicTrackRecord
   labels: TrackRecordFiguresLabels
+  /** Omitted (the homepage): no figure is a link, markup unchanged. */
+  links?: TrackRecordFiguresLinks
 }) => {
+  /** The link props of one figure; none when it has no link. */
+  const to = (key: keyof TrackRecordFiguresLinks) => {
+    const href = links[key]
+
+    if (!href) return {}
+
+    return labels.rowsHint ? { href, hrefHint: labels.rowsHint } : { href }
+  }
+
   const roi = formatRoi(record.roiBasisPoints)
   const roiTone =
     record.roiBasisPoints === null
@@ -78,35 +107,53 @@ export const TrackRecordFigures = ({
     // A description list: each figure is a label and a value, which is what
     // `dl` is for and what makes the pairing available to a screen reader.
     <dl className="grid grid-cols-2 gap-6 sm:grid-cols-3 lg:grid-cols-4">
-      <Figure label={labels.roi} value={roi ?? NO_VALUE} tone={roiTone} />
+      <Figure
+        label={labels.roi}
+        value={roi ?? NO_VALUE}
+        tone={roiTone}
+        {...to('roi')}
+      />
 
       <Figure
         label={labels.profit}
         value={`${formatProfitUnits(record.profitHundredths)} ${labels.units}`}
         tone={profitTone}
+        {...to('profit')}
       />
 
-      <Figure label={labels.settled} value={formatCount(record.settled)} />
+      <Figure
+        label={labels.settled}
+        value={formatCount(record.settled)}
+        {...to('settled')}
+      />
 
       {/* Wins and losses side by side, at the same weight. */}
-      <Figure label={labels.won} value={formatCount(record.won)} tone="win" />
+      <Figure
+        label={labels.won}
+        value={formatCount(record.won)}
+        tone="win"
+        {...to('won')}
+      />
 
       <Figure
         label={labels.lost}
         value={formatCount(record.lost)}
         tone="loss"
+        {...to('lost')}
       />
 
       <Figure
         label={labels.void}
         value={formatCount(record.void)}
         tone="void"
+        {...to('void')}
       />
 
       <Figure
         label={labels.staked}
         value={`${formatStakeUnits(record.stakedUnits)} ${labels.units}`}
         foot={labels.stakedNote}
+        {...to('staked')}
       />
 
       <Figure
@@ -116,6 +163,7 @@ export const TrackRecordFigures = ({
             ? NO_VALUE
             : formatOdds(record.averageOddsThousandths)
         }
+        {...to('averageOdds')}
       />
     </dl>
   )

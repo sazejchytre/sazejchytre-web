@@ -406,8 +406,14 @@ describe('the void rule is stated on the page, not only in code', () => {
     assert.match(cs.history.methodology.voidLegNote, /celý/i)
   })
 
-  it('promises that losses cannot be filtered out', () => {
-    assert.match(cs.history.filters.noResultFilterNote, /prohry/i)
+  it('promises that losses cannot be filtered out of the figures', () => {
+    // D-027 point 3: a reader may list one result, but the figures and the
+    // chart always count the whole record, losses included.
+    const note = cs.history.filters.noResultFilterNote
+
+    assert.match(note, /prohry/i)
+    assert.match(note, /celé historie/i)
+    assert.doesNotMatch(note, /nejde/i)
     assert.match(cs.history.lead, /prohry|prohran/i)
   })
 })

@@ -191,6 +191,10 @@ export type FigureProps = {
   tone?: 'default' | 'win' | 'loss' | 'void'
   /** Smaller print under the value: a sample size, a unit. */
   foot?: ReactNode
+  /** The rows the figure is computed from (DESIGN.md rule 49). */
+  href?: string
+  /** Read after the value by assistive tech when `href` is set. */
+  hrefHint?: string
   className?: string
 }
 
@@ -210,6 +214,8 @@ export const Figure = ({
   value,
   tone = 'default',
   foot,
+  href,
+  hrefHint,
   className,
 }: FigureProps) => (
   <div
@@ -221,9 +227,25 @@ export const Figure = ({
   >
     <dt className="font-mono text-label text-muted">{label}</dt>
     <dd className="flex flex-col gap-1">
-      <span className={cn('font-display text-figure', FIGURE_TONES[tone])}>
-        {value}
-      </span>
+      {href ? (
+        // A plain anchor, not next/link: Card.tsx is also in the client graph of
+        // the error boundaries, and importing next/link here would add to
+        // their JavaScript (D-024). The page is server-rendered either way.
+        <a
+          href={href}
+          className={cn(
+            'font-display text-figure underline decoration-1 underline-offset-8',
+            FIGURE_TONES[tone],
+          )}
+        >
+          {value}
+          {hrefHint ? <span className="sr-only">, {hrefHint}</span> : null}
+        </a>
+      ) : (
+        <span className={cn('font-display text-figure', FIGURE_TONES[tone])}>
+          {value}
+        </span>
+      )}
       {foot ? <span className="text-body-sm text-muted">{foot}</span> : null}
     </dd>
   </div>
