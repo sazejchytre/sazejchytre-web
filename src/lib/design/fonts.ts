@@ -121,7 +121,9 @@ export const geistLatin = localFont({
     },
   ],
   display: 'swap',
-  preload: true,
+  // Not preloaded: with Archivo it would be six files competing with the
+  // stylesheets the first paint waits for (SC-006, LCP 2.65 s to 2.02 s).
+  preload: false,
   adjustFontFallback: 'Arial',
   variable: '--font-geist-latin',
   declarations: [

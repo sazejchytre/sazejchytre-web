@@ -45,7 +45,7 @@ export const PUBLIC_ROUTES: readonly PublicRoute[] = [
     priority: 0.9,
     changeFrequency: 'daily',
     summary:
-      'Úvodní stránka: veřejná historie výsledků, včerejší tip zdarma, jak služba funguje, ceník a časté dotazy.',
+      'Úvodní stránka: co služba dělá, veřejná historie výsledků a nejnovější zveřejněný tip.',
   },
   {
     // Higher than the home page on purpose. It is the evidence, and it is the
@@ -62,16 +62,14 @@ export const PUBLIC_ROUTES: readonly PublicRoute[] = [
     indexable: true,
     priority: 0.8,
     changeFrequency: 'monthly',
-    summary:
-      'Tři varianty předplatného, měsíčně nebo ročně, s přepočtem roční ceny na měsíc.',
+    summary: 'Cena jednoho předplatného a co obsahuje.',
   },
   {
     path: '/kontakt',
     indexable: true,
     priority: 0.5,
     changeFrequency: 'yearly',
-    summary:
-      'Kontaktní formulář, e-mailová adresa a identifikace provozovatele.',
+    summary: 'Kontaktní údaje a identifikace provozovatele.',
   },
   {
     path: '/metodika',
@@ -79,21 +77,21 @@ export const PUBLIC_ROUTES: readonly PublicRoute[] = [
     priority: 0.7,
     changeFrequency: 'monthly',
     summary:
-      'Jak se počítá zisk a ROI, v jakých jednotkách, a proč zrušené tipy do ROI nevstupují.',
+      'Jak se počítá zisk a ROI, v jakých jednotkách, a proč vrácené tipy do ROI nevstupují.',
   },
   {
     path: '/obchodni-podminky',
     indexable: true,
     priority: 0.3,
     changeFrequency: 'yearly',
-    summary: 'Obchodní podmínky, s číslem verze a datem účinnosti.',
+    summary: 'Obchodní podmínky.',
   },
   {
     path: '/ochrana-osobnich-udaju',
     indexable: true,
     priority: 0.3,
     changeFrequency: 'yearly',
-    summary: 'Zásady ochrany osobních údajů, s číslem verze a datem účinnosti.',
+    summary: 'Zásady ochrany osobních údajů.',
   },
   {
     path: '/cookies',

@@ -1175,3 +1175,25 @@ else in them stands.
 
 Cost accepted with this decision: GitHub no longer blocks a merge without a
 review, so the merge condition depends on the maintainer following point 2.
+
+## D-027 · 2026-12-03 · Accepted (owner)
+
+**Homepage scope and the result filter of the public history.** Approved by
+the owner on 2026-12-03 for SC-006 and SC-007.
+
+1. **Homepage (SC-006).** The approved V3 homepage stays as it is. A pricing
+   section and an FAQ section are no longer required on it. The price list
+   stays on its own page, `/cenik`.
+2. **Performance limits (SC-006), unchanged.** LCP at most 2.5 s, JavaScript at
+   most 150 kB in total and 100 kB per route (D-024 method).
+3. **Result filter (SC-007).** A reader may list only wins, only losses or only
+   returned tips (DESIGN.md rule 58). This replaces the earlier rule in
+   `src/lib/tips/archive.ts` that allowed no result filter.
+   - The default lists every eligible public record, losses included.
+   - The filter chooses rows. It never changes the published figures or the
+     chart, which always cover the whole record.
+   - Publication and access rules are unchanged: the filter only narrows what
+     a reader may already see.
+
+Reason: rule 58 asked for the filter while the code refused it, and the issue
+asked for homepage sections that the approved design does not have.
