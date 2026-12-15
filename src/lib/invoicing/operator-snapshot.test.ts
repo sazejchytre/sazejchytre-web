@@ -7,6 +7,9 @@ import { afterEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { createFakeAccountingPort } from '../accounting/fake-adapter.ts'
+import { configuredAccountingProvider } from '../accounting/registry.ts'
+// A namespace, so this file still loads against code without the classifier.
+import * as synthetic from '../accounting/synthetic.ts'
 import { OPERATOR } from '../legal/operator.ts'
 import {
   creditNoteDeliveryEmail,
@@ -62,6 +65,35 @@ describe('operatorSnapshot', () => {
     assert.equal(snapshot.vatRegistered, false)
     assert.equal(snapshot.taxId, null)
   })
+
+  it('[protective] stores exactly the frozen marker for the fake (AC-21)', () => {
+    // Stored data, not copy: classifying rows already written depends on
+    // these values never changing, whatever the customer-facing label says.
+    useProvider('FAKE')
+
+    assert.deepEqual(operatorSnapshot(), {
+      legalName: 'TEST – NENÍ ÚČETNÍ DOKLAD',
+      address: 'TEST',
+      businessId: '00000000',
+      taxId: null,
+      vatRegistered: false,
+      email: 'test@example.invalid',
+    })
+  })
+
+  for (const provider of [undefined, 'FAKE', 'typo', 'FAKTUROID']) {
+    it(`[unit] is never AMBIGUOUS and matches the provider (AC-5, ${provider ?? 'unset'})`, () => {
+      useProvider(provider)
+
+      const written = synthetic.classifyOperatorSnapshot(operatorSnapshot())
+
+      assert.notEqual(written, 'AMBIGUOUS')
+      assert.equal(
+        written,
+        synthetic.documentClassForProvider(configuredAccountingProvider()),
+      )
+    })
+  }
 })
 
 describe('the fake accounting provider', () => {

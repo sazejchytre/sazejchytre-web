@@ -60,7 +60,7 @@ import type { Payload, PayloadRequest } from 'payload'
 import { APIError } from 'payload'
 
 import { configuredAccountingProvider } from '../accounting/registry.ts'
-import { SYNTHETIC_LABEL } from '../accounting/synthetic.ts'
+import { SYNTHETIC_OPERATOR_SNAPSHOT } from '../accounting/synthetic.ts'
 import {
   OPERATOR,
   assertOperatorConfigured,
@@ -99,6 +99,10 @@ export class CannotIssueError extends Error {
  * so the snapshot is marked as a test and carries no operator identity at all.
  * This follows the provider, not NODE_ENV: a production build running the fake
  * provider issues test documents too.
+ *
+ * The test snapshot is the frozen marker `SYNTHETIC_OPERATOR_SNAPSHOT`: a
+ * later stage recognises a test row by exactly these values, and refuses to
+ * hand it to the real provider (`accounting-document.ts`).
  */
 export const operatorSnapshot = (): {
   legalName: string
@@ -119,14 +123,7 @@ export const operatorSnapshot = (): {
   }
 
   if (!real) {
-    return {
-      legalName: SYNTHETIC_LABEL,
-      address: 'TEST',
-      businessId: '00000000',
-      taxId: null,
-      vatRegistered: false,
-      email: 'test@example.invalid',
-    }
+    return { ...SYNTHETIC_OPERATOR_SNAPSHOT }
   }
 
   return {

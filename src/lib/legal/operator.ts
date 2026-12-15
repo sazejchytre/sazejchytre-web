@@ -72,8 +72,14 @@ export const OPERATOR: OperatorIdentity = Object.freeze({
  */
 export const OPERATOR_DETAILS_CONFIRMED: boolean = true
 
-/** Official IČO format: eight digits, the last one a check digit. */
-function isValidIco(ico: string): boolean {
+/**
+ * Official IČO format: eight digits, the last one a check digit.
+ *
+ * This predicate, `isText` and `isEmail` are exported for one reader only: the
+ * operator-snapshot classifier in `src/lib/accounting/synthetic.ts`, which has
+ * to judge stored snapshots by exactly the rules that produced them.
+ */
+export function isValidIco(ico: string): boolean {
   if (!/^\d{8}$/.test(ico)) return false
 
   const digits = [...ico].map(Number)
@@ -85,7 +91,7 @@ function isValidIco(ico: string): boolean {
 }
 
 /** A real, trimmed value: not blank and not a placeholder in any spelling. */
-const isText = (value: unknown): value is string =>
+export const isText = (value: unknown): value is string =>
   typeof value === 'string' &&
   value.trim() !== '' &&
   value === value.trim() &&
@@ -95,7 +101,7 @@ const isText = (value: unknown): value is string =>
 const RESERVED_DOMAIN =
   /[@.](?:example\.(?:com|net|org)|example|invalid|test|localhost)$/i
 
-const isEmail = (value: unknown): boolean =>
+export const isEmail = (value: unknown): boolean =>
   isText(value) &&
   /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value) &&
   !RESERVED_DOMAIN.test(value)

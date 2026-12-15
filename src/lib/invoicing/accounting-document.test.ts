@@ -100,6 +100,17 @@ const invoiceRow = (overrides: Partial<Row> = {}): Row => ({
     periodEnd: '2026-11-15T00:00:00.000Z',
   },
   paymentSnapshot: { paidAt: '2026-10-16T09:30:00.000Z' },
+  // What `issueInvoiceForPayment` stores when the fake provider is configured,
+  // as every real row carries one. This suite runs with the fake, so its rows
+  // are test rows; see provider-class.test.ts for the other combinations.
+  operatorSnapshot: {
+    legalName: 'TEST – NENÍ ÚČETNÍ DOKLAD',
+    address: 'TEST',
+    businessId: '00000000',
+    taxId: null,
+    vatRegistered: false,
+    email: 'test@example.invalid',
+  },
   ...overrides,
 })
 
@@ -513,7 +524,9 @@ describe('correction documents', () => {
         invoiceRow({
           accountingState: 'ISSUED',
           fakturoidDocumentId: 'PLACEHOLDER',
-          fakturoidNumber: '2026-0001',
+          // The fake numbers every document `TEST-…`; a test row with a number
+          // from the real series would be inconsistent.
+          fakturoidNumber: 'TEST-2026-0001',
         }),
       ],
       customers: [customerRow()],
