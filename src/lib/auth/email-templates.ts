@@ -21,6 +21,7 @@
  *  - No token, code or secret appears in a subject line, and nothing here is
  *    logged. Links carry tokens; the logging module redacts them.
  */
+import { cs } from '../../i18n/messages/cs.ts'
 import {
   OPERATOR,
   assertOperatorConfigured,
@@ -63,7 +64,7 @@ const operatorFooter = (
 
   if (synthetic) {
     // A test document must not look as if the real operator issued it.
-    const note = 'TEST. Zkušební zpráva bez údajů provozovatele.'
+    const note = cs.testDocument.email.footerNote
 
     return {
       html: `<p style="color:#888;font-size:12px">${escapeHtml(note)}</p>`,
@@ -87,7 +88,7 @@ const operatorFooter = (
     OPERATOR.name,
     formatOperatorAddress(),
     `IČO: ${OPERATOR.ico}`,
-    `E-mail: ${OPERATOR.email}`,
+    `${cs.testDocument.footerEmailLabel}: ${OPERATOR.email}`,
   ]
 
   return {

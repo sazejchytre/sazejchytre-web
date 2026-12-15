@@ -19,6 +19,16 @@ import {
   SYNTHETIC_LABEL,
   isSyntheticDocumentNumber,
 } from '../accounting/synthetic.ts'
+import { cs } from '../../i18n/messages/cs.ts'
+
+/**
+ * Fill `{name}` placeholders of a catalogue string, literally.
+ *
+ * A function replacer, so a value containing `$&` or `$1` is inserted as it
+ * is rather than read as a replacement pattern.
+ */
+const fill = (template: string, values: Record<string, string>): string =>
+  template.replace(/\{(\w+)\}/g, (match, key: string) => values[key] ?? match)
 
 const czechDate = (value: Date): string =>
   new Intl.DateTimeFormat('cs-CZ', {
@@ -42,11 +52,14 @@ const syntheticDocumentEmail = (args: {
 }): RenderedEmail => ({
   subject: `${SYNTHETIC_LABEL} (${args.number})`,
   ...wrap({
-    heading: 'Zkušební zpráva',
+    heading: cs.testDocument.email.heading,
     paragraphs: [
-      'Toto není faktura, opravný doklad ani výzva k platbě. Nic neplaťte.',
-      `Zkušební číslo: ${args.number}. Zkušební částka: ${args.amount}.`,
-      'Příloha je také jen zkušební.',
+      cs.testDocument.email.notADocument,
+      fill(cs.testDocument.email.details, {
+        number: args.number,
+        amount: args.amount,
+      }),
+      cs.testDocument.email.attachment,
     ],
     isProduction: args.isProduction,
     testBanner: SYNTHETIC_LABEL,

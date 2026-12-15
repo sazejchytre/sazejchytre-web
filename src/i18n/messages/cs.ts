@@ -410,6 +410,40 @@ export const cs = {
       'Nepodařilo se ověřit, že nejste robot. Zkuste prosím stránku znovu načíst.',
   },
 
+  /**
+   * Documents from the fake accounting provider, and the one label PR51 added
+   * to the operator footer of every email.
+   *
+   * `label` is what a reader sees. It is NOT the marker stored on a test
+   * invoice row (`SYNTHETIC_OPERATOR_SNAPSHOT` in `accounting/synthetic.ts`),
+   * which is data and never changes; this wording may.
+   */
+  testDocument: {
+    /** Banner above everything else, and the start of the subject line. */
+    label: 'TEST – není účetní doklad',
+    email: {
+      heading: 'Zkušební zpráva',
+      notADocument:
+        'Toto není faktura, opravný doklad ani výzva k platbě. Nic neplaťte.',
+      /** `{number}` and `{amount}` are filled in literally. */
+      details: 'Zkušební číslo: {number}. Zkušební částka: {amount}.',
+      attachment: 'Příloha je také jen zkušební.',
+      /** Footer of a test email, in place of the operator's identity. */
+      footerNote: 'TEST. Zkušební zpráva bez údajů provozovatele.',
+    },
+    /** Label of the operator's email address in a real email's footer. */
+    footerEmailLabel: 'E-mail',
+    /**
+     * Lines drawn on the test PDF under a large TEST. The standard PDF font
+     * has no Czech letters, so the renderer drops the diacritics; the text
+     * here keeps them.
+     */
+    pdf: {
+      notADocument: 'Není účetní doklad',
+      doNotPay: 'Není faktura. Neplaťte.',
+    },
+  },
+
   legal: {
     effectiveFrom: 'Účinné od {date}',
     version: 'Verze {version}',

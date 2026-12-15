@@ -10,6 +10,7 @@ import { createFakeAccountingPort } from '../accounting/fake-adapter.ts'
 import { configuredAccountingProvider } from '../accounting/registry.ts'
 // A namespace, so this file still loads against code without the classifier.
 import * as synthetic from '../accounting/synthetic.ts'
+import { cs } from '../../i18n/messages/cs.ts'
 import { OPERATOR } from '../legal/operator.ts'
 import {
   creditNoteDeliveryEmail,
@@ -148,14 +149,31 @@ describe('the fake accounting provider', () => {
     const drawn = [...raw.matchAll(/\(([^)]*)\) Tj/g)].map((m) => m[1])
 
     assert.match(raw, /\/Type \/Page /)
+    // The catalogue's Czech lines, drawn without diacritics because the
+    // standard font has no Czech letters (AC-20). Pinned literally too, so a
+    // broken transliteration cannot pass by matching itself.
+    assert.equal(cs.testDocument.pdf.notADocument, 'Není účetní doklad')
+    assert.equal(cs.testDocument.pdf.doNotPay, 'Není faktura. Neplaťte.')
     for (const text of [
       'TEST',
-      'NENI UCETNI DOKLAD',
-      'NOT AN ACCOUNTING DOCUMENT',
+      'Neni ucetni doklad',
+      'Neni faktura. Neplatte.',
       invoice.value.document.number,
     ]) {
       assert.ok(drawn.includes(text), `"${text}" is not visible on the page`)
     }
+    // Czech only (OD-H2): the English line is gone, and nothing else is drawn.
+    assert.equal(
+      drawn.length,
+      4,
+      `unexpected text on the page: ${drawn.join(' | ')}`,
+    )
+    assert.doesNotMatch(raw, /ACCOUNTING|NOT AN/i)
+    // ASCII only, as the standard font requires.
+    assert.ok(
+      [...pdf.value.pdf].every((byte) => byte < 0x80),
+      'the PDF contains a non-ASCII byte',
+    )
     assertNoIdentity(raw)
 
     // The cross-reference table must point at the objects, or a strict reader
@@ -189,11 +207,15 @@ describe('document emails', () => {
     ['credit note', credit('TEST-2026-C0001')],
   ] as const) {
     it(`mark a synthetic ${kind} as TEST and name nobody`, () => {
-      assert.match(email.subject, /^TEST – NENÍ ÚČETNÍ DOKLAD/)
-      assert.match(email.text, /^\*\*\* TEST – NENÍ ÚČETNÍ DOKLAD \*\*\*/)
+      // The approved wording (OD-H1), read from the catalogue.
+      const label = 'TEST – není účetní doklad'
+
+      assert.equal(cs.testDocument.label, label)
+      assert.ok(email.subject.startsWith(`${label} (`), email.subject)
+      assert.ok(email.text.startsWith(`*** ${label} ***`), email.text)
 
       // First thing in the body, above the heading.
-      const banner = email.html.indexOf('TEST – NENÍ ÚČETNÍ DOKLAD')
+      const banner = email.html.indexOf(label)
       assert.ok(banner > 0 && banner < email.html.indexOf('<h1'))
 
       for (const part of [email.subject, email.text, email.html]) {
@@ -203,11 +225,47 @@ describe('document emails', () => {
     })
   }
 
+  it('take every synthetic sentence from the catalogue (AC-19)', () => {
+    const { email: copy } = cs.testDocument
+
+    for (const email of [
+      invoice('TEST-2026-0001'),
+      credit('TEST-2026-C0001'),
+    ]) {
+      for (const sentence of [
+        copy.heading,
+        copy.notADocument,
+        copy.attachment,
+        copy.footerNote,
+      ]) {
+        assert.ok(email.text.includes(sentence), `missing: ${sentence}`)
+      }
+    }
+
+    assert.ok(
+      invoice('TEST-2026-0001').text.includes(
+        'Zkušební číslo: TEST-2026-0001.',
+      ),
+    )
+  })
+
+  it('insert a number containing $& literally (AC-19)', () => {
+    const email = invoice('TEST-2026-$&-$1')
+
+    assert.ok(
+      email.text.includes('Zkušební číslo: TEST-2026-$&-$1.'),
+      email.text,
+    )
+  })
+
   it('leave a real document unchanged', () => {
     for (const email of [invoice('2026-0001'), credit('2026-C0001')]) {
       assert.doesNotMatch(email.subject + email.text + email.html, /TEST/)
       assert.ok(email.text.includes(OPERATOR.name))
       assert.ok(email.html.includes(OPERATOR.ico))
+      // The footer label PR51 added, now from the catalogue.
+      assert.ok(email.text.includes(`E-mail: ${OPERATOR.email}`))
+      assert.equal(cs.testDocument.footerEmailLabel, 'E-mail')
     }
   })
 })

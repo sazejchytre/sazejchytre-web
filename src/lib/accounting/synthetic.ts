@@ -5,13 +5,18 @@
  * test document stays a test document after the provider is switched. Only the
  * fake adapter allocates numbers with this prefix, and it always uses it.
  */
+import { cs } from '../../i18n/messages/cs.ts'
 import { isEmail, isText, isValidIco } from '../legal/operator.ts'
 import type { AccountingProvider } from './registry.ts'
 
 export const SYNTHETIC_NUMBER_PREFIX = 'TEST-'
 
-/** Banner for customer-facing Czech output. */
-export const SYNTHETIC_LABEL = 'TEST – NENÍ ÚČETNÍ DOKLAD'
+/**
+ * Banner for customer-facing Czech output, from the message catalogue.
+ *
+ * Not the stored marker: see `SYNTHETIC_OPERATOR_SNAPSHOT` below.
+ */
+export const SYNTHETIC_LABEL = cs.testDocument.label
 
 export const isSyntheticDocumentNumber = (number: string): boolean =>
   number.startsWith(SYNTHETIC_NUMBER_PREFIX)
@@ -139,21 +144,30 @@ export const documentClassForProvider = (
 ): 'TEST' | 'LIVE' => (provider === 'FAKTUROID' ? 'LIVE' : 'TEST')
 
 /**
+ * Czech text without its diacritics, for the standard PDF font.
+ *
+ * Only the accents go; the words and their case stay as the catalogue has
+ * them.
+ */
+export const withoutDiacritics = (text: string): string =>
+  text.normalize('NFD').replace(/\p{M}/gu, '')
+
+/**
  * A one-page PDF that says TEST in large print and names nobody.
  *
  * ASCII only: the standard PDF fonts do not cover every Czech letter without
- * embedding a font.
+ * embedding a font. So the Czech lines from the catalogue are drawn without
+ * their diacritics. Czech only: there is no English line.
  */
 export const renderSyntheticPdf = (number: string): Buffer => {
   const line = (size: number, y: number, text: string): string =>
-    `BT /F1 ${String(size)} Tf 60 ${String(y)} Td (${text.replace(/[^\w .:-]/g, '')}) Tj ET`
+    `BT /F1 ${String(size)} Tf 60 ${String(y)} Td (${withoutDiacritics(text).replace(/[^\w .:-]/g, '')}) Tj ET`
 
   const content = [
     '0.7 0 0 rg',
     line(140, 600, 'TEST'),
-    line(32, 520, 'NENI UCETNI DOKLAD'),
-    line(26, 470, 'NENI FAKTURA. NEPLATIT.'),
-    line(20, 420, 'NOT AN ACCOUNTING DOCUMENT'),
+    line(32, 520, cs.testDocument.pdf.notADocument),
+    line(26, 470, cs.testDocument.pdf.doNotPay),
     '0 0 0 rg',
     line(14, 370, number),
   ].join('\n')
