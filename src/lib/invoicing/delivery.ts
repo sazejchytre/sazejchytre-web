@@ -39,6 +39,7 @@ import type { Payload, PayloadRequest } from 'payload'
 
 import type { Currency } from '../billing/constants.ts'
 import { EmailDeliveryError, sendEmail } from '../auth/email.ts'
+import { isProduction } from '../env.ts'
 import {
   ensureDocumentPdf,
   type DocumentCollection,
@@ -220,12 +221,14 @@ export const deliverDocument = async ({
           currency: deliverable.currency,
           periodStart: deliverable.periodStart,
           periodEnd: deliverable.periodEnd,
+          isProduction,
         })
       : creditNoteDeliveryEmail({
           number: deliverable.number,
           amount: deliverable.amountMinor,
           currency: deliverable.currency,
           correctsNumber: deliverable.correctsNumber,
+          isProduction,
         })
 
   try {

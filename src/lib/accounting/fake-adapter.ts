@@ -39,6 +39,7 @@ import {
   accountingFail,
   accountingOk,
 } from './port.ts'
+import { SYNTHETIC_NUMBER_PREFIX, renderSyntheticPdf } from './synthetic.ts'
 
 export type ScriptedAccountingFailure = {
   code: AccountingFailureCode
@@ -131,13 +132,17 @@ export const createFakeAccountingPort = (
     })
   }
 
-  /** The provider owns the series, so the fake must too. */
+  /**
+   * The provider owns the series, so the fake must too. `TEST-` keeps a fake
+   * number from being mistaken for one from the operator's real series; it
+   * reaches the document list, the file name and the covering email.
+   */
   const nextNumber = (type: 'INVOICE' | 'CREDIT_NOTE'): string => {
     const year = now().getUTCFullYear()
     const number =
       type === 'INVOICE'
-        ? `${String(year)}-${String(++invoiceSeq).padStart(4, '0')}`
-        : `${String(year)}-C${String(++creditSeq).padStart(4, '0')}`
+        ? `${SYNTHETIC_NUMBER_PREFIX}${String(year)}-${String(++invoiceSeq).padStart(4, '0')}`
+        : `${SYNTHETIC_NUMBER_PREFIX}${String(year)}-C${String(++creditSeq).padStart(4, '0')}`
 
     issuedNumbers.push(number)
 
@@ -331,11 +336,12 @@ export const createFakeAccountingPort = (
         return accountingOk({ ready: false, reason: 'GENERATING' })
       }
 
-      // A minimal but genuinely well-formed PDF, so a caller that stores or
-      // attaches it is handling something a reader would accept.
-      const body = `%PDF-1.4\n% fake document ${stored.number}\n%%EOF\n`
-
-      return accountingOk({ ready: true, pdf: Buffer.from(body, 'latin1') })
+      // A real page, visibly marked TEST: a person opening it must see at once
+      // that it is not an accounting document.
+      return accountingOk({
+        ready: true,
+        pdf: renderSyntheticPdf(stored.number),
+      })
     },
 
     async getDocument(

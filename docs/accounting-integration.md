@@ -150,23 +150,32 @@ not fastidiousness: step 4 cost an afternoon to a webhook that reported two
 different problems with one reason, and these four all read as "issuing didn't
 work" while needing four different responses.
 
-| Reason                      | HTTP          | Row goes to  | What to do                                      |
-| --------------------------- | ------------- | ------------ | ----------------------------------------------- |
-| `PROVIDER_UNREACHABLE`      | — (no answer) | `PENDING`    | Nothing. The cron retries.                      |
-| `RATE_LIMITED`              | 429           | `PENDING`    | Nothing. Honours `Retry-After`.                 |
-| `PROVIDER_MAINTENANCE`      | 503           | `PENDING`    | Nothing. Retry later.                           |
-| `PROVIDER_ERROR`            | 5xx           | `PENDING`    | Nothing, but worth watching.                    |
-| `REJECTED_DATA`             | 400/415/422   | **`FAILED`** | Fix our payload. Retrying sends the same thing. |
-| `ACCOUNT_BLOCKED`           | 402           | **`FAILED`** | Somebody pays a Fakturoid bill.                 |
-| `ADOPTED_EXISTING_DOCUMENT` | 200           | `ISSUED`     | Nothing. A healthy retry.                       |
-| `MISCONFIGURED`             | —             | `PENDING`    | Fix the env and deploy.                         |
-| `PDF_GENERATING`            | 204           | `ISSUED`     | Nothing. The cron fetches it.                   |
+| Reason                         | HTTP          | Row goes to  | What to do                                      |
+| ------------------------------ | ------------- | ------------ | ----------------------------------------------- |
+| `PROVIDER_UNREACHABLE`         | — (no answer) | `PENDING`    | Nothing. The cron retries.                      |
+| `RATE_LIMITED`                 | 429           | `PENDING`    | Nothing. Honours `Retry-After`.                 |
+| `PROVIDER_MAINTENANCE`         | 503           | `PENDING`    | Nothing. Retry later.                           |
+| `PROVIDER_ERROR`               | 5xx           | `PENDING`    | Nothing, but worth watching.                    |
+| `REJECTED_DATA`                | 400/415/422   | **`FAILED`** | Fix our payload. Retrying sends the same thing. |
+| `ACCOUNT_BLOCKED`              | 402           | **`FAILED`** | Somebody pays a Fakturoid bill.                 |
+| `ADOPTED_EXISTING_DOCUMENT`    | 200           | `ISSUED`     | Nothing. A healthy retry.                       |
+| `MISCONFIGURED`                | —             | `PENDING`    | Fix the env and deploy.                         |
+| `PDF_GENERATING`               | 204           | `ISSUED`     | Nothing. The cron fetches it.                   |
+| `TEST_ROW_UNDER_REAL_PROVIDER` | —             | **`FAILED`** | A person assesses it; see the next section.     |
+| `LIVE_ROW_UNDER_FAKE_PROVIDER` | —             | `PENDING`    | Configure the real provider and deploy.         |
+| `ROW_CLASS_AMBIGUOUS`          | —             | **`FAILED`** | A person assesses it. Never repaired by code.   |
 
 `MISCONFIGURED` stays `PENDING` although it is equally non-retryable right now.
 The difference is who fixes it: a bad payload needs somebody to look at _that
 document_, whereas missing credentials get fixed by a deploy, after which every
 row that landed during the outage should go through on the next cron run rather
 than needing to be reset by hand.
+
+The last three rows are refusals by this application, not answers from the
+provider: the row's class does not match the configured provider, and nothing
+was sent. `LIVE_ROW_UNDER_FAKE_PROVIDER` stays `PENDING` for the same reason
+as `MISCONFIGURED`: a deploy fixes it. The other two go to `FAILED`, because
+no configuration makes them right.
 
 A **429 is retried inline**, twice, honouring `Retry-After` — and only if the
 wait is short. Past 15 seconds it hands back a retryable failure instead,
@@ -179,6 +188,62 @@ created before the error, and a blind retry would put a second one in the
 series. Safety comes from `custom_id` adoption, which is a stronger guarantee
 than careful retry rules because it holds even when the retry arrives from
 somewhere else an hour later.
+
+---
+
+## Which provider may issue which row
+
+A row records what it is for at the moment it is written. With the fake
+provider configured, `issueInvoiceForPayment` stores the synthetic operator
+snapshot (`SYNTHETIC_OPERATOR_SNAPSHOT` in
+[synthetic.ts](../src/lib/accounting/synthetic.ts)); with the real one, the
+operator's identity. The document is issued later, by whichever provider is
+configured _then_. Had the setting changed in between, a test sale would get a
+real, permanently numbered document, or a real sale a `TEST-` number that
+`lockOnceSet` keeps for good. So before anything reaches a provider, the row's
+class must match the configured one.
+
+The class is decided from stored data only (`classifyDocumentRow`):
+
+- **TEST**: the snapshot is exactly the synthetic marker, and any number the
+  row has starts with `TEST-`.
+- **LIVE**: the snapshot passes the field rules of
+  [operator.ts](../src/lib/legal/operator.ts) (a real name and address, an IČO
+  that passes its checksum, a reachable email, no DIČ), and any number does
+  not start with `TEST-`.
+- **AMBIGUOUS**: everything else. A placeholder or malformed snapshot, an
+  invalid IČO on its own, or a snapshot and a number that disagree. An invalid
+  IČO is never taken to mean "test".
+
+| Row       | Configured | Outcome                                                                    |
+| --------- | ---------- | -------------------------------------------------------------------------- |
+| TEST      | fake       | Issued as before, with a `TEST-` number.                                   |
+| LIVE      | real       | Issued as before.                                                          |
+| TEST      | real       | `TEST_ROW_UNDER_REAL_PROVIDER`. Nothing is sent; the row goes to `FAILED`. |
+| LIVE      | fake       | `LIVE_ROW_UNDER_FAKE_PROVIDER`. Nothing is sent; the row stays `PENDING`.  |
+| AMBIGUOUS | either     | `ROW_CLASS_AMBIGUOUS`. Nothing is sent; the row goes to `FAILED`.          |
+
+A credit note takes the class of the invoice it corrects. A row that already
+has its document is never judged again. The check writes nothing but
+`accountingState: 'FAILED'`: no number, document id or snapshot is ever
+changed by it.
+
+**A refused `FAILED` row is assessed by a person, and nothing repairs it
+automatically.** Do not type a document number or a provider document id into a
+row whose operator snapshot is ambiguous or inconsistent, and do not change its
+state in a way that would let it be delivered. Any such repair needs its own
+procedure, validated and approved separately.
+
+The check covers issuing only. Fetching the PDF and delivering a document that
+already exists are unchanged; making them follow the same rule is separate
+work, and it has to be done before real payments are accepted.
+
+Before an environment is switched to `ACCOUNTING_PROVIDER=FAKTUROID`, record
+its existing invoice and credit-note rows by class and state. The class can
+only be read from what is stored, so rows written by earlier development
+builds can look like real ones; they have to be identified and assessed before
+the environment is used. Rows are never relabelled, deleted or rewritten to
+make them fit.
 
 ---
 

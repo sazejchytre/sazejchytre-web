@@ -44,6 +44,7 @@ import {
   cacheKey,
 } from '../cache/keys.ts'
 import type { LegalPageSlug } from '../../collections/content/LegalPages.ts'
+import { OPERATOR } from '../legal/operator.ts'
 
 /* -------------------------------------------------------------------------- */
 /* Site settings                                                              */
@@ -66,8 +67,8 @@ export type SiteSettingsView = {
 }
 
 const FALLBACK_SETTINGS: SiteSettingsView = {
-  contactEmail: 'podpora@sazejchytre.cz',
-  notificationEmail: 'podpora@sazejchytre.cz',
+  contactEmail: OPERATOR.email,
+  notificationEmail: OPERATOR.email,
   helpline: {
     name: 'Národní linka pro odvykání',
     phone: '800 350 000',

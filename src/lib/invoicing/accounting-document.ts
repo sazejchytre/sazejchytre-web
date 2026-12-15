@@ -38,10 +38,39 @@
  * responses, and in a log they all look like "issuing didn't work". Step 4
  * cost an afternoon to exactly that collapse, in the webhook refusals; the
  * lesson is applied here before it costs another one.
+ *
+ * ──────────────────────────────────────────────────────────────────────────
+ * A ROW GOES ONLY TO THE PROVIDER IT WAS WRITTEN FOR
+ *
+ * A row records what it is when it is written: under the fake provider it
+ * carries the synthetic operator snapshot, under the real one the operator's
+ * identity. The provider is looked up again here, later, and the setting may
+ * have changed in between. So before anything reaches a provider, the row's
+ * class (`classifyDocumentRow`) must match the configured one:
+ *
+ *  - a TEST row under the real provider would get a real, permanently
+ *    numbered document for a test payment. Refused for good, row FAILED;
+ *  - a LIVE row under the fake would get a `TEST-` number that
+ *    `lockOnceSet` keeps for ever. Refused, row stays PENDING, and goes
+ *    through once the configuration is fixed, exactly like MISCONFIGURED;
+ *  - an AMBIGUOUS row cannot be shown to be either. Refused, row FAILED,
+ *    and a person assesses it.
+ *
+ * Only issuing is guarded here. A row that already has its document is never
+ * judged again, and nothing this check does writes a number, an id or a
+ * snapshot: its one write is `accountingState: 'FAILED'`.
  */
 import type { Payload, PayloadRequest } from 'payload'
 
-import { getAccountingPort } from '../accounting/registry.ts'
+import {
+  configuredAccountingProvider,
+  getAccountingPort,
+} from '../accounting/registry.ts'
+import {
+  classifyDocumentRow,
+  documentClassForProvider,
+  type DocumentClass,
+} from '../accounting/synthetic.ts'
 import {
   AccountingConfigurationError,
   AccountingProviderUnreachableError,
@@ -91,6 +120,23 @@ export const ACCOUNTING_REASONS = [
   'ROW_NOT_ISSUABLE',
   /** The PDF is still being generated. Ordinary; the cron comes back. */
   'PDF_GENERATING',
+  /**
+   * A test row while the real provider is configured. It must never get a
+   * real document, so the row goes to FAILED and a person is told.
+   */
+  'TEST_ROW_UNDER_REAL_PROVIDER',
+  /**
+   * A real row while the fake is configured. A configuration problem, not a
+   * row problem: the row stays PENDING, like MISCONFIGURED, and goes through
+   * once the real provider is configured again.
+   */
+  'LIVE_ROW_UNDER_FAKE_PROVIDER',
+  /**
+   * The stored data shows neither a test row nor a real one: legacy,
+   * malformed, or a snapshot and a number that disagree. FAILED, for a
+   * person to assess. Never repaired automatically.
+   */
+  'ROW_CLASS_AMBIGUOUS',
 ] as const
 
 export type AccountingReason = (typeof ACCOUNTING_REASONS)[number]
@@ -122,6 +168,8 @@ const PERMANENT_REASONS: readonly AccountingReason[] = [
   'REJECTED_DATA',
   'ACCOUNT_BLOCKED',
   'ROW_NOT_ISSUABLE',
+  'TEST_ROW_UNDER_REAL_PROVIDER',
+  'ROW_CLASS_AMBIGUOUS',
 ]
 
 export type EnsureDocumentResult = {
@@ -197,6 +245,37 @@ export const accountingCustomId = (
   collection: DocumentCollection,
   id: number,
 ): string => `${collection === 'invoices' ? 'inv' : 'cn'}-${String(id)}`
+
+/**
+ * Why a row of this class may not go to the configured provider, or null.
+ *
+ * Reads the configuration, not `port.provider`: the fake port calls itself
+ * FAKTUROID by default, and the configuration is what decided the row's
+ * snapshot when it was written (`issue.ts`). Checked before the port is even
+ * resolved, so a refused row never causes the real adapter to be built.
+ */
+const classRefusal = (
+  rowClass: DocumentClass,
+  what: string,
+): EnsureDocumentResult | null => {
+  if (rowClass === 'AMBIGUOUS') {
+    return result('ROW_CLASS_AMBIGUOUS', {
+      detail: `${what} is neither a test row nor a real one; a person must assess it.`,
+    })
+  }
+
+  const configured = documentClassForProvider(configuredAccountingProvider())
+
+  if (rowClass === configured) return null
+
+  return rowClass === 'TEST'
+    ? result('TEST_ROW_UNDER_REAL_PROVIDER', {
+        detail: `${what} is a test row and the real provider is configured.`,
+      })
+    : result('LIVE_ROW_UNDER_FAKE_PROVIDER', {
+        detail: `${what} is a real row and the fake provider is configured.`,
+      })
+}
 
 /* -------------------------------------------------------------------------- */
 /* Subject                                                                    */
@@ -276,6 +355,8 @@ type InvoiceRow = {
     periodEnd?: string | null
   } | null
   paymentSnapshot?: { paidAt?: string | null } | null
+  /** Read only to classify the row; never written here. */
+  operatorSnapshot?: unknown
 }
 
 type CreditNoteRow = {
@@ -349,6 +430,14 @@ const issueInvoiceDocument = async (args: {
       ...(row.fakturoidNumber ? { number: row.fakturoidNumber } : {}),
     })
   }
+
+  // Before anything else, and before the port is resolved: see the header.
+  const refused = classRefusal(
+    classifyDocumentRow(row),
+    `Invoice ${String(id)}`,
+  )
+
+  if (refused) return refused
 
   const service = row.serviceSnapshot
 
@@ -502,8 +591,6 @@ const issueCreditNoteDocument = async (args: {
   }
 
   try {
-    const port = args.port ?? (await getAccountingPort())
-
     const invoice = (await payload.findByID({
       collection: 'invoices',
       id: idOf(row.invoice),
@@ -511,6 +598,17 @@ const issueCreditNoteDocument = async (args: {
       overrideAccess: true,
       ...reqOption,
     })) as unknown as InvoiceRow
+
+    // A correction is whatever its invoice is. Checked before the port is
+    // resolved; for a consistent row the order below is unchanged.
+    const refused = classRefusal(
+      classifyDocumentRow(invoice),
+      `Credit note ${String(id)} (invoice ${String(invoice.id)})`,
+    )
+
+    if (refused) return refused
+
+    const port = args.port ?? (await getAccountingPort())
 
     if (!invoice.fakturoidDocumentId) {
       // A correction has to point at a document. If the invoice has not
